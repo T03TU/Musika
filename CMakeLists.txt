@@ -1,0 +1,117 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(Musika VERSION 0.2.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(FetchContent)
+
+# Fetch JUCE
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.4
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(JUCE)
+
+# Fetch Catch2 for unit tests
+FetchContent_Declare(
+    Catch2
+    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+    GIT_TAG        v3.7.1
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(Catch2)
+
+# Core Engine Library (shared between App and Tests)
+add_library(MusikaCore STATIC
+    src/engine/TransportController.cpp
+    src/engine/TransportController.h
+    src/engine/AudioEngine.cpp
+    src/engine/AudioEngine.h
+    src/engine/Project.h
+    src/engine/Sequencer.cpp
+    src/engine/Sequencer.h
+    src/engine/Pattern.cpp
+    src/engine/Pattern.h
+    src/storage/DirectoryManager.cpp
+    src/storage/DirectoryManager.h
+    src/storage/ProjectSerializer.cpp
+    src/storage/ProjectSerializer.h
+    src/plugins/PluginManager.cpp
+    src/plugins/PluginManager.h
+    src/plugins/PluginWindow.cpp
+    src/plugins/PluginWindow.h
+)
+
+target_include_directories(MusikaCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(MusikaCore PUBLIC
+    juce::juce_audio_basics
+    juce::juce_audio_devices
+    juce::juce_audio_formats
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    juce::juce_core
+    juce::juce_data_structures
+    juce::juce_events
+    juce::juce_graphics
+    juce::juce_gui_basics
+)
+
+target_compile_definitions(MusikaCore PUBLIC
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_WASAPI=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+)
+
+# Main GUI Application
+juce_add_gui_app(Musika
+    PRODUCT_NAME "Musika"
+    COMPANY_NAME "MusikaAudio"
+    VERSION "0.2.0"
+)
+
+target_sources(Musika PRIVATE
+    src/Main.cpp
+    src/ui/MainWindow.cpp
+    src/ui/MainWindow.h
+    src/ui/BrowserPanel.cpp
+    src/ui/BrowserPanel.h
+    src/ui/ChannelRackComponent.cpp
+    src/ui/ChannelRackComponent.h
+    src/ui/PianoRollComponent.cpp
+    src/ui/PianoRollComponent.h
+    src/ui/MixerComponent.cpp
+    src/ui/MixerComponent.h
+    src/ui/PlaylistComponent.cpp
+    src/ui/PlaylistComponent.h
+)
+
+target_link_libraries(Musika PRIVATE
+    MusikaCore
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_lto_flags
+    juce::juce_recommended_warning_flags
+)
+
+# Unit Tests
+enable_testing()
+add_executable(MusikaTests
+    tests/TransportControllerTests.cpp
+    tests/DirectoryManagerTests.cpp
+    tests/ProjectSerializerTests.cpp
+    tests/SequencerTests.cpp
+)
+
+target_link_libraries(MusikaTests PRIVATE
+    MusikaCore
+    Catch2::Catch2WithMain
+)
+
+include(CTest)
+list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+include(Catch)
+catch_discover_tests(MusikaTests)

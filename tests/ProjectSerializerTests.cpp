@@ -1,0 +1,133 @@
+#include <catch2/catch_test_macros.hpp>
+#include "storage/ProjectSerializer.h"
+#include "engine/Sequencer.h"
+
+using namespace musika::engine;
+using musika::storage::ProjectSerializer;
+
+TEST_CASE("A project round-trips patterns, stable references, sample paths, and mix settings")
+{
+    const juce::TemporaryFile target(".musika");
+    const auto& file = target.getFile();
+    const auto source = file.getParentDirectory().getChildFile("samples").getChildFile("missing.wav");
+    Project before;
+    before.bpm = 109.5;
+    before.addChannel("Drums", source, {});
+    before.patterns.front().data.getChannels().front().steps[4] = true;
+    before.patterns.front().data.getChannels().front().mixerTrack = 2;
+    auto variation = before.patterns.front().data;
+    variation.setName("Variation");
+    variation.getChannels().front().notes.push_back({ 64, 1.5, 0.5, 0.75f });
+    before.patterns.push_back({ 11, variation });
+    before.clips = { { 2, 5, 11 } };
+    before.buses[2] = { 0.5f, -0.25f, true };
+
+    REQUIRE(ProjectSerializer::saveProject(file, before).wasOk());
+    const auto saved = juce::JSON::parse(file);
+    const auto channels = saved.getProperty("channels", {});
+    REQUIRE(channels.size() == 1);
+    CHECK_FALSE(juce::File::isAbsolutePath((*channels.getArray())[0].getProperty("file", {}).toString()));
+
+    Project after;
+    REQUIRE(ProjectSerializer::loadProject(file, after).wasOk());
+    CHECK(after.bpm == 109.5);
+    REQUIRE(after.channels.size() == 1);
+    CHECK(after.channels.front().file == source);
+    CHECK(after.channels.front().sample == nullptr);
+    REQUIRE(after.patterns.size() == 2);
+    CHECK(after.patterns[1].id == 11);
+    CHECK(after.patterns[1].data.getName() == "Variation");
+    const auto& row = after.patterns[1].data.getChannels().front();
+    CHECK(row.steps[4]);
+    REQUIRE(row.notes.size() == 1);
+    CHECK(row.notes.front().noteNumber == 64);
+    CHECK(row.mixerTrack == 2);
+    REQUIRE(after.clips.size() == 1);
+    CHECK(after.clips.front().patternId == 11);
+    CHECK(after.clips.front().bar == 5);
+    CHECK(after.buses[2].gain == 0.5f);
+    CHECK(after.buses[2].pan == -0.25f);
+    CHECK(after.buses[2].muted);
+}
+
+TEST_CASE("Legacy prototype files restore editable sequences without sample references")
+{
+    const juce::TemporaryFile target(".musika");
+    REQUIRE(target.getFile().replaceWithText(R"json({
+        "version":"0.1.0", "bpm":125, "patternName":"Old",
+        "channels":[{"name":"Kick","steps":[true,false,false,false,false,false,false,false,
+                                               false,false,false,false,false,false,false,false],
+                     "notes":[{"noteNumber":60,"startBeat":1.0,"lengthBeats":0.25,"velocity":0.8}]}]
+    })json"));
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(target.getFile(), loaded).wasOk());
+    CHECK(loaded.bpm == 125);
+    CHECK(loaded.patterns.front().data.getName() == "Old");
+    REQUIRE(loaded.channels.size() == 1);
+    CHECK(loaded.channels.front().file == juce::File());
+    CHECK(loaded.patterns.front().data.getChannels().front().steps[0]);
+    CHECK(loaded.patterns.front().data.getChannels().front().notes.size() == 1);
+}
+
+TEST_CASE("Unsupported and malformed manifests leave the open project intact")
+{
+    const juce::TemporaryFile target(".musika");
+    Project current;
+    current.bpm = 90;
+    for (const auto* contents : { "{", "{\"schemaVersion\":2}", "{\"schemaVersion\":1,\"bpm\":120,\"channels\":[]}" })
+    {
+        REQUIRE(target.getFile().replaceWithText(contents));
+        CHECK(ProjectSerializer::loadProject(target.getFile(), current).failed());
+        CHECK(current.bpm == 90);
+    }
+}
+
+TEST_CASE("Saved sample references restore audible playback and survive a missing file")
+{
+    const juce::TemporaryFile manifest(".musika");
+    const juce::TemporaryFile media(".wav");
+    const juce::TemporaryFile moved(".wav");
+
+    // PCM WAV, mono, 8 kHz, one 16-bit frame at half scale.
+    const unsigned char wav[] = {
+        'R', 'I', 'F', 'F', 38, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0,
+        128, 62, 0, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 2, 0, 0, 0, 0, 64
+    };
+    REQUIRE(media.getFile().replaceWithData(wav, sizeof(wav)));
+    auto sample = ProjectSerializer::decodeSample(media.getFile());
+    REQUIRE(sample != nullptr);
+
+    Project original;
+    original.addChannel("Pulse", media.getFile(), std::move(sample));
+    original.patterns.front().data.getChannels().front().steps[0] = true;
+
+    const auto firstFrame = [](const Project& project)
+    {
+        Sequencer sequencer;
+        juce::AudioBuffer<float> audio(2, 1);
+        sequencer.publish(project, 1);
+        sequencer.togglePlay();
+        sequencer.render(audio.getArrayOfWritePointers(), 2, 1, 8000);
+        return audio.getSample(0, 0);
+    };
+
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), original).wasOk());
+    Project restored;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), restored).wasOk());
+    REQUIRE(restored.channels.front().sample != nullptr);
+    CHECK(firstFrame(restored) == firstFrame(original));
+    CHECK(firstFrame(restored) > 0.0f);
+
+    REQUIRE(media.getFile().moveFileTo(moved.getFile()));
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), restored).wasOk());
+    CHECK(restored.channels.front().sample == nullptr);
+    CHECK(firstFrame(restored) == 0.0f);
+
+    restored.channels.front().file = moved.getFile();
+    restored.channels.front().sample = ProjectSerializer::decodeSample(moved.getFile());
+    REQUIRE(restored.channels.front().sample != nullptr);
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), restored).wasOk());
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), restored).wasOk());
+    CHECK(firstFrame(restored) == firstFrame(original));
+}

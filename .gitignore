@@ -1,0 +1,12 @@
+/build*/
+/out/
+.vs/
+CMakeUserPresets.json
+*.user
+*.musika
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.aif
+*.aiff

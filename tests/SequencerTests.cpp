@@ -1,0 +1,122 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include "engine/Sequencer.h"
+
+using namespace musika::engine;
+using Catch::Approx;
+
+namespace
+{
+Project oneShot()
+{
+    Project project;
+    project.bpm = 120;
+    auto sample = std::make_shared<Sample>();
+    sample->sampleRate = 100;
+    sample->audio.setSize(1, 1);
+    sample->audio.setSample(0, 0, 0.25f);
+    project.addChannel("Pulse", {}, sample);
+    project.patterns.front().data.getChannels().front().volume = 1.0f;
+    return project;
+}
+
+juce::AudioBuffer<float> render(Sequencer& sequencer, int frames)
+{
+    juce::AudioBuffer<float> result(2, frames);
+    sequencer.render(result.getArrayOfWritePointers(), 2, frames, 100);
+    return result;
+}
+}
+
+TEST_CASE("Sixteenth notes are scheduled across render blocks and loop wraps")
+{
+    auto project = oneShot();
+    auto& row = project.patterns.front().data.getChannels().front();
+    row.steps[0] = row.steps[1] = row.steps[2] = true;
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    const auto first = render(sequencer, 13);
+    CHECK(first.getSample(0, 0) == Approx(0.25f));
+    CHECK(first.getMagnitude(0, 1, 12) == 0.0f);
+
+    const auto second = render(sequencer, 188);
+    CHECK(second.getSample(0, 0) == Approx(0.25f));   // frame 13, after the beat-0.25 crossing
+    CHECK(second.getSample(0, 12) == Approx(0.25f));  // frame 25
+    CHECK(second.getSample(0, 187) == Approx(0.25f)); // frame 200, start of the loop
+    CHECK(second.getMagnitude(0, 13, 174) == 0.0f);
+}
+
+TEST_CASE("Song mode layers pattern instances, uses mixer routing and stops after the final bar")
+{
+    auto project = oneShot();
+    auto& row = project.patterns.front().data.getChannels().front();
+    row.steps[0] = true;
+    row.mixerTrack = 1;
+    project.clips = { { 0, 1, 1 }, { 1, 1, 1 } };
+    project.buses[1] = { 0.5f, 1.0f, false };
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(true);
+    sequencer.togglePlay();
+
+    const auto output = render(sequencer, 402);
+    CHECK(output.getMagnitude(0, 0, 402) == 0.0f);
+    CHECK(output.getMagnitude(1, 0, 200) == 0.0f);
+    CHECK(output.getSample(1, 200) == Approx(0.25f));
+    CHECK(output.getMagnitude(1, 201, 201) == 0.0f);
+    CHECK(sequencer.meter(1) == Approx(0.25f));
+    CHECK_FALSE(sequencer.isPlaying());
+    CHECK(sequencer.position() == 0.0);
+
+    project.buses[1].muted = true;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    CHECK(render(sequencer, 402).getMagnitude(1, 0, 402) == 0.0f);
+}
+
+TEST_CASE("Tempo changes preserve the beat position and pause holds the playhead")
+{
+    auto project = oneShot();
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    render(sequencer, 50);
+    CHECK(sequencer.position() == Approx(1.0));
+
+    project.bpm = 60;
+    sequencer.publish(project, 1);
+    render(sequencer, 25);
+    CHECK(sequencer.position() == Approx(1.25));
+    sequencer.togglePlay();
+    render(sequencer, 25);
+    CHECK(sequencer.position() == Approx(1.25));
+
+    sequencer.stop();
+    render(sequencer, 25);
+    CHECK(sequencer.position() == 0.0);
+}
+
+TEST_CASE("Piano Roll voices transpose samples and honour note duration")
+{
+    auto project = oneShot();
+    auto sample = std::make_shared<Sample>();
+    sample->sampleRate = 100;
+    sample->audio.setSize(1, 64);
+    for (int i = 0; i < 64; ++i)
+        sample->audio.setSample(0, i, static_cast<float>(i + 1) / 64.0f);
+
+    project.channels.front().sample = sample;
+    auto& row = project.patterns.front().data.getChannels().front();
+    row.notes.push_back({ 72, 0.0, 0.25, 0.5f });
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    const auto audio = render(sequencer, 32);
+
+    CHECK(audio.getSample(0, 0) == Approx(0.5f / 64.0f));
+    CHECK(audio.getSample(0, 1) == Approx(1.5f / 64.0f));
+    CHECK(audio.getSample(0, 12) == Approx(12.5f / 64.0f));
+    CHECK(audio.getMagnitude(0, 13, 19) == 0.0f);
+}
