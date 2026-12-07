@@ -32,12 +32,15 @@ struct ChannelData
     juce::String name { "Channel" };
     std::array<bool, maxPatternBars * 16> steps {};
     std::vector<MidiNoteEvent> notes;
+    bool hasSequence() const noexcept;
     bool operator==(const ChannelData&) const = default;
 };
 
 class Pattern
 {
 public:
+    enum class MoveResult { moved, noSequence, invalidChannel, noteLimit };
+
     explicit Pattern(juce::String patternName = "Pattern 1");
     const juce::String& getName() const noexcept { return name; }
     void setName(const juce::String& newName) { name = newName; }
@@ -53,6 +56,7 @@ public:
     void toggleStep(int channelIndex, int stepIndex);
     void addNote(int channelIndex, const MidiNoteEvent& note);
     void removeNoteAt(int channelIndex, int noteNumber, Tick tick);
+    MoveResult moveChannelSequence(int from, int to);
 
 private:
     juce::String name;

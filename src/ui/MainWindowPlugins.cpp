@@ -111,7 +111,7 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
     return index;
 }
 
-void MainContentComponent::showInstruments()
+void MainContentComponent::showInstruments(juce::Component& anchor)
 {
     juce::PopupMenu menu;
     menu.addItem(1, "Basic Synth");
@@ -123,7 +123,7 @@ void MainContentComponent::showInstruments()
         vst.addItem(3, "No VST3 instruments found", false);
     menu.addSubMenu("VST3 instruments", vst);
     menu.addItem(2, "Scan installed VST3 plugins", !mediaBusy);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addInstrumentButton),
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
         [safe = SafePointer(this), descriptions, epoch = projectEpoch](int id)
         {
             if (!safe || safe->projectEpoch != epoch)
