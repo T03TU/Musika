@@ -24,7 +24,6 @@ void MixerComponent::addStrip(std::size_t i)
     strip.name.setText(busName(static_cast<int>(i)), juce::dontSendNotification);
     strip.name.setJustificationType(juce::Justification::centredLeft);
     strip.name.setFont(workspace::font(14.0f, juce::Font::bold));
-    if (i == 0) strip.name.setColour(juce::Label::textColourId, workspace::accent);
     strip.gain.setSliderStyle(juce::Slider::LinearVertical);
     strip.gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 46, 21);
     strip.gain.setRange(0.0, 1.25, 0.01);
@@ -187,7 +186,7 @@ void MixerComponent::resized()
 
 void MixerComponent::paint(juce::Graphics& g)
 {
-    using namespace workspace;
+    const auto& [background, panel, canvas, raised, line, text, muted, accent, audio, signal] = workspace::colours(*this);
     g.fillAll(canvas);
     for (std::size_t i = 0; i < tracks.size(); ++i)
     {
@@ -216,7 +215,7 @@ void MixerComponent::paint(juce::Graphics& g)
             const auto y = bar.getY() + bar.getHeight() * tick / 5;
             g.drawHorizontalLine(y, static_cast<float>(bar.getRight() + 2), static_cast<float>(bar.getRight() + 6));
         }
-        g.setFont(font(10.0f));
+        g.setFont(workspace::font(10.0f));
         g.setColour(muted);
         g.drawText(label, bounds.withTop(bounds.getBottom() - 15), juce::Justification::centred, false);
     }

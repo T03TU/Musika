@@ -1,0 +1,347 @@
+#include "MainWindow.h"
+#include <algorithm>
+
+namespace musika::ui
+{
+namespace
+{
+std::optional<juce::Colour> parseAccent(juce::String value)
+{
+    value = value.trim().trimCharactersAtStart("#");
+    if (value.length() != 6 || !value.containsOnly("0123456789abcdefABCDEF"))
+        return std::nullopt;
+    return juce::Colour(0xff000000u | static_cast<juce::uint32>(value.getHexValue32()));
+}
+
+class BindingButton : public juce::TextButton
+{
+public:
+    std::function<bool(const juce::KeyPress&)> onKey;
+    std::function<void()> onFocusLost;
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (onKey && onKey(key))
+            return true;
+        if (key.isKeyCode(juce::KeyPress::returnKey))
+        {
+            triggerClick();
+            return true;
+        }
+        return false;
+    }
+
+    void focusLost(FocusChangeType cause) override
+    {
+        juce::TextButton::focusLost(cause);
+        if (onFocusLost)
+            onFocusLost();
+    }
+};
+
+class WorkspaceSettingsPanel : public juce::Component
+{
+public:
+    std::function<void(int, std::optional<juce::Colour>)> onAppearanceChanged;
+    std::function<void(const ShortcutKeys&)> onShortcutsChanged;
+
+    WorkspaceSettingsPanel(int initialPreset, std::optional<juce::Colour> initialAccent, const ShortcutKeys& initialKeys)
+        : customAccent(initialAccent), keys(initialKeys)
+    {
+        setLookAndFeel(&theme);
+        for (auto* control : std::initializer_list<juce::Component*> {
+             &appearanceTitle, &themeLabel, &presets, &accentLabel, &swatch, &accentField, &applyAccent,
+             &resetAccent, &shortcutsTitle, &restoreKeys, &message })
+            addAndMakeVisible(*control);
+
+        appearanceTitle.setFont(workspace::font(19.0f, juce::Font::bold));
+        shortcutsTitle.setFont(workspace::font(19.0f, juce::Font::bold));
+        for (std::size_t i = 0; i < workspace::names.size(); ++i)
+            presets.addItem(workspace::names[i], static_cast<int>(i) + 1);
+        presets.setTitle("Theme preset");
+        presets.setSelectedItemIndex(initialPreset, juce::dontSendNotification);
+        presets.onChange = [this] { updateAppearance(true); };
+        accentField.setTitle("Accent colour in hexadecimal");
+        accentField.setInputRestrictions(7, "#0123456789abcdefABCDEF");
+        applyAccent.onClick = accentField.onReturnKey = [this]
+        {
+            if (auto next = parseAccent(accentField.getText()))
+            {
+                customAccent = next;
+                updateAppearance(true);
+                setMessage("Accent colour applied.");
+            }
+            else
+                setMessage("Enter a six-digit colour such as #71E1C0.");
+        };
+        resetAccent.onClick = [this]
+        {
+            customAccent.reset();
+            updateAppearance(true);
+            setMessage("Preset accent restored.");
+        };
+
+        for (std::size_t i = 0; i < bindings.size(); ++i)
+        {
+            auto& button = bindings[i];
+            addAndMakeVisible(labels[i]);
+            addAndMakeVisible(button);
+            labels[i].setText(shortcutDefinitions[i].label, juce::dontSendNotification);
+            button.setTitle(shortcutDefinitions[i].label);
+            button.onClick = [this, i]
+            {
+                bindings[i].grabKeyboardFocus();
+                capturing = i;
+                refreshBindings();
+                setMessage("Press the new shortcut. Esc cancels.");
+            };
+            button.onKey = [this, i](const juce::KeyPress& key) { return capture(i, key); };
+            button.onFocusLost = [this, i]
+            {
+                if (capturing == i)
+                    endCapture("Select a shortcut to change it.");
+            };
+        }
+        restoreKeys.onClick = [this]
+        {
+            keys = defaultShortcuts();
+            endCapture("Default shortcuts restored.");
+            if (onShortcutsChanged)
+                onShortcutsChanged(keys);
+        };
+
+        updateAppearance(false);
+        refreshBindings();
+        setMessage("Select a shortcut to change it.");
+        setSize(640, 416);
+    }
+
+    ~WorkspaceSettingsPanel() override
+    {
+        for (auto& binding : bindings)
+            binding.onFocusLost = {};
+        setLookAndFeel(nullptr);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(theme.colours().background);
+        g.setColour(theme.colours().line);
+        g.drawHorizontalLine(111, 18.0f, static_cast<float>(getWidth() - 18));
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(17, 12);
+        appearanceTitle.setBounds(area.removeFromTop(33));
+        auto row = area.removeFromTop(38).reduced(0, 4);
+        themeLabel.setBounds(row.removeFromLeft(53));
+        presets.setBounds(row.removeFromLeft(152));
+        row.removeFromLeft(20);
+        accentLabel.setBounds(row.removeFromLeft(62));
+        swatch.setBounds(row.removeFromLeft(26).reduced(4, 6));
+        accentField.setBounds(row.removeFromLeft(87).reduced(3, 0));
+        applyAccent.setBounds(row.removeFromLeft(72).reduced(3, 0));
+        resetAccent.setBounds(row.removeFromLeft(94).reduced(3, 0));
+        area.removeFromTop(30);
+
+        auto heading = area.removeFromTop(32);
+        restoreKeys.setBounds(heading.removeFromRight(120).reduced(2, 2));
+        shortcutsTitle.setBounds(heading);
+        message.setBounds(area.removeFromBottom(29));
+
+        constexpr auto rowsPerColumn = (shortcutDefinitions.size() + 1) / 2;
+        auto column = area.removeFromLeft((area.getWidth() - 18) / 2);
+        area.removeFromLeft(18);
+        for (std::size_t i = 0; i < bindings.size(); ++i)
+        {
+            if (i == rowsPerColumn)
+                column = area;
+            auto line = column.removeFromTop(30).reduced(0, 2);
+            bindings[i].setBounds(line.removeFromRight(129));
+            labels[i].setBounds(line);
+        }
+    }
+
+private:
+    bool capture(std::size_t index, const juce::KeyPress& key)
+    {
+        if (capturing != index)
+            return false;
+        const auto shortcut = normaliseShortcut(key);
+        if (shortcut.isKeyCode(juce::KeyPress::escapeKey))
+        {
+            endCapture("Shortcut capture cancelled.");
+            return true;
+        }
+        if (!canBindShortcut(shortcut))
+        {
+            setMessage("Choose a key other than Tab or Esc.");
+            return true;
+        }
+        const auto existing = std::find(keys.begin(), keys.end(), shortcut);
+        if (existing != keys.end() && existing != keys.begin() + index)
+        {
+            setMessage("Already assigned to " + juce::String(shortcutDefinitions[existing - keys.begin()].label) + ". Choose another key.");
+            return true;
+        }
+        keys[index] = shortcut;
+        endCapture("Shortcut updated.");
+        if (onShortcutsChanged)
+            onShortcutsChanged(keys);
+        return true;
+    }
+
+    void endCapture(const juce::String& text)
+    {
+        capturing.reset();
+        refreshBindings();
+        setMessage(text);
+    }
+
+    void refreshBindings()
+    {
+        for (std::size_t i = 0; i < bindings.size(); ++i)
+        {
+            bindings[i].setToggleState(capturing == i, juce::dontSendNotification);
+            bindings[i].setButtonText(capturing == i ? juce::String("Press keys...") : keys[i].getTextDescription());
+        }
+    }
+
+    void setMessage(const juce::String& text)
+    {
+        message.setText(text, juce::dontSendNotification);
+    }
+
+    void updateAppearance(bool notify)
+    {
+        const int preset = std::max(0, presets.getSelectedItemIndex());
+        theme.apply(preset, customAccent);
+        const auto& palette = theme.colours();
+        swatch.setColour(juce::Label::backgroundColourId, palette.accent);
+        accentField.setText("#" + palette.accent.toDisplayString(false), false);
+        message.setColour(juce::Label::textColourId, palette.muted);
+        sendLookAndFeelChange();
+        if (auto* window = findParentComponentOfClass<juce::DialogWindow>())
+            window->setBackgroundColour(palette.background);
+        if (notify && onAppearanceChanged)
+            onAppearanceChanged(preset, customAccent);
+    }
+
+    WorkspaceTheme theme;
+    std::optional<juce::Colour> customAccent;
+    ShortcutKeys keys;
+    std::optional<std::size_t> capturing;
+    juce::Label appearanceTitle { {}, "Appearance" }, shortcutsTitle { {}, "Keyboard shortcuts" };
+    juce::Label themeLabel { {}, "Theme" }, accentLabel { {}, "Accent" }, swatch, message;
+    juce::ComboBox presets;
+    juce::TextEditor accentField;
+    juce::TextButton applyAccent { "Apply" }, resetAccent { "Use preset" }, restoreKeys { "Restore defaults" };
+    std::array<juce::Label, shortcutDefinitions.size()> labels;
+    std::array<BindingButton, shortcutDefinitions.size()> bindings;
+};
+}
+
+void MainContentComponent::loadWorkspaceSettings()
+{
+    const auto settings = juce::XmlDocument::parse(libraryConfig().getSiblingFile("workspace.xml"));
+    if (settings == nullptr || !settings->hasTagName("workspace"))
+        return;
+
+    themePreset = juce::jlimit(0, static_cast<int>(workspace::palettes.size()) - 1, settings->getIntAttribute("theme"));
+    customAccent = parseAccent(settings->getStringAttribute("accent"));
+    libraryExpanded = settings->getBoolAttribute("library", true);
+    channelExpanded = settings->getBoolAttribute("channel", true);
+    mixerDockEnabled = settings->getBoolAttribute("mixerDock", true);
+    noteControlsExpanded = settings->getBoolAttribute("noteLane", true);
+    activeNoteControl = settings->getBoolAttribute("notePan")
+        ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity;
+
+    if (const auto* shortcuts = settings->getChildByName("shortcuts"))
+    {
+        auto loaded = keyBindings;
+        for (std::size_t i = 0; i < loaded.size(); ++i)
+        {
+            const auto stored = shortcuts->getStringAttribute(shortcutDefinitions[i].preference);
+            if (stored.isEmpty())
+                continue;
+            const auto code = stored.upToFirstOccurrenceOf(",", false, false).getIntValue();
+            const auto modifiers = stored.fromFirstOccurrenceOf(",", false, false).getIntValue();
+            const juce::KeyPress key(code, juce::ModifierKeys(modifiers & juce::ModifierKeys::allKeyboardModifiers), 0);
+            if (canBindShortcut(key))
+                loaded[i] = key;
+        }
+        for (auto key = loaded.begin(); key != loaded.end(); ++key)
+            if (std::find(loaded.begin(), key, *key) != key)
+                return;
+        keyBindings = loaded;
+    }
+}
+
+void MainContentComponent::saveWorkspaceSettings()
+{
+    juce::XmlElement settings("workspace");
+    settings.setAttribute("theme", themePreset);
+    if (customAccent)
+        settings.setAttribute("accent", customAccent->toDisplayString(false));
+    settings.setAttribute("library", libraryExpanded);
+    settings.setAttribute("channel", channelExpanded);
+    settings.setAttribute("mixerDock", mixerDockEnabled);
+    settings.setAttribute("noteLane", noteControlsExpanded);
+    settings.setAttribute("notePan", activeNoteControl == PianoRollComponent::NoteControl::pan);
+
+    auto* shortcuts = settings.createNewChildElement("shortcuts");
+    for (std::size_t i = 0; i < keyBindings.size(); ++i)
+    {
+        const auto& key = keyBindings[i];
+        shortcuts->setAttribute(shortcutDefinitions[i].preference,
+                                juce::String(key.getKeyCode()) + "," + juce::String(key.getModifiers().getRawFlags()));
+    }
+    const auto file = libraryConfig().getSiblingFile("workspace.xml");
+    if (file.getParentDirectory().createDirectory().failed() || !settings.writeTo(file))
+        setStatus("Could not save workspace settings.");
+}
+
+void MainContentComponent::applyWorkspaceTheme()
+{
+    theme.apply(themePreset, customAccent);
+    const auto& palette = theme.colours();
+    for (auto* label : { &status, &routingTitle, &noteSelection })
+        label->setColour(juce::Label::textColourId, palette.muted);
+    sampleStatus.setColour(juce::Label::textColourId, palette.accent);
+    sendLookAndFeelChange();
+}
+
+void MainContentComponent::showWorkspaceSettings()
+{
+    auto settings = std::make_unique<WorkspaceSettingsPanel>(themePreset, customAccent, keyBindings);
+    settings->onAppearanceChanged = [safe = SafePointer(this)](int preset, std::optional<juce::Colour> accent)
+    {
+        if (safe)
+        {
+            safe->themePreset = preset;
+            safe->customAccent = accent;
+            safe->applyWorkspaceTheme();
+            safe->saveWorkspaceSettings();
+        }
+    };
+    settings->onShortcutsChanged = [safe = SafePointer(this)](const ShortcutKeys& keys)
+    {
+        if (safe)
+        {
+            safe->keyBindings = keys;
+            safe->saveWorkspaceSettings();
+        }
+    };
+
+    juce::DialogWindow::LaunchOptions dialog;
+    dialog.dialogTitle = "Workspace Settings";
+    dialog.dialogBackgroundColour = theme.colours().background;
+    dialog.content.setOwned(settings.release());
+    dialog.componentToCentreAround = this;
+    dialog.escapeKeyTriggersCloseButton = true;
+    dialog.useNativeTitleBar = true;
+    dialog.resizable = false;
+    dialog.launchAsync();
+}
+}

@@ -11,6 +11,7 @@
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
 #include "WorkspaceTheme.h"
+#include "WorkspaceShortcuts.h"
 #include "../plugins/HostedProcessor.h"
 #include "../plugins/PluginWindow.h"
 
@@ -24,6 +25,7 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void requestQuit();
+    void openProjectFromShell(const juce::File&);
     bool keyPressed(const juce::KeyPress&) override;
 
 private:
@@ -33,6 +35,13 @@ private:
     void showEditor(int index);
     void showFileMenu();
     void showAudioSettings();
+    void showWorkspaceSettings();
+    void applyWorkspaceTheme();
+    void loadWorkspaceSettings();
+    void saveWorkspaceSettings();
+    void updatePianoControls();
+    void togglePanel(bool& expanded);
+    void showNoteControl(PianoRollComponent::NoteControl control);
     void selectPattern(int index);
     void createPattern(bool duplicate);
     void renamePattern();
@@ -72,6 +81,7 @@ private:
     void replaceProject(engine::Project next, const juce::File& file = {});
     void confirmDiscard(Action action);
     void openProject();
+    void loadProjectFile(const juce::File&);
     void saveProject(bool saveAs, Action after = {});
     void writeProject(const juce::File& file, Action after);
     void setStatus(const juce::String& message);
@@ -89,20 +99,32 @@ private:
     double preparedProcessorRate {};
     BrowserPanel browser;
     ChannelRackComponent rack;
+    struct PianoViewport : juce::Viewport
+    {
+        Action onScroll;
+        void visibleAreaChanged(const juce::Rectangle<int>&) override { if (onScroll) onScroll(); }
+    };
+    PianoViewport pianoView;
     PianoRollComponent piano;
     MixerComponent mixer;
     PlaylistComponent playlist;
-    juce::Viewport rackView, pianoView, playlistView, mixerView;
-    PianoVelocityLane velocityLane { piano, pianoView };
+    juce::Viewport rackView, playlistView, mixerView;
+    PianoNoteLane noteLane { piano };
+    PianoRuler pianoRuler { piano };
+    juce::TooltipWindow tooltips { this };
     std::array<juce::TextButton, 4> editors;
     juce::TextButton fileButton { "File" }, playButton { "Play" }, stopButton { "Stop" },
                      modeButton { "Pattern mode" }, audioButton { "Audio Settings" };
     juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, cancelExport { "Cancel export" };
     juce::TextButton addInstrumentButton { "+ Instrument" };
-    juce::TextButton mixerDock { "Show mixer" };
-    juce::Label workspaceTitle, inspectorTitle, dockTitle, outputStatus;
-    juce::Rectangle<int> sidebarBounds, headerBounds, inspectorBounds, editorBounds, dockBounds, footerBounds;
+    juce::TextButton settingsButton { "Settings" };
+    juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, mixerDock { "Mixer dock" };
+    juce::TextButton drawNotes { "Draw" }, selectNotes { "Select" }, splitNotes { "Split" };
+    juce::TextButton duplicateNotes { "Duplicate" }, deleteNotes { "Delete" },
+                     velocityPanel { "Velocity" }, notePanPanel { "Note pan" };
+    juce::Label workspaceTitle, inspectorTitle, routingTitle, dockTitle, outputStatus, noteSelection;
+    juce::Rectangle<int> sidebarBounds, headerBounds, inspectorBounds, editorBounds, dockBounds, footerBounds, navigationBounds;
     juce::ComboBox patternPicker, channelPicker, routing, bars, snap, zoom;
     juce::ToggleButton mute { "Mute" };
     juce::Slider bpm, gain, pan;
@@ -112,7 +134,11 @@ private:
     int activePattern {};
     int selectedChannel { -1 };
     int editor { 2 };
-    bool mixerDockEnabled { true };
+    int themePreset {};
+    std::optional<juce::Colour> customAccent;
+    ShortcutKeys keyBindings { defaultShortcuts() };
+    PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
+    bool libraryExpanded { true }, channelExpanded { true }, mixerDockEnabled { true }, noteControlsExpanded { true };
     engine::ProjectHistory history;
     std::uint64_t projectEpoch {};
     bool dirty {}, controlDragging {}, mediaBusy {};
@@ -126,5 +152,6 @@ class MainWindow : public juce::DocumentWindow
 public:
     MainWindow(const juce::String& name, engine::AudioEngine& engine);
     void closeButtonPressed() override;
+    void openProjectFromShell(const juce::File&);
 };
 }

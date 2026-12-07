@@ -201,27 +201,47 @@ void MainContentComponent::openProject()
                 return;
             const auto file = dialog.getResult();
             safe->chooser.reset();
-            if (file == juce::File())
-                return;
-            safe->setStatus("Opening " + file.getFileName() + "...");
-            safe->runMediaWork([safe, file, revision = safe->history.currentRevision()](std::stop_token) -> Action
-            {
-                Project next;
-                const auto result = storage::ProjectSerializer::loadProject(file, next);
-                return [safe, file, revision, result, next = std::move(next)]() mutable
-                {
-                    if (!safe)
-                        return;
-                    if (safe->history.currentRevision() != revision || safe->history.hasUncommittedChanges(safe->project)
-                        || safe->workingPattern != safe->project.patterns[static_cast<std::size_t>(safe->activePattern)].data)
-                        safe->setStatus("Project edits made during loading were kept. Open the file again.");
-                    else if (result.wasOk())
-                        safe->replaceProject(std::move(next), file);
-                    else
-                        safe->setStatus(result.getErrorMessage());
-                };
-            });
+            if (file != juce::File())
+                safe->loadProjectFile(file);
         });
+}
+
+void MainContentComponent::openProjectFromShell(const juce::File& file)
+{
+    if (mediaBusy || chooser)
+    {
+        setStatus("Finish the current operation before opening " + file.getFileName() + ".");
+        return;
+    }
+    confirmDiscard([safe = SafePointer(this), file] { if (safe) safe->loadProjectFile(file); });
+}
+
+void MainContentComponent::loadProjectFile(const juce::File& file)
+{
+    if (!file.existsAsFile())
+    {
+        setStatus("Could not find " + file.getFileName() + ".");
+        return;
+    }
+
+    setStatus("Opening " + file.getFileName() + "...");
+    runMediaWork([safe = SafePointer(this), file, revision = history.currentRevision()](std::stop_token) -> Action
+    {
+        Project next;
+        const auto result = storage::ProjectSerializer::loadProject(file, next);
+        return [safe, file, revision, result, next = std::move(next)]() mutable
+        {
+            if (!safe)
+                return;
+            if (safe->history.currentRevision() != revision || safe->history.hasUncommittedChanges(safe->project)
+                || safe->workingPattern != safe->project.patterns[static_cast<std::size_t>(safe->activePattern)].data)
+                safe->setStatus("Project edits made during loading were kept. Open the file again.");
+            else if (result.wasOk())
+                safe->replaceProject(std::move(next), file);
+            else
+                safe->setStatus(result.getErrorMessage());
+        };
+    });
 }
 
 void MainContentComponent::promptExport(int sampleRate)

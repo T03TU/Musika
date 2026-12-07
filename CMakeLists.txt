@@ -75,18 +75,26 @@ target_compile_definitions(MusikaCore PUBLIC
 )
 
 # Main GUI Application
+juce_add_binary_data(MusikaBranding HEADER_NAME MusikaBranding.h NAMESPACE MusikaBranding
+    SOURCES assets/musika.png)
+
 juce_add_gui_app(Musika
     PRODUCT_NAME "Musika"
     COMPANY_NAME "MusikaAudio"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/musika.png"
     VERSION "0.3.0"
 )
 
 target_sources(Musika PRIVATE
     src/Main.cpp
+    src/ProjectFileAssociation.cpp
+    src/ProjectFileAssociation.h
     src/ui/MainWindow.cpp
     src/ui/MainWindowMedia.cpp
     src/ui/MainWindowPlugins.cpp
+    src/ui/MainWindowSettings.cpp
     src/ui/WorkspaceTheme.h
+    src/ui/WorkspaceShortcuts.h
     src/ui/MainWindow.h
     src/ui/BrowserPanel.cpp
     src/ui/BrowserPanel.h
@@ -102,6 +110,7 @@ target_sources(Musika PRIVATE
 
 target_link_libraries(Musika PRIVATE
     MusikaCore
+    MusikaBranding
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
@@ -115,6 +124,8 @@ add_executable(MusikaTests
     tests/ProjectSerializerTests.cpp
     tests/SequencerTests.cpp
     tests/ProductionWorkflowTests.cpp
+    tests/PianoRollComponentTests.cpp
+    src/ui/PianoRollComponent.cpp
 )
 
 target_link_libraries(MusikaTests PRIVATE

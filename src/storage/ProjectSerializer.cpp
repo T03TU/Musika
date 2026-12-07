@@ -74,7 +74,7 @@ bool readEvents(const juce::var& item, Pattern& pattern, ChannelData& row, int v
 {
     const auto steps = item.getProperty("steps", {});
     const auto notes = item.getProperty("notes", {});
-    if (!steps.isArray() || steps.size() != pattern.stepCount() || !notes.isArray() || notes.size() > 16384)
+    if (!steps.isArray() || steps.size() != pattern.stepCount() || !notes.isArray() || notes.size() > maxNotesPerChannel)
         return false;
 
     for (int i = 0; i < steps.size(); ++i)
@@ -89,6 +89,7 @@ bool readEvents(const juce::var& item, Pattern& pattern, ChannelData& row, int v
         MidiNoteEvent note;
         note.noteNumber = integer(value.getProperty("noteNumber", {}), 0, 127);
         note.velocity = static_cast<float>(number(value.getProperty("velocity", {}), 0.0, 1.0, -1.0));
+        note.pan = static_cast<float>(number(value.getProperty("pan", 0.0), -1.0, 1.0, 2.0));
         if (version >= 2)
         {
             note.start = integer(value.getProperty("start", {}), 0, pattern.length() - 1);
@@ -103,7 +104,7 @@ bool readEvents(const juce::var& item, Pattern& pattern, ChannelData& row, int v
             note.start = std::clamp(toTicks(start), 0, pattern.length() - 1);
             note.duration = std::clamp(toTicks(duration), 1, pattern.length() - note.start);
         }
-        if (note.noteNumber < 0 || note.velocity < 0.0f || note.start < 0 || note.duration < 1
+        if (note.noteNumber < 0 || note.velocity < 0.0f || note.pan > 1.0f || note.start < 0 || note.duration < 1
             || note.start + note.duration > pattern.length())
             return false;
         row.notes.push_back(note);
@@ -286,8 +287,13 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
             for (int step = 0; step < pattern.data.stepCount(); ++step)
                 steps.add(rows[i].steps[static_cast<std::size_t>(step)]);
             for (const auto& note : rows[i].notes)
-                notes.add(object({ { "noteNumber", note.noteNumber }, { "start", note.start },
-                                   { "duration", note.duration }, { "velocity", note.velocity } }));
+            {
+                auto entry = object({ { "noteNumber", note.noteNumber }, { "start", note.start },
+                                      { "duration", note.duration }, { "velocity", note.velocity } });
+                if (note.pan != 0.0f)
+                    entry.getDynamicObject()->setProperty("pan", note.pan);
+                notes.add(entry);
+            }
             sequences.add(object({ { "channelId", state.channels[i].id }, { "steps", steps }, { "notes", notes } }));
         }
         patterns.add(object({ { "id", pattern.id }, { "name", pattern.data.getName() }, { "bars", pattern.data.getBars() },

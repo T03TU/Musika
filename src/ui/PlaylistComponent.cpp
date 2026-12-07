@@ -54,6 +54,7 @@ void PlaylistComponent::fit(int viewportWidth, int viewportHeight)
 void PlaylistComponent::paint(juce::Graphics& g)
 {
     using namespace workspace;
+    const auto& [background, panel, canvas, raised, line, text, muted, accent, audio, signal] = colours(*this);
     g.fillAll(canvas);
     const auto visible = g.getClipBounds();
     g.setColour(panel);
@@ -66,7 +67,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
         const int y = rulerHeight + lane * laneHeight;
         if (y >= visible.getBottom() || y + laneHeight < visible.getY())
             continue;
-        g.setColour(lane % 2 == 0 ? juce::Colour(0xff1a1f29) : canvas);
+        g.setColour(lane % 2 == 0 ? panel : canvas);
         g.fillRect(visible.getX(), y, visible.getWidth(), laneHeight - 1);
         g.setColour(lane % 2 == 0 ? raised : panel);
         g.fillRect(0, y, headerWidth - 1, laneHeight - 1);
@@ -134,7 +135,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
             auto wave = area.withTrimmedTop(21.0f).reduced(3.0f, 4.0f);
             auto x = std::max(static_cast<int>(wave.getX()), visible.getX());
             const auto limit = std::min(static_cast<int>(wave.getRight()), visible.getRight());
-            g.setColour(juce::Colour(0xCC91B9EC));
+            g.setColour(clipColour.withAlpha(0.8f));
             for (; x < limit; ++x)
             {
                 const auto fraction = std::clamp((x - wave.getX()) / wave.getWidth(), 0.0f, 1.0f);
@@ -156,7 +157,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
                 };
                 g.drawLine(x, y(0), x + direction * width, y(visibleFrames));
             };
-            g.setColour(juce::Colour(0xFFB9D5FC));
+            g.setColour(clipColour.interpolatedWith(text, 0.4f));
             drawFade(clip.fadeIn, clip.fadeInOffset, area.getX(), 1.0f);
             drawFade(clip.fadeOut, clip.fadeOutOffset, area.getRight(), -1.0f);
         }
@@ -341,9 +342,9 @@ void PlaylistComponent::mouseUp(const juce::MouseEvent&)
     repaint();
 }
 
-bool PlaylistComponent::keyPressed(const juce::KeyPress& key)
+bool PlaylistComponent::deleteSelection()
 {
-    if (selected == 0 || key.getKeyCode() != juce::KeyPress::deleteKey)
+    if (selected == 0 || original)
         return false;
     eraseSelected();
     return true;

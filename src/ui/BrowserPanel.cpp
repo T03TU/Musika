@@ -42,11 +42,9 @@ BrowserPanel::BrowserPanel(musika::storage::DirectoryManager& dirManager,
     addAndMakeVisible(sampleListBox);
     sampleListBox.setModel(this);
     sampleListBox.setRowHeight(32);
-    sampleListBox.setColour(juce::ListBox::backgroundColourId, workspace::canvas);
 
     addChildComponent(emptyLabel);
     emptyLabel.setFont(workspace::font(13.0f));
-    emptyLabel.setColour(juce::Label::textColourId, workspace::muted);
     emptyLabel.setJustificationType(juce::Justification::centred);
     emptyLabel.setInterceptsMouseClicks(false, false);
     refreshList();
@@ -64,8 +62,9 @@ BrowserPanel::~BrowserPanel()
 
 void BrowserPanel::paint(juce::Graphics& g)
 {
-    g.fillAll(workspace::panel);
-    g.setColour(workspace::line);
+    const auto& palette = workspace::colours(*this);
+    g.fillAll(palette.panel);
+    g.setColour(palette.line);
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
 }
 
@@ -115,9 +114,10 @@ void BrowserPanel::paintListBoxItem(int rowNumber, juce::Graphics& g, int width,
     if (rowNumber < 0 || rowNumber >= static_cast<int>(displayedSamples.size()))
         return;
 
-    g.setColour(rowIsSelected ? workspace::audio.withAlpha(0.2f) : workspace::panel);
+    const auto& palette = workspace::colours(*this);
+    g.setColour(rowIsSelected ? palette.audio.withAlpha(0.2f) : palette.panel);
     g.fillRoundedRectangle(2.0f, 2.0f, static_cast<float>(width - 4), static_cast<float>(height - 4), 5.0f);
-    g.setColour(rowIsSelected ? workspace::audio : workspace::text);
+    g.setColour(rowIsSelected ? palette.audio : palette.text);
     g.setFont(workspace::font(13.0f));
     g.drawText(displayedSamples[static_cast<size_t>(rowNumber)].fileName,
                8, 0, width - 16, height, juce::Justification::centredLeft, true);

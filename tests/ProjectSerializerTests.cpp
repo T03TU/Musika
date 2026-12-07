@@ -18,7 +18,7 @@ TEST_CASE("A project round-trips patterns, stable references, sample paths, and 
     before.channels.front().destination = 2;
     auto variation = before.patterns.front().data;
     variation.setName("Variation");
-    variation.getChannels().front().notes.push_back({ 64, toTicks(1.5), toTicks(0.5), 0.75f });
+    variation.getChannels().front().notes.push_back({ 64, toTicks(1.5), toTicks(0.5), 0.75f, -0.5f });
     before.patterns.push_back({ 11, variation });
     before.clips = { { 1, 2, 5 * ticksPerBar, 11 } };
     static_cast<MixSettings&>(before.buses[2]) = { 0.5f, -0.25f, true };
@@ -42,6 +42,7 @@ TEST_CASE("A project round-trips patterns, stable references, sample paths, and 
     CHECK(row.steps[4]);
     REQUIRE(row.notes.size() == 1);
     CHECK(row.notes.front().noteNumber == 64);
+    CHECK(row.notes.front().pan == -0.5f);
     CHECK(after.channels.front().destination == 2);
     REQUIRE(after.clips.size() == 1);
     CHECK(after.clips.front().patternId == 11);
@@ -68,6 +69,7 @@ TEST_CASE("Legacy prototype files restore editable sequences without sample refe
     CHECK(loaded.channels.front().file == juce::File());
     CHECK(loaded.patterns.front().data.getChannels().front().steps[0]);
     CHECK(loaded.patterns.front().data.getChannels().front().notes.size() == 1);
+    CHECK(loaded.patterns.front().data.getChannels().front().notes.front().pan == 0.0f);
 }
 
 TEST_CASE("Unsupported and malformed manifests leave the open project intact")

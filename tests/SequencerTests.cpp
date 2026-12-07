@@ -120,3 +120,17 @@ TEST_CASE("Piano Roll voices transpose samples and honour note duration")
     CHECK(audio.getSample(0, 12) == Approx(12.5f / 64.0f));
     CHECK(audio.getMagnitude(0, 13, 19) == 0.0f);
 }
+
+TEST_CASE("Simultaneous Piano Roll notes can pan independently")
+{
+    auto project = oneShot();
+    auto& notes = project.patterns.front().data.getChannels().front().notes;
+    notes = { { 60, 0, ticksPerStep, 1.0f, -1.0f }, { 60, 0, ticksPerStep, 0.5f, 1.0f } };
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    const auto audio = render(sequencer, 1);
+
+    CHECK(audio.getSample(0, 0) == Approx(0.25f));
+    CHECK(audio.getSample(1, 0) == Approx(0.125f));
+}

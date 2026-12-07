@@ -1,21 +1,32 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+#include <optional>
 
 namespace musika::ui
 {
 namespace workspace
 {
-inline const juce::Colour background { 0xff101218 };
-inline const juce::Colour panel { 0xff1a1e27 };
-inline const juce::Colour canvas { 0xff141720 };
-inline const juce::Colour raised { 0xff242a36 };
-inline const juce::Colour line { 0xff343b49 };
-inline const juce::Colour text { 0xffedf0f6 };
-inline const juce::Colour muted { 0xffa7b0c1 };
-inline const juce::Colour accent { 0xfff3ba73 };
-inline const juce::Colour audio { 0xff8ebdf7 };
-inline const juce::Colour signal { 0xffa9d78e };
+struct Palette
+{
+    juce::Colour background, panel, canvas, raised, line, text, muted, accent, audio, signal;
+};
+
+inline const std::array names { "Slate", "Midnight", "Warm Studio" };
+inline const std::array palettes {
+    Palette { juce::Colour(0xff101419), juce::Colour(0xff191f27), juce::Colour(0xff131920), juce::Colour(0xff222c36),
+              juce::Colour(0xff35414e), juce::Colour(0xffedf3f8), juce::Colour(0xffa8b6c4), juce::Colour(0xff71e1c0),
+              juce::Colour(0xff8ebdf7), juce::Colour(0xffb9e488) },
+    Palette { juce::Colour(0xff15121e), juce::Colour(0xff201b31), juce::Colour(0xff191526), juce::Colour(0xff2c2542),
+              juce::Colour(0xff433856), juce::Colour(0xfff2eef9), juce::Colour(0xffbdb1d1), juce::Colour(0xffcab0ff),
+              juce::Colour(0xff92c7fb), juce::Colour(0xffa8e4c0) },
+    Palette { juce::Colour(0xff181512), juce::Colour(0xff24201c), juce::Colour(0xff1d1916), juce::Colour(0xff312a24),
+              juce::Colour(0xff493c31), juce::Colour(0xfff7efe6), juce::Colour(0xffc7b7a8), juce::Colour(0xfff3ba73),
+              juce::Colour(0xff9ac9d2), juce::Colour(0xffc1d993) }
+};
+
+const Palette& colours(const juce::Component&);
 
 inline juce::Font font(float size, int style = juce::Font::plain)
 {
@@ -26,24 +37,34 @@ inline juce::Font font(float size, int style = juce::Font::plain)
 class WorkspaceTheme final : public juce::LookAndFeel_V4
 {
 public:
-    WorkspaceTheme()
+    WorkspaceTheme() { apply(0, {}); }
+
+    const workspace::Palette& colours() const noexcept { return palette; }
+
+    void apply(int preset, std::optional<juce::Colour> customAccent)
     {
-        using namespace workspace;
+        palette = workspace::palettes[static_cast<std::size_t>(preset)];
+        if (customAccent)
+            palette.accent = *customAccent;
+        const auto& [background, panel, canvas, raised, line, text, muted, accent, audio, signal] = palette;
+        const auto onAccent = accent.contrasting();
         auto scheme = getDarkColourScheme();
         scheme.setUIColour(ColourScheme::windowBackground, background);
         scheme.setUIColour(ColourScheme::widgetBackground, raised);
         scheme.setUIColour(ColourScheme::menuBackground, panel);
         scheme.setUIColour(ColourScheme::defaultText, text);
         scheme.setUIColour(ColourScheme::highlightedFill, accent);
-        scheme.setUIColour(ColourScheme::highlightedText, background);
+        scheme.setUIColour(ColourScheme::highlightedText, onAccent);
         setColourScheme(scheme);
         setColour(juce::Label::textColourId, text);
         setColour(juce::ComboBox::backgroundColourId, canvas);
         setColour(juce::ComboBox::outlineColourId, line);
         setColour(juce::ComboBox::textColourId, text);
         setColour(juce::TextEditor::backgroundColourId, canvas);
+        setColour(juce::TextEditor::textColourId, text);
         setColour(juce::TextEditor::outlineColourId, line);
         setColour(juce::TextEditor::focusedOutlineColourId, accent);
+        setColour(juce::ListBox::backgroundColourId, canvas);
         setColour(juce::Slider::backgroundColourId, canvas);
         setColour(juce::Slider::thumbColourId, accent);
         setColour(juce::Slider::trackColourId, accent.withAlpha(0.5f));
@@ -58,7 +79,7 @@ public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&,
                               bool hovered, bool pressed) override
     {
-        using namespace workspace;
+        const auto& [background, panel, canvas, raised, line, text, muted, accent, audio, signal] = palette;
         const auto role = button.getComponentID();
         const bool primary = role == "primary";
         const bool nav = role == "navigation";
@@ -85,13 +106,12 @@ public:
 
     void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override
     {
-        using namespace workspace;
         const auto role = button.getComponentID();
         const bool primary = role == "primary";
         const bool nav = role == "navigation";
-        const auto colour = primary ? background : button.getToggleState() ? accent : text;
+        const auto colour = primary ? palette.accent.contrasting() : button.getToggleState() ? palette.accent : palette.text;
         g.setColour(colour.withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.45f));
-        g.setFont(font(nav ? 14.0f : 13.0f, primary || nav ? juce::Font::bold : juce::Font::plain));
+        g.setFont(workspace::font(nav ? 14.0f : 13.0f, primary || nav ? juce::Font::bold : juce::Font::plain));
         auto area = button.getLocalBounds().reduced(nav ? 12 : 4, 2);
         if (primary && (button.getButtonText() == "Play" || button.getButtonText() == "Pause"))
         {
@@ -110,7 +130,17 @@ public:
                 g.fillRect(x + 5.0f, y - 5.0f, 2.5f, 10.0f);
             }
         }
-        g.drawFittedText(button.getButtonText(), area, nav ? juce::Justification::centredLeft : juce::Justification::centred, 1);
+        g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
     }
+
+private:
+    workspace::Palette palette;
 };
+
+inline const workspace::Palette& workspace::colours(const juce::Component& component)
+{
+    if (const auto* theme = dynamic_cast<const WorkspaceTheme*>(&component.getLookAndFeel()))
+        return theme->colours();
+    return palettes.front();
+}
 }

@@ -1,7 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added workspace tabs, collapsible panels, theme presets, a custom accent colour, and rebindable shortcuts.
+- Added Piano Roll multi-selection, group move, duplicate and delete, note splitting, group velocity editing, per-note panning for sampler and Basic Synth channels, and grid panning with a fixed keyboard and bar ruler.
+
 ## 0.3.0
 
+- Added the Musika logo to the application and Windows `.musika` project files. Double-click a project in Explorer to open it.
 - Added VST3 instruments and mixer effects, plugin scanning in a separate process, native plugin editors, and project recall for plugin settings.
 - Added Basic Synth, low-pass filter, compressor, delay, and reverb. The first Piano Roll note in an empty project creates a Basic Synth channel.
 - Fixed sample previews continuing after pressing the main Stop button. Added a Stop preview button to the Library.

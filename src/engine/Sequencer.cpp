@@ -24,7 +24,7 @@ void appendEvents(std::vector<PlaybackEvent>& events, const Pattern& pattern, do
 
         for (const auto& note : channel.notes)
             events.push_back({ start + toBeats(note.start), index, note.noteNumber,
-                               note.velocity, toBeats(note.duration) });
+                               note.velocity, toBeats(note.duration), note.pan });
     }
 }
 
@@ -237,7 +237,10 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         return;
 
     const auto slot = activeVoices < voices.size() ? activeVoices++ : nextVoice++ % voices.size();
-    voices[slot] = { sample, event.channel, position, increment, remaining, event.velocity, loop };
+    const auto pan = std::clamp(event.pan, -1.0f, 1.0f);
+    const auto leftGain = event.velocity * (1.0f - std::max(0.0f, pan));
+    const auto rightGain = event.velocity * (1.0f + std::min(0.0f, pan));
+    voices[slot] = { sample, event.channel, position, increment, remaining, leftGain, rightGain, loop };
 }
 
 void Sequencer::render(float* const* output, int outputChannels, int frames, double sampleRate) noexcept
@@ -464,13 +467,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     const float fraction = static_cast<float>(phase - index);
                     const auto fade = voice.loop ? static_cast<float>(std::min({ 1.0,
                         voice.position / (voice.increment * sampleRate * 0.004), voice.remainingBeats / (step * sampleRate * 0.007) })) : 1.0f;
-                    const auto interpolate = [&](int channel)
+                    const auto interpolate = [&](int channel, float gain)
                     {
                         const auto* data = audio.getReadPointer(channel);
-                        return (data[index] + (data[next] - data[index]) * fraction) * voice.velocity * fade;
+                        return (data[index] + (data[next] - data[index]) * fraction) * gain * fade;
                     };
                     const auto& channel = current->channels[voice.channel];
-                    Stereo level { interpolate(0), interpolate(audio.getNumChannels() - 1) };
+                    Stereo level { interpolate(0, voice.leftGain),
+                                   interpolate(audio.getNumChannels() - 1, voice.rightGain) };
                     level.apply(channel.mix);
                     const auto bus = static_cast<std::size_t>(channel.destination);
                     clipMix->left[bus][frame] += level.left;

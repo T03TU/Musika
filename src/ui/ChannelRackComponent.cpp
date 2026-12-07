@@ -11,13 +11,14 @@ ChannelRackComponent::ChannelRackComponent(musika::engine::Pattern& pattern)
 
 void ChannelRackComponent::paint(juce::Graphics& g)
 {
-    g.fillAll(workspace::canvas);
+    const auto& palette = workspace::colours(*this);
+    g.fillAll(palette.canvas);
 
     const auto& channels = currentPattern.getChannels();
     const int stepAreaWidth = juce::jmax(1, getWidth() - labelWidth - 16);
     const float stepWidth = static_cast<float>(stepAreaWidth) / static_cast<float>(currentPattern.stepCount());
 
-    g.setColour(workspace::muted);
+    g.setColour(palette.muted);
     g.drawText("Channel", 16, 0, labelWidth - 20, 30, juce::Justification::centredLeft);
     for (int beat = 0; beat < currentPattern.getBars() * 4; ++beat)
         g.drawText(juce::String(beat + 1), labelWidth + static_cast<int>(beat * 4 * stepWidth), 0,
@@ -29,7 +30,7 @@ void ChannelRackComponent::paint(juce::Graphics& g)
     if (playhead >= 0.0)
     {
         const auto x = labelWidth + static_cast<float>(playhead * 4.0) * stepWidth;
-        g.setColour(workspace::signal);
+        g.setColour(palette.signal);
         g.fillRect(x, 24.0f, 2.0f, 10.0f);
     }
 
@@ -39,10 +40,10 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         const auto& channel = channels[static_cast<size_t>(ch)];
 
         // Channel label
-        g.setColour(ch == selectedChannel ? workspace::audio.withAlpha(0.28f) : workspace::panel);
+        g.setColour(ch == selectedChannel ? palette.audio.withAlpha(0.28f) : palette.panel);
         g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 8), static_cast<float>(rowHeight - 6), 4.0f);
 
-        g.setColour(juce::Colours::white);
+        g.setColour(palette.text);
         g.setFont(13.0f);
         g.drawText(channel.name, 16, y, labelWidth - 20, rowHeight - 6, juce::Justification::centredLeft);
 
@@ -53,9 +54,9 @@ void ChannelRackComponent::paint(juce::Graphics& g)
             const bool isBeatGroup = (s / 4) % 2 == 0;
 
             if (active)
-                g.setColour(workspace::accent);
+                g.setColour(palette.accent);
             else
-                g.setColour(isBeatGroup ? workspace::raised : workspace::panel);
+                g.setColour(isBeatGroup ? palette.raised : palette.panel);
 
             g.fillRoundedRectangle(x, static_cast<float>(y + 2), stepWidth - 4.0f, static_cast<float>(rowHeight - 10), 3.0f);
         }

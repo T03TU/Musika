@@ -1,0 +1,57 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+
+namespace musika::ui
+{
+enum class Shortcut
+{
+    playlist, rack, piano, mixer, play, save, undo, redo, redoAlternate,
+    selectNotes, deleteSelection, duplicateNotes, splitNotes, count
+};
+
+struct ShortcutDefinition
+{
+    const char* label;
+    const char* preference;
+    juce::KeyPress defaultKey;
+};
+
+inline const std::array<ShortcutDefinition, static_cast<std::size_t>(Shortcut::count)> shortcutDefinitions {{
+    { "Playlist", "playlist", juce::KeyPress(juce::KeyPress::F5Key) },
+    { "Channel Rack", "rack", juce::KeyPress(juce::KeyPress::F6Key) },
+    { "Piano Roll", "piano", juce::KeyPress(juce::KeyPress::F7Key) },
+    { "Mixer", "mixer", juce::KeyPress(juce::KeyPress::F9Key) },
+    { "Play / Pause", "play", juce::KeyPress(juce::KeyPress::spaceKey) },
+    { "Save project", "save", juce::KeyPress('S', juce::ModifierKeys::commandModifier, 0) },
+    { "Undo", "undo", juce::KeyPress('Z', juce::ModifierKeys::commandModifier, 0) },
+    { "Redo", "redo", juce::KeyPress('Y', juce::ModifierKeys::commandModifier, 0) },
+    { "Redo (alternate)", "redoAlternate", juce::KeyPress('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0) },
+    { "Select all notes", "selectNotes", juce::KeyPress('A', juce::ModifierKeys::commandModifier, 0) },
+    { "Delete selection", "deleteSelection", juce::KeyPress(juce::KeyPress::deleteKey) },
+    { "Duplicate notes", "duplicateNotes", juce::KeyPress('D', juce::ModifierKeys::commandModifier, 0) },
+    { "Split note in half", "splitNotes", juce::KeyPress('S') }
+}};
+
+using ShortcutKeys = std::array<juce::KeyPress, shortcutDefinitions.size()>;
+
+inline ShortcutKeys defaultShortcuts()
+{
+    ShortcutKeys keys;
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        keys[i] = shortcutDefinitions[i].defaultKey;
+    return keys;
+}
+
+inline juce::KeyPress normaliseShortcut(const juce::KeyPress& key)
+{
+    return { key.getKeyCode(), key.getModifiers().withoutMouseButtons(), 0 };
+}
+
+inline bool canBindShortcut(const juce::KeyPress& key)
+{
+    return key.isValid() && !key.isKeyCode(juce::KeyPress::escapeKey)
+        && !key.isKeyCode(juce::KeyPress::tabKey);
+}
+}

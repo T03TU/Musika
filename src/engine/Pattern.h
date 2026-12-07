@@ -12,6 +12,7 @@ inline constexpr Tick ticksPerBeat = 960;
 inline constexpr Tick ticksPerBar = 4 * ticksPerBeat;
 inline constexpr Tick ticksPerStep = ticksPerBeat / 4;
 inline constexpr int maxPatternBars = 16;
+inline constexpr int maxNotesPerChannel = 16384;
 
 inline double toBeats(Tick ticks) noexcept { return static_cast<double>(ticks) / ticksPerBeat; }
 inline Tick toTicks(double beats) noexcept { return static_cast<Tick>(std::lround(beats * ticksPerBeat)); }
@@ -22,6 +23,7 @@ struct MidiNoteEvent
     Tick start {};
     Tick duration { ticksPerStep };
     float velocity { 0.8f };
+    float pan {};
     bool operator==(const MidiNoteEvent&) const = default;
 };
 

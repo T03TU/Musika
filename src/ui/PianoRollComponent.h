@@ -9,57 +9,100 @@ namespace musika::ui
 class PianoRollComponent : public juce::Component
 {
 public:
-    explicit PianoRollComponent(engine::Pattern& pattern);
+    enum class Tool { draw, select, split };
+    enum class NoteControl { velocity, pan };
+    explicit PianoRollComponent(engine::Pattern& pattern, juce::Viewport& viewport);
     void setChannelIndex(int channelIndex);
+    void setTool(Tool next);
+    void selectAll();
+    void clearSelection();
+    void deleteSelected();
+    void duplicateSelected();
+    void splitSelected();
+    int selectionSize() const noexcept { return static_cast<int>(selected.size()); }
+    bool isEditing() const noexcept { return gesture != Gesture::none || editingNote >= 0; }
+
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
-    bool keyPressed(const juce::KeyPress&) override;
-    void paintVelocity(juce::Graphics&, int offset, int height);
-    void changeVelocity(int x, float velocity, bool start);
-    void finishVelocity();
+    void paintRuler(juce::Graphics&, int height) const;
+    void paintNoteControls(juce::Graphics&, int height);
+    void changeNoteControl(juce::Point<int> position, int height, bool start);
+    void finishNoteControl();
+    void setNoteControl(NoteControl control) noexcept { noteControl = control; }
 
-    std::function<void()> onEdit;
-    std::function<void()> onFirstNote;
-    int gridWidth() const noexcept { return getWidth() - keyWidth; }
+    std::function<void()> onEdit, onFirstNote, onSelectionChanged;
+    std::function<void(const juce::String&)> onStatus;
     double playhead { -1.0 };
     engine::Tick snap { engine::ticksPerStep };
     int pixelsPerBeat { 115 };
-    static constexpr int keyWidth = 52;
+    static constexpr int keyWidth = 58;
     static constexpr int rows = 128;
     static constexpr int rowHeight = 18;
 
 private:
+    enum class Gesture { none, move, resize, marquee, pan };
     std::vector<engine::MidiNoteEvent>* notes();
+    bool isSelected(int index) const;
     float xAt(engine::Tick) const noexcept;
     engine::Tick tickAt(int x) const noexcept;
+    engine::Tick snapNearest(engine::Tick tick) const noexcept;
+    float controlY(const engine::MidiNoteEvent&, int height) const noexcept;
+    juce::Rectangle<float> noteBounds(const engine::MidiNoteEvent&) const noexcept;
+    void setSelection(std::vector<int> indices);
+    void eraseNotes(const std::vector<int>& indices);
+    void splitNotes(const std::vector<int>& indices, std::optional<engine::Tick> cut);
     void commit();
 
     engine::Pattern& currentPattern;
+    juce::Viewport& view;
     int activeChannel { -1 };
-    int selected { -1 };
-    std::optional<engine::MidiNoteEvent> original;
+    Tool tool { Tool::draw };
+    NoteControl noteControl { NoteControl::velocity };
+    Gesture gesture {};
+    std::vector<int> selected, marqueeBase;
+    std::vector<std::pair<int, engine::MidiNoteEvent>> originals;
+    juce::Rectangle<int> marquee;
+    juce::Point<int> panStart, panPointerStart;
     engine::Tick grabTick {};
-    int grabPitch {};
-    bool resize {}, changed {};
+    int grabPitch {}, editingNote { -1 };
+    bool changed {};
 };
 
-class PianoVelocityLane : public juce::Component
+class PianoNoteLane : public juce::Component
 {
 public:
-    PianoVelocityLane(PianoRollComponent& editor, juce::Viewport& viewport) : piano(editor), view(viewport) {}
-    void paint(juce::Graphics& g) override { piano.paintVelocity(g, view.getViewPositionX(), getHeight()); }
-    void mouseDown(const juce::MouseEvent& e) override { edit(e, true); }
+    explicit PianoNoteLane(PianoRollComponent& editor) : piano(editor)
+    {
+        setTitle("Piano Roll note controls");
+    }
+    void paint(juce::Graphics& g) override { piano.paintNoteControls(g, getHeight()); }
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isLeftButtonDown())
+        {
+            piano.grabKeyboardFocus();
+            edit(e, true);
+        }
+    }
     void mouseDrag(const juce::MouseEvent& e) override { edit(e, false); }
-    void mouseUp(const juce::MouseEvent&) override { piano.finishVelocity(); }
+    void mouseUp(const juce::MouseEvent&) override { piano.finishNoteControl(); repaint(); }
 private:
     void edit(const juce::MouseEvent& e, bool start)
     {
-        piano.changeVelocity(e.x + view.getViewPositionX(), 1.0f - static_cast<float>(e.y) / getHeight(), start);
+        piano.changeNoteControl(e.getPosition(), getHeight(), start);
         repaint();
     }
     PianoRollComponent& piano;
-    juce::Viewport& view;
+};
+
+class PianoRuler : public juce::Component
+{
+public:
+    explicit PianoRuler(PianoRollComponent& editor) : piano(editor) {}
+    void paint(juce::Graphics& g) override { piano.paintRuler(g, getHeight()); }
+private:
+    PianoRollComponent& piano;
 };
 }

@@ -16,7 +16,6 @@ public:
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
-    bool keyPressed(const juce::KeyPress&) override;
 
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
@@ -24,6 +23,7 @@ public:
     void filesDropped(const juce::StringArray&, int x, int y) override;
     void fit(int viewportWidth, int viewportHeight);
     void clearSelection() noexcept;
+    bool deleteSelection();
     void addLane();
 
     int patternId { 1 };

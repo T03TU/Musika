@@ -12,6 +12,7 @@ struct PlaybackEvent
     int pitch { 60 };
     float velocity { 1.0f };
     double duration {};
+    float pan {};
 };
 
 struct PlaybackChannel
@@ -82,7 +83,7 @@ private:
         double position {};
         double increment {};
         double remainingBeats {};
-        float velocity {};
+        float leftGain {}, rightGain {};
         bool loop {};
     };
     struct MidiVoice { std::size_t channel {}; int pitch {}; double remaining {}; };
