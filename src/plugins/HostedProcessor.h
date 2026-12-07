@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginManager.h"
+#include "EffectDSP.h"
 #include "../engine/Project.h"
 #include <array>
 
@@ -18,17 +19,22 @@ public:
     void restoreState(const juce::String&);
     bool isOffline() const noexcept { return offlineInstance; }
     juce::AudioPluginInstance* plugin() const noexcept { return instance.get(); }
+    float gainReduction() const noexcept { return builtIn ? builtIn->gainReduction() : 0.0f; }
 
     void beginMidi(bool panic);
     void note(int pitch, float velocity, int frame);
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
-                 bool playing, float amount, float mix) noexcept;
+                 bool playing, const engine::ProcessorSlot&, bool instrument = false) noexcept;
 
 private:
-    explicit HostedProcessor(engine::ProcessorKind kind) : kind(kind) {}
+    explicit HostedProcessor(engine::ProcessorKind kind)
+    {
+        if (!engine::effectParameters(kind).empty())
+            builtIn = std::make_unique<EffectDSP>(kind);
+    }
     juce::Optional<PositionInfo> getPosition() const override { return position; }
 
-    engine::ProcessorKind kind;
+    std::unique_ptr<EffectDSP> builtIn;
     std::unique_ptr<juce::AudioPluginInstance> instance;
     juce::CriticalSection configuration;
     double preparedRate {};
@@ -37,11 +43,6 @@ private:
     juce::MidiBuffer midi;
     unsigned midiEvents {};
     bool recoverMidi {};
-    juce::Reverb reverb;
-    std::array<float, 2> filtered {};
-    float envelope {};
-    juce::AudioBuffer<float> delay;
-    int delayWrite {};
     std::array<std::array<float, blockSize>, 2> samples {};
 };
 }

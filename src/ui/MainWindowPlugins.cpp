@@ -5,8 +5,9 @@ namespace musika::ui
 using namespace engine;
 namespace
 {
-constexpr std::array effectKinds { ProcessorKind::filter, ProcessorKind::compressor, ProcessorKind::delay, ProcessorKind::reverb };
-constexpr std::array effectNames { "Low-pass filter", "Compressor", "Delay", "Reverb" };
+constexpr std::array effectKinds { ProcessorKind::equalizer, ProcessorKind::filter, ProcessorKind::compressor,
+                                   ProcessorKind::reverb, ProcessorKind::delay };
+constexpr std::array effectNames { "Equalizer", "Low-pass filter", "Compressor", "Reverb", "Delay" };
 
 ProcessorSlot vstSlot(const juce::PluginDescription& description)
 {
@@ -209,7 +210,7 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
         juce::PopupMenu options;
         if (slot.kind == ProcessorKind::vst3)
             options.addItem(base, "Open plugin");
-        options.addItem(base + 1, "Settings");
+        options.addItem(base + 1, slot.kind == ProcessorKind::vst3 ? "Wet mix" : "Open controls");
         options.addItem(base + 2, slot.bypass ? "Enable" : "Bypass");
         options.addItem(base + 3, "Move up", i > 0);
         options.addItem(base + 4, "Move down", i + 1 < effects.size());
@@ -246,6 +247,7 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
                     const auto index = static_cast<std::size_t>(id - 10);
                     slot.kind = effectKinds[index];
                     slot.name = effectNames[index];
+                    slot.parameters = defaultEffectParameters(slot.kind);
                     if (slot.kind == ProcessorKind::reverb || slot.kind == ProcessorKind::delay)
                         slot.mix = 0.35f;
                 }
@@ -263,7 +265,10 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
                 effectsNow.push_back(std::move(slot));
                 safe->mixer.refresh();
                 safe->publishEdit();
-                safe->setStatus("Added " + effectsNow.back().name + " to the mixer.");
+                if (effectsNow.back().kind != ProcessorKind::vst3)
+                    safe->showBuiltInEffect(bus, effectsNow.back());
+                else
+                    safe->setStatus("Added " + effectsNow.back().name + " to the mixer.");
                 return;
             }
             if (id < 100)
@@ -304,19 +309,17 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
 void MainContentComponent::editEffect(int bus, std::size_t index)
 {
     const auto& slot = project.buses[static_cast<std::size_t>(bus)].effects[index];
+    if (slot.kind != ProcessorKind::vst3)
+    {
+        showBuiltInEffect(bus, slot);
+        return;
+    }
     auto* dialog = new juce::AlertWindow(slot.name, "Enter values from 0 to 100%.", juce::MessageBoxIconType::NoIcon);
     dialog->addTextEditor("mix", juce::String(slot.mix * 100.0f, 1), "Wet mix (%)");
-    const bool builtIn = slot.kind != ProcessorKind::vst3;
-    if (builtIn)
-    {
-        const auto name = slot.kind == ProcessorKind::filter ? "Cutoff" : slot.kind == ProcessorKind::compressor ? "Compression"
-                         : slot.kind == ProcessorKind::delay ? "Delay time" : "Room size";
-        dialog->addTextEditor("amount", juce::String(slot.amount * 100.0f, 1), juce::String(name) + " (%)");
-    }
     dialog->addButton("Apply", 1, juce::KeyPress(juce::KeyPress::returnKey));
     dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     dialog->enterModalState(true, juce::ModalCallbackFunction::create(
-        [safe = SafePointer(this), dialog, bus, index, builtIn, epoch = projectEpoch](int choice)
+        [safe = SafePointer(this), dialog, bus, index, epoch = projectEpoch](int choice)
         {
             if (!safe || choice != 1 || safe->projectEpoch != epoch || !validBus(safe->project, bus))
                 return;
@@ -332,16 +335,67 @@ void MainContentComponent::editEffect(int bus, std::size_t index)
                 return input.getFloatValue() / 100.0f;
             };
             const auto mix = percent("mix");
-            const auto amount = builtIn ? percent("amount") : slots[index].amount;
-            if (mix < 0.0f || mix > 1.0f || amount < 0.0f || amount > 1.0f)
+            if (mix < 0.0f || mix > 1.0f)
             {
                 safe->setStatus("Enter numbers from 0 to 100% in the effect settings.");
                 return;
             }
             slots[index].mix = mix;
-            slots[index].amount = amount;
             safe->publishEdit();
         }), true);
+}
+
+void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
+{
+    if (!slot.runtime || effectParameters(slot.kind).empty())
+        return;
+
+    const auto locate = [safe = SafePointer(this), bus, runtime = std::weak_ptr(slot.runtime)]() -> ProcessorSlot*
+    {
+        const auto instance = runtime.lock();
+        if (!safe || !instance || !validBus(safe->project, bus))
+            return nullptr;
+        auto& chain = safe->project.buses[static_cast<std::size_t>(bus)].effects;
+        const auto found = std::find_if(chain.begin(), chain.end(),
+                                        [&instance](const auto& item) { return item.runtime == instance; });
+        return found == chain.end() ? nullptr : &*found;
+    };
+    const auto read = [safe = SafePointer(this), locate]() -> std::optional<EffectEditor::State>
+    {
+        if (const auto* effect = locate())
+        {
+            const auto reduction = safe->sequencer().isPlaying() && !effect->bypass ? effect->runtime->gainReduction() : 0.0f;
+            return EffectEditor::State { effect->parameters, effect->amount, effect->mix, reduction,
+                                         effect->bypass, safe->deviceRate(), safe->project.bpm };
+        }
+        return std::nullopt;
+    };
+    const auto channel = bus == 0 ? juce::String("Master") : "Insert " + juce::String(bus);
+    auto panel = std::make_unique<EffectEditor>(slot.kind, slot.name, channel, *read());
+    panel->readState = read;
+    panel->onEdit = [safe = SafePointer(this), locate](const EffectEditor::State& state, bool commit)
+    {
+        if (auto* effect = locate())
+        {
+            effect->parameters = state.parameters;
+            effect->mix = state.mix;
+            effect->bypass = state.bypass;
+            safe->publishEdit(commit);
+        }
+    };
+    if (effectWindow)
+        effectWindow->closeButtonPressed();
+    effectWindow = std::make_unique<EffectWindow>(slot.name + "  /  " + channel, std::move(panel), *this, theme);
+    effectWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+    {
+        if (!safe)
+            return false;
+        const auto pressed = normaliseShortcut(key);
+        for (const auto action : { Shortcut::play, Shortcut::save, Shortcut::undo, Shortcut::redo, Shortcut::redoAlternate })
+            if (safe->keyBindings[static_cast<std::size_t>(action)] == pressed)
+                return safe->keyPressed(key);
+        return false;
+    };
 }
 
 void MainContentComponent::scanPlugins(bool chooseFolder)
