@@ -273,6 +273,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    effectWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
     mediaWorker.request_stop();
@@ -573,6 +574,8 @@ void MainContentComponent::timerCallback()
 {
     sequencer().collectRetired();
     prepareProcessorRates();
+    if (effectWindow && !effectWindow->isVisible())
+        effectWindow.reset();
     if (pluginWindow && !pluginWindow->isVisible())
     {
         capturePluginState();
@@ -816,7 +819,7 @@ void MainContentComponent::updateTitle()
 
 void MainContentComponent::undo(bool redo)
 {
-    if (controlDragging)
+    if (controlDragging || (effectWindow && effectWindow->isEditing()))
         return;
     capturePluginState();
     if (!history.canUndo(redo))
@@ -908,6 +911,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
 {
     sequencer().stop();
     browser.stopPreview();
+    effectWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
     project = std::move(next);

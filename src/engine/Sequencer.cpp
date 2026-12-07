@@ -503,7 +503,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     std::fill_n(left.begin(), count, 0.0f);
                     std::fill_n(right.begin(), count, 0.0f);
                     processor->process(left.data(), right.data(), count, sampleRate, current->bpm,
-                                       blockBeat, playing, 0.0f, 1.0f);
+                                       blockBeat, playing, channel.instrument, true);
                     const auto bus = static_cast<std::size_t>(channel.destination);
                     for (int frame = 0; frame < activeFrames; ++frame)
                     {
@@ -525,7 +525,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     {
                         effect.runtime->beginMidi(false);
                         effect.runtime->process(left.data(), right.data(), activeFrames, sampleRate, current->bpm,
-                                                blockBeat, playing, effect.amount, effect.mix);
+                                                blockBeat, playing, effect);
                     }
                 for (int frame = 0; frame < activeFrames; ++frame)
                 {

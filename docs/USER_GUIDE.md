@@ -27,8 +27,20 @@ Open **Settings** in the transport to choose Slate, Midnight, or Warm Studio. En
 ## Add instruments and effects
 
 - Use **File > Scan installed VST3 plugins** or **Scan a VST3 folder** to build the plugin list. Open **+ Instrument** in the Rack or Piano Roll and choose **Basic Synth** or a scanned VST3 instrument. Use **Open instrument** in the Channel panel to reopen its plugin window.
-- Choose **Effects** on a Mixer strip to add a low-pass filter, compressor, delay, reverb, or a scanned VST3 effect. The menu lets you edit the wet mix, bypass, reorder, or remove an effect. Open a VST3 effect's plugin window for its own controls.
+- Choose **Effects** on a Mixer strip and select **Add built-in effect** or **Add VST3 effect**. Built-in effects open their controls when added. To reopen one, select its slot and choose **Open controls**. The window title shows which insert it controls. The same menu lets you bypass, reorder, or remove effects, and open a VST3 effect's own editor.
 - Mixer effects run in slot order before the strip fader and sends. Musika hosts mono or stereo VST3 main buses. Projects save plugin settings and require the matching installed and scanned VST3 when reopened.
+
+### Shape an insert while it plays
+
+Drag a knob or type a value in its readout. The change is audible during playback. Double-click a knob to reset it. Each drag creates one undo step. Playback, undo, redo, and save shortcuts also work in the effect window. Use **Bypass** to compare the processed signal with the input, or **Wet mix** to blend them.
+
+| Effect | Controls and visual feedback |
+| --- | --- |
+| Equalizer | Three bell bands with independent frequency, gain, and Q. Drag each band's colour-matched node horizontally for frequency and vertically for gain. |
+| Low-pass filter | Cutoff, resonance, 6/12/24 dB-per-octave slope, and drive. The graph shows the linear frequency response. Drag the node to set cutoff and resonance. The 6 dB mode has a fixed resonance response. |
+| Compressor | Threshold, ratio, attack, release, knee, and makeup gain. The transfer curve shows the steady-state output level, and the meter shows gain reduction during playback. |
+| Reverb | Room size, decay, pre-delay, and damping. Drag the handle on the front corner of the room to resize it. |
+| Delay | Free time or tempo-synced note divisions, feedback, echo tone, and stereo spread. Drag the echo handle horizontally to change time or division and vertically to adjust feedback. The two colours show left and right taps. |
 
 ## Arrange and mix
 
@@ -41,7 +53,7 @@ Open **Settings** in the transport to choose Slate, Midnight, or Warm Studio. En
 ## Save, relink, and export
 
 - Use **File → Save** to create a `.musika` project. Launch Musika once to register its project icon and double-click `.musika` projects in Windows Explorer to open them. An asterisk marks unsaved edits. Use **Ctrl+Z** to undo and **Ctrl+Y** or **Ctrl+Shift+Z** to redo during the session.
-- To move a project, place its media in a folder beside the manifest before importing and copy the whole project folder. Media outside that folder is saved by absolute path. Older `.musika` projects still open. Projects with instruments or effects use schema version 3.
+- To move a project, place its media in a folder beside the manifest before importing and copy the whole project folder. Media outside that folder is saved by absolute path. Older `.musika` projects still open with their original effect processing. Projects with detailed built-in effect settings use schema version 4. Changing a sound control on an older insert switches it to the new processing for that effect.
 - For missing sampler media, select the channel and use **Relink**. For Playlist audio, right-click the affected clip and choose **Relink audio source**. Use audio at the original sample rate and with at least the original number of frames to preserve the edit boundaries.
 - Use **File → Export Song as WAV** and choose 48 or 44.1 kHz. Both export stereo 24-bit PCM through the Master mix from the beginning to the final clip boundary. Export requires the media and plugins used by the arrangement and runs independently of the live transport. Use **Cancel export** in the status area to stop it.
 
