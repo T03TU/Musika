@@ -1,79 +1,503 @@
 #include "PlaylistComponent.h"
+#include "WorkspaceTheme.h"
+#include "../engine/StreamSource.h"
 #include <algorithm>
+#include <cmath>
 
 namespace musika::ui
 {
+using namespace engine;
+
+PlaylistComponent::PlaylistComponent(Project& state) : project(state)
+{
+    setWantsKeyboardFocus(true);
+    setTitle("Playlist");
+}
+
+float PlaylistComponent::xAt(double beat) const noexcept
+{
+    return static_cast<float>(headerWidth + beat * pixelsPerBar / 4.0);
+}
+
+Tick PlaylistComponent::tickAt(int x, bool nearest) const noexcept
+{
+    const auto raw = static_cast<double>(x - headerWidth) * ticksPerBar / pixelsPerBar;
+    const auto scaled = raw / snap;
+    return std::clamp(static_cast<Tick>(nearest ? std::round(scaled) : std::floor(scaled)) * snap, 0, timelineLimit - 1);
+}
+
+int PlaylistComponent::laneAt(int y) const noexcept
+{
+    return y < rulerHeight ? -1 : (y - rulerHeight) / laneHeight;
+}
+
+juce::Rectangle<float> PlaylistComponent::bounds(const Clip& clip) const
+{
+    const auto x = xAt(toBeats(clip.start));
+    const auto width = static_cast<float>(project.clipBeats(clip) * pixelsPerBar / 4.0);
+    return { x + 1.0f, static_cast<float>(rulerHeight + clip.lane * laneHeight + 3),
+             std::max(3.0f, width - 2.0f), static_cast<float>(laneHeight - 6) };
+}
+
+void PlaylistComponent::fit(int viewportWidth, int viewportHeight)
+{
+    viewWidth = viewportWidth;
+    viewHeight = viewportHeight;
+    double end = 0.0;
+    for (const auto& clip : project.clips)
+        end = std::max(end, toBeats(clip.start) + project.clipBeats(clip));
+    const auto bars = static_cast<int>(std::clamp(std::ceil(end / 4.0) + 8.0, 16.0, static_cast<double>(maxBars)));
+    setSize(std::max(viewWidth, headerWidth + bars * pixelsPerBar),
+            std::max(viewHeight, rulerHeight + project.lanes.size() * laneHeight));
+}
+
 void PlaylistComponent::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xFF1B2025));
-    g.setFont(14.0f);
-    for (int lane = 0; lane < engine::laneCount; ++lane)
+    using namespace workspace;
+    g.fillAll(canvas);
+    const auto visible = g.getClipBounds();
+    g.setColour(panel);
+    g.fillRect(0, 0, getWidth(), rulerHeight);
+    g.setFont(font(13.0f, juce::Font::bold));
+    g.setColour(muted);
+    g.drawText("LANES", 12, 0, headerWidth - 20, rulerHeight, juce::Justification::centredLeft);
+    for (int lane = 0; lane < project.lanes.size(); ++lane)
     {
         const int y = rulerHeight + lane * laneHeight;
-        g.setColour(juce::Colour(lane % 2 == 0 ? 0xFF222930 : 0xFF1E252B));
-        g.fillRect(0, y, getWidth(), laneHeight - 1);
-        g.setColour(juce::Colour(0xFFB8C7CC));
-        g.drawText("Lane " + juce::String(lane + 1), 10, y, headerWidth - 16, laneHeight, juce::Justification::centredLeft);
+        if (y >= visible.getBottom() || y + laneHeight < visible.getY())
+            continue;
+        g.setColour(lane % 2 == 0 ? juce::Colour(0xff1a1f29) : canvas);
+        g.fillRect(visible.getX(), y, visible.getWidth(), laneHeight - 1);
+        g.setColour(lane % 2 == 0 ? raised : panel);
+        g.fillRect(0, y, headerWidth - 1, laneHeight - 1);
+        g.setColour(text);
+        g.drawFittedText(project.lanes[lane], { 12, y, headerWidth - 22, laneHeight },
+                         juce::Justification::centredLeft, 1);
     }
 
-    for (int bar = 0; bar <= engine::barCount; ++bar)
+    const auto beatWidth = pixelsPerBar / 4.0f;
+    const int first = std::max(0, static_cast<int>((visible.getX() - headerWidth) / beatWidth));
+    const int last = std::min(maxBars * 4, static_cast<int>((visible.getRight() - headerWidth) / beatWidth) + 1);
+    for (int beat = first; beat <= last; ++beat)
     {
-        const int x = headerWidth + bar * barWidth;
-        g.setColour(juce::Colour(bar % 4 == 0 ? 0xFF495761 : 0xFF343E47));
-        g.drawVerticalLine(x, 0.0f, static_cast<float>(rulerHeight + engine::laneCount * laneHeight));
-        if (bar < engine::barCount)
+        const auto x = static_cast<int>(xAt(beat));
+        g.setColour(beat % 16 == 0 ? muted.withAlpha(0.42f) : beat % 4 == 0 ? line : line.withAlpha(0.38f));
+        g.drawVerticalLine(x, beat % 4 == 0 ? 0.0f : static_cast<float>(rulerHeight), static_cast<float>(visible.getBottom()));
+        if (beat % 4 == 0)
         {
-            g.setColour(juce::Colour(0xFFB8C7CC));
-            g.drawText(juce::String(bar + 1), x + 8, 0, barWidth - 8, rulerHeight, juce::Justification::centredLeft);
+            g.setColour(beat % 16 == 0 ? accent : muted);
+            g.drawText(juce::String(beat / 4 + 1), x + 6, 0, pixelsPerBar - 8, rulerHeight,
+                       juce::Justification::centredLeft);
         }
     }
 
-    for (const auto& clip : project.clips)
+    const auto drawClip = [&](const Clip& clip)
     {
-        const auto pattern = std::find_if(project.patterns.begin(), project.patterns.end(),
-                                          [&](const auto& candidate) { return candidate.id == clip.patternId; });
-        if (pattern == project.patterns.end())
-            continue;
+        const auto area = bounds(clip);
+        if (!area.intersects(visible.toFloat()))
+            return;
+        const auto* asset = project.findAsset(clip.assetId);
+        const auto* pattern = project.findPattern(clip.patternId);
+        const bool missing = asset != nullptr && (!asset->stream || asset->stream->failed());
+        const auto clipColour = missing ? juce::Colour(0xfff2a098) : asset ? audio : accent;
+        g.setColour(clipColour.interpolatedWith(panel, 0.72f));
+        g.fillRoundedRectangle(area, 5.0f);
+        g.setColour(clipColour.withAlpha(0.85f));
+        g.fillRoundedRectangle(area.withWidth(std::min(3.0f, area.getWidth())).reduced(0.0f, 2.0f), 1.5f);
+        if (pattern != nullptr && area.getWidth() > 18.0f)
+        {
+            const auto score = area.withTrimmedTop(23.0f).reduced(7.0f, 4.0f);
+            const auto& rows = pattern->data.getChannels();
+            const auto scale = score.getWidth() / static_cast<float>(pattern->data.length());
+            g.setColour(clipColour.withAlpha(0.7f));
+            for (std::size_t i = 0; i < std::min<std::size_t>(rows.size(), 4); ++i)
+            {
+                const auto& row = rows[i];
+                const auto y = score.getY() + static_cast<float>(i) * 4.0f;
+                const auto stepEnd = pattern->data.stepCount();
+                for (int step = 0; step < stepEnd; ++step)
+                    if (row.steps[static_cast<std::size_t>(step)])
+                        g.fillRect(score.getX() + static_cast<float>(step * ticksPerStep) * scale, y,
+                                   std::max(1.0f, static_cast<float>(ticksPerStep) * scale * 0.61f), 2.0f);
+                const auto noteCount = std::min<std::size_t>(row.notes.size(), 64);
+                for (std::size_t n = 0; n < noteCount; ++n)
+                {
+                    const auto& note = row.notes[n];
+                    g.fillRect(score.getX() + static_cast<float>(note.start) * scale,
+                               score.getBottom() - 2.0f - static_cast<float>(note.noteNumber % 12),
+                               std::max(1.0f, static_cast<float>(note.duration) * scale), 2.0f);
+                }
+            }
+        }
+        if (asset != nullptr && asset->stream && area.getWidth() >= 12.0f)
+        {
+            auto wave = area.withTrimmedTop(21.0f).reduced(3.0f, 4.0f);
+            auto x = std::max(static_cast<int>(wave.getX()), visible.getX());
+            const auto limit = std::min(static_cast<int>(wave.getRight()), visible.getRight());
+            g.setColour(juce::Colour(0xCC91B9EC));
+            for (; x < limit; ++x)
+            {
+                const auto fraction = std::clamp((x - wave.getX()) / wave.getWidth(), 0.0f, 1.0f);
+                const double frame = static_cast<double>(clip.sourceStart) + fraction * static_cast<double>(clip.sourceLength);
+                const auto bin = std::clamp(static_cast<int>(frame * StreamSource::waveformBins / static_cast<double>(asset->stream->length())),
+                                            0, StreamSource::waveformBins - 1);
+                const auto height = std::min(1.0f, asset->stream->peak(bin)) * wave.getHeight() * 0.5f;
+                g.drawVerticalLine(x, wave.getCentreY() - height, wave.getCentreY() + height);
+            }
+            const auto drawFade = [&](juce::int64 length, juce::int64 offset, float x, float direction)
+            {
+                if (length <= offset)
+                    return;
+                const auto visibleFrames = std::min(length - offset, clip.sourceLength);
+                const auto width = area.getWidth() * static_cast<float>(static_cast<double>(visibleFrames) / static_cast<double>(clip.sourceLength));
+                const auto y = [&](juce::int64 frame)
+                {
+                    return area.getY() + 16.0f - 13.0f * static_cast<float>(static_cast<double>(offset + frame) / static_cast<double>(length));
+                };
+                g.drawLine(x, y(0), x + direction * width, y(visibleFrames));
+            };
+            g.setColour(juce::Colour(0xFFB9D5FC));
+            drawFade(clip.fadeIn, clip.fadeInOffset, area.getX(), 1.0f);
+            drawFade(clip.fadeOut, clip.fadeOutOffset, area.getRight(), -1.0f);
+        }
+        const auto name = asset != nullptr ? asset->file.getFileNameWithoutExtension()
+                                          : pattern != nullptr ? pattern->data.getName() : juce::String();
+        g.setColour(text);
+        g.drawFittedText(missing ? "Missing: " + name : name, area.toNearestInt().withHeight(23).reduced(6, 2),
+                         juce::Justification::centredLeft, 1);
+        if (clip.id == selected)
+        {
+            g.setColour(clipColour);
+            g.drawRoundedRectangle(area, 5.0f, 1.5f);
+        }
+    };
+    for (const auto& clip : project.clips)
+        if (!preview || preview->id != clip.id)
+            drawClip(clip);
+    if (preview)
+        drawClip(*preview);
 
-        const juce::Rectangle<int> bounds(headerWidth + clip.bar * barWidth + 3, rulerHeight + clip.lane * laneHeight + 5,
-                                          barWidth - 6, laneHeight - 10);
-        g.setColour(juce::Colour(clip.patternId == patternId ? 0xFF286B64 : 0xFF3B586A));
-        g.fillRoundedRectangle(bounds.toFloat(), 5.0f);
-        g.setColour(juce::Colours::white);
-        g.drawFittedText(pattern->data.getName(), bounds.reduced(8, 3), juce::Justification::centredLeft, 1);
+    if (project.clips.empty())
+    {
+        const juce::Rectangle<int> card(headerWidth + 25, rulerHeight + 25, std::min(330, std::max(200, viewWidth - headerWidth - 42)), 74);
+        g.setColour(panel);
+        g.fillRoundedRectangle(card.toFloat(), 8.0f);
+        g.setColour(line);
+        g.drawRoundedRectangle(card.toFloat().reduced(0.5f), 8.0f, 1.0f);
+        auto copy = card.reduced(14, 11);
+        g.setColour(text);
+        g.setFont(font(16.0f, juce::Font::bold));
+        g.drawText("Start your arrangement", copy.removeFromTop(24), juce::Justification::centredLeft);
+        g.setColour(muted);
+        g.setFont(font(12.0f));
+        g.drawFittedText("Drop audio here or click a lane to place a pattern.", copy, juce::Justification::centredLeft, 2);
     }
 
     if (playhead >= 0.0)
     {
-        g.setColour(juce::Colour(0xFF80EADF));
-        const int x = headerWidth + static_cast<int>(playhead * barWidth / 4.0);
-        g.fillRect(x, 0, 2, rulerHeight + engine::laneCount * laneHeight);
+        const auto x = xAt(playhead);
+        g.setColour(signal);
+        g.drawVerticalLine(static_cast<int>(x), 0.0f, static_cast<float>(visible.getBottom()));
+        juce::Path marker;
+        marker.addTriangle(x - 5.0f, 0.0f, x + 5.0f, 0.0f, x, 8.0f);
+        g.fillPath(marker);
     }
+}
+
+Clip* PlaylistComponent::clipById(int id)
+{
+    const auto found = std::find_if(project.clips.begin(), project.clips.end(), [id](const auto& clip) { return clip.id == id; });
+    return found == project.clips.end() ? nullptr : &*found;
 }
 
 void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
 {
-    if (e.x < headerWidth || e.y < rulerHeight)
+    grabKeyboardFocus();
+    original.reset();
+    preview.reset();
+    if (e.y < rulerHeight && e.x >= headerWidth)
+    {
+        if (onSeek) onSeek(toBeats(tickAt(e.x, true)));
         return;
-
-    const int bar = (e.x - headerWidth) / barWidth;
-    const int lane = (e.y - rulerHeight) / laneHeight;
-    if (bar >= engine::barCount || lane >= engine::laneCount)
+    }
+    const int lane = laneAt(e.y);
+    if (!juce::isPositiveAndBelow(lane, project.lanes.size()))
         return;
+    if (e.x < headerWidth)
+    {
+        if (e.getNumberOfClicks() > 1 || e.mods.isPopupMenu())
+            renameLane(lane);
+        return;
+    }
 
-    auto& clips = project.clips;
-    const auto existing = std::find_if(clips.begin(), clips.end(),
-                                       [&](const auto& clip) { return clip.lane == lane && clip.bar == bar; });
-    if (e.mods.isRightButtonDown() && existing != clips.end())
-        clips.erase(existing);
-    else if (e.mods.isLeftButtonDown() && existing == clips.end())
-        clips.push_back({ lane, bar, patternId });
-    else if (e.mods.isLeftButtonDown() && existing->patternId != patternId)
-        existing->patternId = patternId;
+    const auto hit = std::find_if(project.clips.rbegin(), project.clips.rend(), [&](const auto& clip)
+    {
+        return bounds(clip).contains(e.position);
+    });
+    if (hit != project.clips.rend())
+    {
+        selected = hit->id;
+        if (e.mods.isPopupMenu())
+            showClipMenu(selected, tickAt(e.x, true));
+        else
+        {
+            original = *hit;
+            const auto area = bounds(*hit);
+            const auto left = e.position.x - area.getX();
+            const auto right = area.getRight() - e.position.x;
+            const auto edge = std::min(9.0f, area.getWidth() / 4.0f);
+            gesture = Gesture::move;
+            if (hit->isAudio())
+            {
+                if (e.mods.isAltDown())
+                    gesture = Gesture::slip;
+                else if (e.position.y < area.getY() + 14.0f && (left < edge || right < edge))
+                    gesture = left < right ? Gesture::fadeIn : Gesture::fadeOut;
+                else if (left < edge)
+                    gesture = Gesture::trimLeft;
+                else if (right < edge)
+                    gesture = Gesture::trimRight;
+            }
+        }
+        repaint();
+        return;
+    }
+
+    const auto* pattern = project.findPattern(patternId);
+    const auto start = tickAt(e.x);
+    if (e.mods.isLeftButtonDown() && pattern != nullptr && start + pattern->data.length() <= timelineLimit
+        && project.clips.size() < maxClips)
+    {
+        selected = nextId(project.clips);
+        project.clips.push_back({ selected, lane, start, patternId });
+        commit();
+    }
+}
+
+void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
+{
+    if (!original)
+        return;
+    auto clip = *original;
+    const auto length = std::clamp(std::ceil(project.clipBeats(clip) * ticksPerBeat), 1.0, static_cast<double>(timelineLimit));
+    const auto dx = (e.x - e.getMouseDownX()) * static_cast<double>(ticksPerBar) / pixelsPerBar;
+    const auto delta = static_cast<Tick>(std::round(dx / snap)) * snap;
+    if (gesture == Gesture::move)
+    {
+        clip.start = std::clamp(original->start + delta, 0, timelineLimit - static_cast<Tick>(length));
+        clip.lane = std::clamp(laneAt(e.y), 0, project.lanes.size() - 1);
+    }
+    else if (const auto* asset = project.findAsset(clip.assetId))
+    {
+        const auto framesPerTick = 60.0 * asset->sampleRate / (project.bpm * ticksPerBeat);
+        const auto shift = static_cast<juce::int64>(std::llround(delta * framesPerTick));
+        const auto rawShift = static_cast<juce::int64>(std::llround(dx * framesPerTick));
+        if (gesture == Gesture::slip)
+            clip.sourceStart = std::clamp(clip.sourceStart + shift, juce::int64 {}, asset->frames - clip.sourceLength);
+        else if (gesture == Gesture::trimLeft)
+        {
+            const auto applied = std::clamp(shift, -std::min(clip.sourceStart, static_cast<juce::int64>(clip.start * framesPerTick)),
+                                           clip.sourceLength - 1);
+            clip.sourceStart += applied;
+            clip.sourceLength -= applied;
+            if (clip.fadeIn > 0)
+                clip.fadeInOffset = std::clamp(clip.fadeInOffset + applied, juce::int64 {}, asset->frames);
+            clip.start += static_cast<Tick>(std::llround(static_cast<double>(applied) / framesPerTick));
+        }
+        else if (gesture == Gesture::trimRight)
+        {
+            const auto rightLimit = static_cast<juce::int64>((timelineLimit - clip.start) * framesPerTick);
+            clip.sourceLength = std::clamp(clip.sourceLength + shift, juce::int64 { 1 },
+                                          std::max<juce::int64>(1, std::min(asset->frames - clip.sourceStart, rightLimit)));
+            if (clip.fadeOut > 0)
+                clip.fadeOutOffset = std::clamp(clip.fadeOutOffset + original->sourceLength - clip.sourceLength,
+                                                juce::int64 {}, asset->frames);
+        }
+        else if (gesture == Gesture::fadeIn && rawShift != 0)
+        {
+            clip.fadeIn = std::clamp(clip.fadeIn - clip.fadeInOffset + rawShift, juce::int64 {}, clip.sourceLength);
+            clip.fadeInOffset = 0;
+        }
+        else if (gesture == Gesture::fadeOut && rawShift != 0)
+        {
+            clip.fadeOut = std::clamp(clip.fadeOut - clip.fadeOutOffset - rawShift, juce::int64 {}, clip.sourceLength);
+            clip.fadeOutOffset = 0;
+        }
+    }
+    preview = clip;
+    repaint();
+}
+
+void PlaylistComponent::mouseUp(const juce::MouseEvent&)
+{
+    if (original && preview && *original != *preview)
+        if (auto* target = clipById(original->id))
+        {
+            *target = *preview;
+            commit();
+        }
+    original.reset();
+    preview.reset();
+    repaint();
+}
+
+bool PlaylistComponent::keyPressed(const juce::KeyPress& key)
+{
+    if (selected == 0 || key.getKeyCode() != juce::KeyPress::deleteKey)
+        return false;
+    eraseSelected();
+    return true;
+}
+
+void PlaylistComponent::showClipMenu(int id, Tick at)
+{
+    const auto* clip = clipById(id);
+    if (clip == nullptr)
+        return;
+    juce::PopupMenu menu;
+    menu.addItem(1, "Duplicate after clip", project.clips.size() < maxClips);
+    menu.addItem(2, "Delete");
+    if (clip->isAudio())
+    {
+        menu.addItem(3, "Split at cursor", at > clip->start && toBeats(at - clip->start) < project.clipBeats(*clip)
+                                           && project.clips.size() < maxClips);
+        menu.addItem(4, "Relink audio source");
+        juce::PopupMenu output;
+        for (int i = 0; i < static_cast<int>(project.buses.size()); ++i)
+            output.addItem(100 + i, i == 0 ? "Master" : "Insert " + juce::String(i), true, clip->destination == i);
+        menu.addSubMenu("Mixer destination", output);
+    }
     else
-        return;
+        menu.addItem(5, "Make Unique", project.patterns.size() < maxPatterns);
 
+    menu.showMenuAsync(juce::PopupMenu::Options(), [safe = SafePointer(this), id, at](int choice)
+    {
+        if (!safe || choice == 0)
+            return;
+        auto* target = safe->clipById(id);
+        if (target == nullptr)
+            return;
+        auto& state = safe->project;
+        if (choice == 1)
+        {
+            auto copy = *target;
+            const auto length = std::ceil(state.clipBeats(copy) * ticksPerBeat);
+            if (copy.start + 2.0 * length > timelineLimit || state.clips.size() >= maxClips)
+            {
+                if (safe->onStatus) safe->onStatus("The duplicate would exceed the Playlist limits.");
+                return;
+            }
+            copy.id = nextId(state.clips);
+            copy.start += static_cast<Tick>(length);
+            state.clips.push_back(copy);
+            safe->selected = copy.id;
+        }
+        else if (choice == 2)
+        {
+            safe->selected = id;
+            safe->eraseSelected();
+            return;
+        }
+        else if (choice == 3)
+        {
+            if (!state.splitAudioClip(id, at))
+                return;
+        }
+        else if (choice == 4)
+        {
+            if (safe->onRelink) safe->onRelink(target->assetId);
+            return;
+        }
+        else if (choice == 5)
+        {
+            const auto* pattern = state.findPattern(target->patternId);
+            if (pattern == nullptr || state.patterns.size() >= maxPatterns)
+                return;
+            auto copy = *pattern;
+            copy.id = nextId(state.patterns);
+            copy.data.setName(copy.data.getName().substring(0, 75) + " copy");
+            target->patternId = copy.id;
+            state.patterns.push_back(std::move(copy));
+        }
+        else if (choice >= 100 && choice < 100 + static_cast<int>(state.buses.size()))
+            target->destination = choice - 100;
+        else
+            return;
+        safe->commit();
+    });
+}
+
+void PlaylistComponent::renameLane(int lane)
+{
+    auto* dialog = new juce::AlertWindow("Rename lane", "Enter a lane name.", juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor("name", project.lanes[lane]);
+    dialog->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe = SafePointer(this), dialog, lane](int result)
+    {
+        if (!safe || result != 1 || !juce::isPositiveAndBelow(lane, safe->project.lanes.size()))
+            return;
+        const auto name = dialog->getTextEditorContents("name").trim().substring(0, 80);
+        if (name.isNotEmpty() && name != safe->project.lanes[lane])
+        {
+            safe->project.lanes.set(lane, name);
+            safe->commit();
+        }
+    }), true);
+}
+
+void PlaylistComponent::addLane()
+{
+    if (project.lanes.size() < maxLanes)
+    {
+        project.lanes.add("Lane " + juce::String(project.lanes.size() + 1));
+        commit();
+    }
+}
+
+void PlaylistComponent::eraseSelected()
+{
+    if (std::erase_if(project.clips, [this](const auto& clip) { return clip.id == selected; }) != 0)
+    {
+        selected = 0;
+        commit();
+    }
+}
+
+void PlaylistComponent::clearSelection() noexcept
+{
+    selected = 0;
+    original.reset();
+    preview.reset();
+}
+
+void PlaylistComponent::commit()
+{
+    fit(viewWidth, viewHeight);
     if (onEdit) onEdit();
     repaint();
+}
+
+bool PlaylistComponent::isInterestedInDragSource(const SourceDetails& details)
+{
+    return details.description.toString().startsWith("musika-file:");
+}
+
+void PlaylistComponent::itemDropped(const SourceDetails& details)
+{
+    filesDropped({ details.description.toString().fromFirstOccurrenceOf("musika-file:", false, false) },
+                   details.localPosition.x, details.localPosition.y);
+}
+
+bool PlaylistComponent::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    return files.size() == 1;
+}
+
+void PlaylistComponent::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    const auto lane = laneAt(y);
+    if (onImport && files.size() == 1 && x >= headerWidth && juce::isPositiveAndBelow(lane, project.lanes.size()))
+        onImport(juce::File(files[0]), lane, tickAt(x));
 }
 }

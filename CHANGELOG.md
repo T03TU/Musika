@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Added VST3 instruments and mixer effects, plugin scanning in a separate process, native plugin editors, and project recall for plugin settings.
+- Added Basic Synth, low-pass filter, compressor, delay, and reverb. The first Piano Roll note in an empty project creates a Basic Synth channel.
+- Fixed sample previews continuing after pressing the main Stop button. Added a Stop preview button to the Library.
+- Redesigned the workspace around the Playlist, with a docked Mixer, a Library sidebar, dedicated channel controls, and color-coded clips.
+- Added multi-bar patterns, Piano Roll zoom and velocity editing, and a scrollable Playlist with overlapping pattern instances and disk-streamed audio clips.
+- Added audio trim, split, slip, fades, and relinking. Added independent mixer destinations, expandable inserts, post-fader sends, and peak dBFS meters.
+- Added project undo and redo, backward-compatible project schema v2, and cancellable 24-bit stereo WAV export through Master.
+
 ## 0.2.0
 
 - Reworked the workspace with a persistent sample browser and dedicated Channel Rack, Piano Roll, Playlist, and Mixer editors.

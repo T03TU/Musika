@@ -16,9 +16,26 @@ struct PlaybackEvent
 
 struct PlaybackChannel
 {
+    int id {};
     std::shared_ptr<const Sample> sample;
     MixSettings mix;
     int destination {};
+    ProcessorSlot instrument;
+};
+
+struct PlaybackPatternClip
+{
+    double start {};
+    double end {};
+    std::size_t pattern {};
+};
+
+struct PlaybackAudioClip
+{
+    Clip clip;
+    std::shared_ptr<StreamSource> stream;
+    double start {};
+    double end {};
 };
 
 struct PlaybackSnapshot
@@ -26,28 +43,36 @@ struct PlaybackSnapshot
     PlaybackSnapshot(const Project& project, int activePatternId);
 
     double bpm;
+    double patternEnd {};
     double songEnd {};
+    double longestVoiceBeats {};
     std::vector<PlaybackEvent> patternEvents;
-    std::vector<PlaybackEvent> songEvents;
+    std::vector<std::vector<PlaybackEvent>> songPatterns;
+    std::vector<PlaybackPatternClip> patternClips;
+    std::vector<PlaybackAudioClip> audioClips;
     std::vector<PlaybackChannel> channels;
-    std::array<MixSettings, busCount> buses;
+    std::vector<Bus> buses;
+    std::vector<int> busOrder;
 };
 
 class Sequencer
 {
 public:
+    Sequencer();
     ~Sequencer();
     void publish(const Project& project, int activePatternId);
     void collectRetired();
     void togglePlay() noexcept;
     void stop() noexcept;
+    void seek(double beat) noexcept;
     void setSongMode(bool song) noexcept;
     void render(float* const* output, int channels, int frames, double sampleRate) noexcept;
 
     bool isPlaying() const noexcept { return (command.load() & playingBit) != 0; }
     bool isSongMode() const noexcept { return (command.load() & songBit) != 0; }
     double position() const noexcept { return displayBeat.load(); }
-    float meter(int bus) const noexcept { return meters[static_cast<std::size_t>(bus)].load(); }
+    float meter(int bus) const noexcept;
+    unsigned underrunCount() const noexcept { return underruns.load(std::memory_order_relaxed); }
 
 private:
     struct Voice
@@ -58,7 +83,12 @@ private:
         double increment {};
         double remainingBeats {};
         float velocity {};
+        bool loop {};
     };
+    struct MidiVoice { std::size_t channel {}; int pitch {}; double remaining {}; };
+    struct MixBlock;
+
+    void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
 
     static constexpr unsigned playingBit = 1;
     static constexpr unsigned songBit = 2;
@@ -69,11 +99,19 @@ private:
     PlaybackSnapshot* current {};
     std::atomic<unsigned> command {};
     unsigned lastCommand {};
+    std::atomic<double> seekBeat {};
     std::atomic<double> displayBeat {};
-    std::array<std::atomic<float>, busCount> meters {};
+    std::atomic<unsigned> underruns {};
+    std::array<std::atomic<float>, maxBusCount> meters {};
     std::array<Voice, 128> voices {};
-    std::size_t nextVoice {};
+    std::unique_ptr<MixBlock> clipMix;
+    std::size_t activeVoices {}, nextVoice {};
     double beat {};
+    double beatRemainder {};
     double previousFrameBeat { -1.0 };
+    double previousSampleRate {};
+    bool restoreVoices {}, panicMidi { true }, wasPlaying {};
+    std::array<MidiVoice, 2048> midiVoices {};
+    std::size_t midiVoiceCount {};
 };
 }

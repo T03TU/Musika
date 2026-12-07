@@ -2,13 +2,25 @@
 
 #include "Pattern.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <algorithm>
 #include <memory>
+
+namespace musika::plugins { class HostedProcessor; }
 
 namespace musika::engine
 {
-inline constexpr int busCount = 5;
-inline constexpr int laneCount = 6;
-inline constexpr int barCount = 16;
+inline constexpr int defaultBusCount = 5;
+inline constexpr int maxBusCount = 126;
+inline constexpr int maxLanes = 128;
+inline constexpr int maxBars = 4096;
+inline constexpr int maxClips = 8192;
+inline constexpr int maxPatterns = 128;
+inline constexpr int maxChannels = 128;
+inline constexpr int maxAudioAssets = 256;
+inline constexpr Tick timelineLimit = maxBars * ticksPerBar;
+inline constexpr int maxId = 2'000'000'000;
+
+class StreamSource;
 
 struct Sample
 {
@@ -16,50 +28,210 @@ struct Sample
     double sampleRate {};
 };
 
-struct SamplerChannel
-{
-    int id {};
-    juce::File file;
-    std::shared_ptr<const Sample> sample;
-};
-
 struct MixSettings
 {
     float gain { 1.0f };
     float pan {};
     bool muted {};
+    bool operator==(const MixSettings&) const = default;
+};
+
+enum class ProcessorKind { none, tone, filter, compressor, delay, reverb, vst3 };
+inline constexpr int maxEffects = 10;
+
+struct ProcessorSlot
+{
+    ProcessorKind kind {};
+    juce::String name, description, state;
+    float amount { 0.5f }, mix { 1.0f };
+    bool bypass {};
+    std::shared_ptr<plugins::HostedProcessor> runtime;
+
+    bool operator==(const ProcessorSlot& other) const
+    {
+        return kind == other.kind && name == other.name && description == other.description
+            && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass;
+    }
+};
+
+std::shared_ptr<const Sample> makeTone();
+
+struct SamplerChannel
+{
+    int id {};
+    juce::File file;
+    std::shared_ptr<const Sample> sample;
+    juce::String name;
+    MixSettings mix { 0.8f };
+    int destination {};
+    ProcessorSlot instrument;
+    bool operator==(const SamplerChannel&) const = default;
 };
 
 struct NamedPattern
 {
     int id { 1 };
     Pattern data { "Pattern 1" };
+    bool operator==(const NamedPattern&) const = default;
+};
+
+struct AudioAsset
+{
+    int id {};
+    juce::File file;
+    double sampleRate {};
+    juce::int64 frames {};
+    std::shared_ptr<StreamSource> stream;
+    bool operator==(const AudioAsset&) const = default;
 };
 
 struct Clip
 {
+    int id {};
     int lane {};
-    int bar {};
+    Tick start {};
     int patternId {};
+    int assetId {};
+    juce::int64 sourceStart {};
+    juce::int64 sourceLength {};
+    juce::int64 fadeIn {};
+    juce::int64 fadeOut {};
+    int destination {};
+    juce::int64 fadeInOffset {};
+    juce::int64 fadeOutOffset {};
+
+    bool operator==(const Clip&) const = default;
+    bool isAudio() const noexcept { return assetId != 0; }
 };
+
+struct Send
+{
+    int destination {};
+    float gain { 1.0f };
+    bool operator==(const Send&) const = default;
+};
+
+struct Bus : MixSettings
+{
+    std::vector<Send> sends { { 0, 1.0f } };
+    std::vector<ProcessorSlot> effects;
+    bool operator==(const Bus&) const = default;
+};
+
+template <typename Items>
+int nextId(const Items& items)
+{
+    int id = 0;
+    for (const auto& item : items)
+        id = std::max(id, item.id);
+    if (id < maxId)
+        return id + 1;
+    for (id = 1; id <= static_cast<int>(items.size()); ++id)
+        if (std::none_of(items.begin(), items.end(), [id](const auto& item) { return item.id == id; }))
+            return id;
+    return static_cast<int>(items.size()) + 1;
+}
 
 struct Project
 {
-    Project() { patterns.front().data.getChannels().clear(); }
+    Project() { buses.front().sends.clear(); }
+    bool operator==(const Project&) const = default;
 
     double bpm { 130.0 };
     std::vector<SamplerChannel> channels;
     std::vector<NamedPattern> patterns { NamedPattern {} };
+    std::vector<AudioAsset> assets;
     std::vector<Clip> clips;
-    std::array<MixSettings, busCount> buses {};
+    std::vector<Bus> buses = std::vector<Bus>(defaultBusCount);
+    juce::StringArray lanes { "Lane 1", "Lane 2", "Lane 3", "Lane 4", "Lane 5", "Lane 6" };
 
     int addChannel(const juce::String& name, const juce::File& file, std::shared_ptr<const Sample> sample)
     {
-        const int id = channels.empty() ? 1 : channels.back().id + 1;
-        channels.push_back({ id, file, std::move(sample) });
+        channels.push_back({ nextId(channels), file, std::move(sample), name, { 0.8f }, 0, {} });
         for (auto& pattern : patterns)
             pattern.data.addChannel(name);
         return static_cast<int>(channels.size()) - 1;
     }
+
+    const NamedPattern* findPattern(int id) const noexcept
+    {
+        const auto found = std::find_if(patterns.begin(), patterns.end(), [id](const auto& item) { return item.id == id; });
+        return found == patterns.end() ? nullptr : &*found;
+    }
+
+    const AudioAsset* findAsset(int id) const noexcept
+    {
+        const auto found = std::find_if(assets.begin(), assets.end(), [id](const auto& item) { return item.id == id; });
+        return found == assets.end() ? nullptr : &*found;
+    }
+
+    bool splitAudioClip(int id, Tick at)
+    {
+        const auto target = std::find_if(clips.begin(), clips.end(), [id](const auto& clip) { return clip.id == id; });
+        if (target == clips.end() || !target->isAudio() || at <= target->start || clips.size() >= maxClips)
+            return false;
+        const auto* asset = findAsset(target->assetId);
+        if (asset == nullptr || toBeats(at - target->start) >= clipBeats(*target))
+            return false;
+
+        const auto cut = static_cast<juce::int64>(std::llround(toBeats(at - target->start) * 60.0 / bpm * asset->sampleRate));
+        if (cut <= 0 || cut >= target->sourceLength)
+            return false;
+
+        auto right = *target;
+        right.id = nextId(clips);
+        right.start = at;
+        right.sourceStart += cut;
+        right.sourceLength -= cut;
+        if (right.fadeIn > 0)
+            right.fadeInOffset = std::min(asset->frames, right.fadeInOffset + cut);
+        if (target->fadeOut > 0)
+            target->fadeOutOffset = std::min(asset->frames, target->fadeOutOffset + right.sourceLength);
+        target->sourceLength = cut;
+        clips.push_back(right);
+        return true;
+    }
+
+    double clipBeats(const Clip& clip) const noexcept
+    {
+        if (clip.isAudio())
+        {
+            if (const auto* asset = findAsset(clip.assetId); asset != nullptr && asset->sampleRate > 0.0)
+                return static_cast<double>(clip.sourceLength) / asset->sampleRate * bpm / 60.0;
+        }
+        else if (const auto* pattern = findPattern(clip.patternId))
+            return toBeats(pattern->data.length());
+        return 0.0;
+    }
 };
+
+inline bool routingOrder(const std::vector<Bus>& buses, std::vector<int>& order)
+{
+    const auto count = static_cast<int>(buses.size());
+    if (count < 1 || count > maxBusCount || !buses.front().sends.empty())
+        return false;
+    std::array<int, maxBusCount> incoming {};
+    for (const auto& bus : buses)
+    {
+        std::array<bool, maxBusCount> seen {};
+        for (const auto& send : bus.sends)
+        {
+            const auto target = send.destination;
+            if (!juce::isPositiveAndBelow(target, count) || seen[static_cast<std::size_t>(target)]
+                || !std::isfinite(send.gain) || send.gain <= 0.0f || send.gain > 1.25f)
+                return false;
+            seen[static_cast<std::size_t>(target)] = true;
+            ++incoming[static_cast<std::size_t>(target)];
+        }
+    }
+    order.clear();
+    for (int i = 0; i < count; ++i)
+        if (incoming[static_cast<std::size_t>(i)] == 0)
+            order.push_back(i);
+    for (std::size_t i = 0; i < order.size(); ++i)
+        for (const auto& send : buses[static_cast<std::size_t>(order[i])].sends)
+            if (--incoming[static_cast<std::size_t>(send.destination)] == 0)
+                order.push_back(send.destination);
+    return order.size() == buses.size();
+}
 }

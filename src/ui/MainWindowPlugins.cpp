@@ -1,0 +1,448 @@
+#include "MainWindow.h"
+
+namespace musika::ui
+{
+using namespace engine;
+namespace
+{
+constexpr std::array effectKinds { ProcessorKind::filter, ProcessorKind::compressor, ProcessorKind::delay, ProcessorKind::reverb };
+constexpr std::array effectNames { "Low-pass filter", "Compressor", "Delay", "Reverb" };
+
+ProcessorSlot vstSlot(const juce::PluginDescription& description)
+{
+    ProcessorSlot slot;
+    slot.kind = ProcessorKind::vst3;
+    slot.name = description.name;
+    slot.description = description.createXml()->toString();
+    return slot;
+}
+
+bool validBus(const Project& project, int bus)
+{
+    return juce::isPositiveAndBelow(bus, static_cast<int>(project.buses.size()));
+}
+}
+
+double MainContentComponent::deviceRate()
+{
+    if (auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice())
+        if (const auto rate = device->getCurrentSampleRate(); rate > 0.0)
+            return rate;
+    return 44100.0;
+}
+
+juce::File MainContentComponent::pluginCatalog() const
+{
+    return libraryConfig().getSiblingFile("plugins.xml");
+}
+
+bool MainContentComponent::loadProcessor(ProcessorSlot& slot, bool offline, double rate)
+{
+    juce::String error;
+    auto runtime = plugins::HostedProcessor::create(slot, &pluginManager, rate > 0.0 ? rate : deviceRate(), offline, error);
+    if (!runtime)
+    {
+        setStatus(slot.name + ": " + (error.isEmpty() ? juce::String("Could not load this plugin.") : error));
+        return false;
+    }
+    slot.runtime = std::move(runtime);
+    return true;
+}
+
+void MainContentComponent::hydrateProcessors()
+{
+    const auto rate = deviceRate();
+    const auto hydrate = [&](ProcessorSlot& slot)
+    {
+        if (slot.kind == ProcessorKind::none || slot.kind == ProcessorKind::tone)
+            return;
+        if (slot.runtime)
+            slot.runtime->prepare(rate);
+        else
+            loadProcessor(slot, false, rate);
+    };
+    for (auto& channel : project.channels)
+        hydrate(channel.instrument);
+    for (auto& bus : project.buses)
+        for (auto& effect : bus.effects)
+            hydrate(effect);
+    preparedProcessorRate = rate;
+}
+
+void MainContentComponent::prepareProcessorRates()
+{
+    const auto rate = deviceRate();
+    if (rate == preparedProcessorRate)
+        return;
+    for (auto& channel : project.channels)
+        if (channel.instrument.runtime)
+            channel.instrument.runtime->prepare(rate);
+    for (auto& bus : project.buses)
+        for (auto& effect : bus.effects)
+            if (effect.runtime)
+                effect.runtime->prepare(rate);
+    preparedProcessorRate = rate;
+}
+
+int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
+{
+    if (project.channels.size() >= maxChannels)
+    {
+        setStatus("This project already has 128 channels.");
+        return -1;
+    }
+    if (slot.kind == ProcessorKind::vst3 && !loadProcessor(slot))
+        return -1;
+    if (slot.runtime)
+        slot.state = slot.runtime->saveState();
+    const auto name = slot.name;
+    const auto index = project.addChannel(name, {}, slot.kind == ProcessorKind::tone ? makeTone() : nullptr);
+    project.channels[static_cast<std::size_t>(index)].instrument = std::move(slot);
+    workingPattern.addChannel(name);
+    channelPicker.addItem(name, index + 1);
+    selectChannel(index);
+    if (commit)
+    {
+        publishEdit();
+        resized();
+        setStatus("Added " + name + ". Draw notes in Piano Roll or turn on steps in Channel Rack.");
+    }
+    return index;
+}
+
+void MainContentComponent::showInstruments()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Basic Synth");
+    const auto descriptions = pluginManager.getInstruments();
+    juce::PopupMenu vst;
+    for (std::size_t i = 0; i < descriptions.size(); ++i)
+        vst.addItem(100 + static_cast<int>(i), descriptions[i].name);
+    if (descriptions.empty())
+        vst.addItem(3, "No VST3 instruments found", false);
+    menu.addSubMenu("VST3 instruments", vst);
+    menu.addItem(2, "Scan installed VST3 plugins", !mediaBusy);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addInstrumentButton),
+        [safe = SafePointer(this), descriptions, epoch = projectEpoch](int id)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            if (id == 1)
+            {
+                ProcessorSlot tone;
+                tone.kind = ProcessorKind::tone;
+                tone.name = "Basic Synth";
+                safe->addInstrument(std::move(tone), true);
+            }
+            else if (id == 2)
+                safe->scanPlugins(false);
+            else if (id >= 100 && static_cast<std::size_t>(id - 100) < descriptions.size())
+            {
+                const int index = safe->addInstrument(vstSlot(descriptions[static_cast<std::size_t>(id - 100)]), true);
+                if (index >= 0)
+                    safe->openInstrument();
+            }
+        });
+}
+
+void MainContentComponent::openInstrument()
+{
+    if (selectedChannel < 0)
+        return;
+    auto& slot = project.channels[static_cast<std::size_t>(selectedChannel)].instrument;
+    if (slot.kind != ProcessorKind::vst3)
+        return;
+    if (!slot.runtime)
+    {
+        if (!loadProcessor(slot))
+            return;
+        publishEdit(false);
+        refreshChannel();
+    }
+    showPluginEditor(slot);
+}
+
+void MainContentComponent::showPluginEditor(ProcessorSlot& slot)
+{
+    if (!slot.runtime || !slot.runtime->plugin())
+        return;
+    if (editingPlugin != slot.runtime || !pluginWindow)
+    {
+        capturePluginState();
+        pluginWindow.reset();
+        editingPlugin = slot.runtime;
+        pluginWindow = std::make_unique<plugins::PluginWindow>(*editingPlugin->plugin());
+    }
+    pluginWindow->setVisible(true);
+    pluginWindow->toFront(true);
+}
+
+void MainContentComponent::capturePluginState()
+{
+    if (!editingPlugin)
+        return;
+    const auto capture = [&](ProcessorSlot& slot)
+    {
+        if (slot.runtime == editingPlugin)
+            slot.state = editingPlugin->saveState();
+    };
+    for (auto& channel : project.channels)
+        capture(channel.instrument);
+    for (auto& bus : project.buses)
+        for (auto& effect : bus.effects)
+            capture(effect);
+    if (history.hasUncommittedChanges(project))
+        publishEdit();
+}
+
+void MainContentComponent::showEffects(int bus, juce::Component& anchor)
+{
+    if (!validBus(project, bus))
+        return;
+    const auto& effects = project.buses[static_cast<std::size_t>(bus)].effects;
+    const auto descriptions = pluginManager.getEffects();
+    juce::PopupMenu menu;
+    for (std::size_t i = 0; i < effects.size(); ++i)
+    {
+        const auto& slot = effects[i];
+        const auto base = 100 + static_cast<int>(i) * 10;
+        juce::PopupMenu options;
+        if (slot.kind == ProcessorKind::vst3)
+            options.addItem(base, "Open plugin");
+        options.addItem(base + 1, "Settings");
+        options.addItem(base + 2, slot.bypass ? "Enable" : "Bypass");
+        options.addItem(base + 3, "Move up", i > 0);
+        options.addItem(base + 4, "Move down", i + 1 < effects.size());
+        options.addItem(base + 5, "Remove");
+        const auto suffix = slot.bypass ? " (bypassed)" : !slot.runtime ? " (unavailable)" : "";
+        menu.addSubMenu(juce::String(static_cast<int>(i + 1)) + ". " + slot.name + suffix, options);
+    }
+    if (!effects.empty())
+        menu.addSeparator();
+    const auto canAdd = effects.size() < maxEffects;
+    juce::PopupMenu builtIn;
+    for (std::size_t i = 0; i < effectNames.size(); ++i)
+        builtIn.addItem(10 + static_cast<int>(i), effectNames[i]);
+    menu.addSubMenu("Add built-in effect", builtIn, canAdd);
+    juce::PopupMenu vst;
+    for (std::size_t i = 0; i < descriptions.size(); ++i)
+        vst.addItem(1000 + static_cast<int>(i), descriptions[i].name);
+    if (descriptions.empty())
+        vst.addItem(3, "No VST3 effects found", false);
+    menu.addSubMenu("Add VST3 effect", vst, canAdd);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        [safe = SafePointer(this), bus, descriptions, epoch = projectEpoch](int id)
+        {
+            if (!safe || safe->projectEpoch != epoch || !validBus(safe->project, bus))
+                return;
+            auto& effectsNow = safe->project.buses[static_cast<std::size_t>(bus)].effects;
+            if ((id >= 10 && id < 10 + static_cast<int>(effectKinds.size())) || id >= 1000)
+            {
+                if (effectsNow.size() >= maxEffects)
+                    return;
+                ProcessorSlot slot;
+                if (id < 1000)
+                {
+                    const auto index = static_cast<std::size_t>(id - 10);
+                    slot.kind = effectKinds[index];
+                    slot.name = effectNames[index];
+                    if (slot.kind == ProcessorKind::reverb || slot.kind == ProcessorKind::delay)
+                        slot.mix = 0.35f;
+                }
+                else
+                {
+                    const auto index = static_cast<std::size_t>(id - 1000);
+                    if (index >= descriptions.size())
+                        return;
+                    slot = vstSlot(descriptions[index]);
+                }
+                if (!safe->loadProcessor(slot))
+                    return;
+                if (slot.runtime->plugin())
+                    slot.state = slot.runtime->saveState();
+                effectsNow.push_back(std::move(slot));
+                safe->mixer.refresh();
+                safe->publishEdit();
+                safe->setStatus("Added " + effectsNow.back().name + " to the mixer.");
+                return;
+            }
+            if (id < 100)
+                return;
+            const auto index = static_cast<std::size_t>((id - 100) / 10);
+            if (index >= effectsNow.size())
+                return;
+            auto& slot = effectsNow[index];
+            switch ((id - 100) % 10)
+            {
+                case 0:
+                    if (slot.runtime || safe->loadProcessor(slot))
+                    {
+                        safe->publishEdit(false);
+                        safe->showPluginEditor(slot);
+                    }
+                    return;
+                case 1: safe->editEffect(bus, index); return;
+                case 2: slot.bypass = !slot.bypass; break;
+                case 3: if (index > 0) std::swap(slot, effectsNow[index - 1]); break;
+                case 4: if (index + 1 < effectsNow.size()) std::swap(slot, effectsNow[index + 1]); break;
+                case 5:
+                    if (slot.runtime && slot.runtime == safe->editingPlugin)
+                    {
+                        safe->capturePluginState();
+                        safe->pluginWindow.reset();
+                        safe->editingPlugin.reset();
+                    }
+                    effectsNow.erase(effectsNow.begin() + static_cast<std::ptrdiff_t>(index));
+                    break;
+                default: return;
+            }
+            safe->mixer.refresh();
+            safe->publishEdit();
+        });
+}
+
+void MainContentComponent::editEffect(int bus, std::size_t index)
+{
+    const auto& slot = project.buses[static_cast<std::size_t>(bus)].effects[index];
+    auto* dialog = new juce::AlertWindow(slot.name, "Enter values from 0 to 100%.", juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor("mix", juce::String(slot.mix * 100.0f, 1), "Wet mix (%)");
+    const bool builtIn = slot.kind != ProcessorKind::vst3;
+    if (builtIn)
+    {
+        const auto name = slot.kind == ProcessorKind::filter ? "Cutoff" : slot.kind == ProcessorKind::compressor ? "Compression"
+                         : slot.kind == ProcessorKind::delay ? "Delay time" : "Room size";
+        dialog->addTextEditor("amount", juce::String(slot.amount * 100.0f, 1), juce::String(name) + " (%)");
+    }
+    dialog->addButton("Apply", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = SafePointer(this), dialog, bus, index, builtIn, epoch = projectEpoch](int choice)
+        {
+            if (!safe || choice != 1 || safe->projectEpoch != epoch || !validBus(safe->project, bus))
+                return;
+            auto& slots = safe->project.buses[static_cast<std::size_t>(bus)].effects;
+            if (index >= slots.size())
+                return;
+            const auto percent = [dialog](const char* field)
+            {
+                const auto input = dialog->getTextEditorContents(field).trim();
+                if (!input.containsAnyOf("0123456789") || !input.containsOnly("0123456789.")
+                    || input.retainCharacters(".").length() > 1)
+                    return -1.0f;
+                return input.getFloatValue() / 100.0f;
+            };
+            const auto mix = percent("mix");
+            const auto amount = builtIn ? percent("amount") : slots[index].amount;
+            if (mix < 0.0f || mix > 1.0f || amount < 0.0f || amount > 1.0f)
+            {
+                safe->setStatus("Enter numbers from 0 to 100% in the effect settings.");
+                return;
+            }
+            slots[index].mix = mix;
+            slots[index].amount = amount;
+            safe->publishEdit();
+        }), true);
+}
+
+void MainContentComponent::scanPlugins(bool chooseFolder)
+{
+    if (mediaBusy || chooser)
+        return;
+    if (!chooseFolder)
+    {
+        scanPluginFolder("installed");
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser>("Choose a VST3 folder", projectFolder());
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safe = SafePointer(this)](const juce::FileChooser& dialog)
+        {
+            if (!safe)
+                return;
+            const auto folder = dialog.getResult();
+            safe->chooser.reset();
+            if (folder.isDirectory())
+                safe->scanPluginFolder(folder.getFullPathName());
+        });
+}
+
+void MainContentComponent::scanPluginFolder(const juce::String& folder)
+{
+    setStatus("Scanning VST3 plugins...");
+    runMediaWork([safe = SafePointer(this), folder](std::stop_token stop) -> Action
+    {
+        juce::TemporaryFile result(".xml");
+        juce::ChildProcess scanner;
+        const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
+        auto failure = juce::String("The VST3 scanner could not start.");
+        std::shared_ptr<juce::XmlElement> catalog;
+        if (scanner.start({ executable, "--scan-vst3", folder, result.getFile().getFullPathName() }, 0))
+        {
+            const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+            while (!stop.stop_requested() && juce::Time::getMillisecondCounterHiRes() < deadline
+                   && !scanner.waitForProcessToFinish(150)) {}
+            if (scanner.isRunning())
+            {
+                scanner.kill();
+                scanner.waitForProcessToFinish(2000);
+                failure = "The VST3 scan was stopped.";
+            }
+            else if (scanner.getExitCode() == 0)
+            {
+                catalog = juce::XmlDocument::parse(result.getFile());
+                failure = "The VST3 scan did not return a catalog.";
+            }
+            else
+                failure = "A plugin interrupted the scan. Scan its folder separately to isolate the problem.";
+        }
+        return [safe, catalog, failure]
+        {
+            if (!safe)
+                return;
+            if (!catalog)
+            {
+                safe->setStatus(failure);
+                return;
+            }
+            juce::KnownPluginList found;
+            found.recreateFromXml(*catalog);
+            for (const auto& desc : found.getTypes())
+                safe->pluginManager.getKnownPlugins().addType(desc);
+            const bool saved = safe->pluginManager.saveKnownPlugins(safe->pluginCatalog());
+            safe->hydrateProcessors();
+            safe->publishEdit(false);
+            safe->mixer.refresh();
+            safe->refreshChannel();
+            safe->setStatus("VST3 scan found " + juce::String(found.getNumTypes()) + " plugin(s)."
+                            + (saved ? juce::String() : " The catalog could not be saved."));
+        };
+    });
+}
+
+bool MainContentComponent::prepareExportProcessors(Project& offline, double rate)
+{
+    std::array<bool, maxChannels> used {};
+    for (const auto& clip : offline.clips)
+        if (const auto* pattern = offline.findPattern(clip.patternId); !clip.isAudio() && pattern)
+        {
+            const auto& rows = pattern->data.getChannels();
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                used[i] = used[i] || !rows[i].notes.empty()
+                    || std::any_of(rows[i].steps.begin(), rows[i].steps.end(), [](bool step) { return step; });
+        }
+    for (std::size_t i = 0; i < offline.channels.size(); ++i)
+    {
+        auto& instrument = offline.channels[i].instrument;
+        if (instrument.kind != ProcessorKind::vst3)
+            continue;
+        instrument.runtime.reset();
+        if (used[i] && !loadProcessor(instrument, true, rate))
+            return false;
+    }
+    for (auto& bus : offline.buses)
+        for (auto& effect : bus.effects)
+            if (effect.kind == ProcessorKind::vst3 && !effect.bypass && !loadProcessor(effect, true, rate))
+                return false;
+    return true;
+}
+}

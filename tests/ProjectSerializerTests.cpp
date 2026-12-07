@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "storage/ProjectSerializer.h"
 #include "engine/Sequencer.h"
+#include "engine/StreamSource.h"
 
 using namespace musika::engine;
 using musika::storage::ProjectSerializer;
@@ -14,13 +15,13 @@ TEST_CASE("A project round-trips patterns, stable references, sample paths, and 
     before.bpm = 109.5;
     before.addChannel("Drums", source, {});
     before.patterns.front().data.getChannels().front().steps[4] = true;
-    before.patterns.front().data.getChannels().front().mixerTrack = 2;
+    before.channels.front().destination = 2;
     auto variation = before.patterns.front().data;
     variation.setName("Variation");
-    variation.getChannels().front().notes.push_back({ 64, 1.5, 0.5, 0.75f });
+    variation.getChannels().front().notes.push_back({ 64, toTicks(1.5), toTicks(0.5), 0.75f });
     before.patterns.push_back({ 11, variation });
-    before.clips = { { 2, 5, 11 } };
-    before.buses[2] = { 0.5f, -0.25f, true };
+    before.clips = { { 1, 2, 5 * ticksPerBar, 11 } };
+    static_cast<MixSettings&>(before.buses[2]) = { 0.5f, -0.25f, true };
 
     REQUIRE(ProjectSerializer::saveProject(file, before).wasOk());
     const auto saved = juce::JSON::parse(file);
@@ -41,10 +42,10 @@ TEST_CASE("A project round-trips patterns, stable references, sample paths, and 
     CHECK(row.steps[4]);
     REQUIRE(row.notes.size() == 1);
     CHECK(row.notes.front().noteNumber == 64);
-    CHECK(row.mixerTrack == 2);
+    CHECK(after.channels.front().destination == 2);
     REQUIRE(after.clips.size() == 1);
     CHECK(after.clips.front().patternId == 11);
-    CHECK(after.clips.front().bar == 5);
+    CHECK(after.clips.front().start == 5 * ticksPerBar);
     CHECK(after.buses[2].gain == 0.5f);
     CHECK(after.buses[2].pan == -0.25f);
     CHECK(after.buses[2].muted);
@@ -130,4 +131,81 @@ TEST_CASE("Saved sample references restore audible playback and survive a missin
     REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), restored).wasOk());
     REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), restored).wasOk());
     CHECK(firstFrame(restored) == firstFrame(original));
+}
+
+TEST_CASE("Schema v1 projects migrate notes, clip positions, and default sends")
+{
+    const juce::TemporaryFile target(".musika");
+    REQUIRE(target.getFile().replaceWithText(R"json({
+        "schemaVersion":1, "bpm":120,
+        "channels":[{"id":9,"name":"Old kick","file":"kick.wav","volume":0.5,"pan":0.25,"mixerTrack":2}],
+        "patterns":[{"id":17,"name":"Beat","sequences":[{
+            "channelId":9,
+            "steps":[true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+            "notes":[{"noteNumber":65,"startBeat":0.125,"lengthBeats":0.25,"velocity":0.7}]
+        }]}],
+        "clips":[{"lane":2,"bar":7,"patternId":17}],
+        "buses":[{"gain":1,"pan":0,"muted":false},{"gain":1,"pan":0,"muted":false},
+                 {"gain":1,"pan":0,"muted":false},{"gain":1,"pan":0,"muted":false},{"gain":1,"pan":0,"muted":false}]
+    })json"));
+
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(target.getFile(), loaded).wasOk());
+    REQUIRE(loaded.channels.size() == 1);
+    CHECK(loaded.channels.front().id == 9);
+    CHECK(loaded.channels.front().destination == 2);
+    CHECK(loaded.channels.front().mix.gain == 0.5f);
+    REQUIRE(loaded.clips.size() == 1);
+    CHECK(loaded.clips.front().start == 7 * ticksPerBar);
+    CHECK(loaded.clips.front().patternId == 17);
+    const auto& notes = loaded.patterns.front().data.getChannels().front().notes;
+    REQUIRE(notes.size() == 1);
+    CHECK(notes.front().start == ticksPerBeat / 8);
+    CHECK(notes.front().duration == ticksPerStep);
+    CHECK(loaded.buses[2].sends.front().destination == 0);
+
+    REQUIRE(ProjectSerializer::saveProject(target.getFile(), loaded).wasOk());
+    CHECK(static_cast<int>(juce::JSON::parse(target.getFile()).getProperty("schemaVersion", {})) == 2);
+}
+
+TEST_CASE("Schema v2 preserves overlapping clips, audio edits, and missing source paths")
+{
+    const juce::TemporaryFile manifest(".musika");
+    const juce::TemporaryFile source(".wav");
+    const juce::TemporaryFile moved(".wav");
+    const unsigned char wav[] = {
+        'R', 'I', 'F', 'F', 44, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0,
+        128, 62, 0, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 8, 0, 0, 0,
+        0, 32, 0, 48, 0, 64, 0, 80
+    };
+    REQUIRE(source.getFile().replaceWithData(wav, sizeof(wav)));
+
+    Project original;
+    REQUIRE(original.patterns.front().data.setBars(3));
+    original.lanes.add("Stems");
+    original.assets.push_back({ 10, source.getFile(), 8000, 4, {} });
+    original.buses.emplace_back();
+    original.buses[1].sends = { { 5, 0.75f } };
+    original.clips = { { 4, 6, 400, 1 }, { 7, 6, 400, 0, 10, 1, 3, 1, 2, 5 } };
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), original).wasOk());
+
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    CHECK(loaded == [&]
+    {
+        auto expected = original;
+        expected.assets.front().stream = loaded.assets.front().stream;
+        return expected;
+    }());
+    REQUIRE(loaded.assets.front().stream != nullptr);
+    REQUIRE(source.getFile().moveFileTo(moved.getFile()));
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    CHECK(loaded == original);
+
+    loaded.assets.front().file = moved.getFile();
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), loaded).wasOk());
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    CHECK(loaded.assets.front().file == moved.getFile());
+    CHECK(loaded.assets.front().stream != nullptr);
 }

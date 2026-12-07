@@ -2,53 +2,59 @@
 
 #include <juce_core/juce_core.h>
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace musika::engine
 {
+using Tick = int;
+inline constexpr Tick ticksPerBeat = 960;
+inline constexpr Tick ticksPerBar = 4 * ticksPerBeat;
+inline constexpr Tick ticksPerStep = ticksPerBeat / 4;
+inline constexpr int maxPatternBars = 16;
+
+inline double toBeats(Tick ticks) noexcept { return static_cast<double>(ticks) / ticksPerBeat; }
+inline Tick toTicks(double beats) noexcept { return static_cast<Tick>(std::lround(beats * ticksPerBeat)); }
 
 struct MidiNoteEvent
 {
-    int noteNumber { 60 }; // Middle C (C4)
-    double startBeat { 0.0 };
-    double lengthBeats { 0.25 };
+    int noteNumber { 60 };
+    Tick start {};
+    Tick duration { ticksPerStep };
     float velocity { 0.8f };
+    bool operator==(const MidiNoteEvent&) const = default;
 };
 
 struct ChannelData
 {
     juce::String name { "Channel" };
-    bool muted { false };
-    float volume { 0.8f };
-    float pan { 0.0f };
-    int mixerTrack { 0 };
-    std::array<bool, 16> steps {};
+    std::array<bool, maxPatternBars * 16> steps {};
     std::vector<MidiNoteEvent> notes;
+    bool operator==(const ChannelData&) const = default;
 };
 
-/**
- * Holds a single FL-style pattern containing multiple channels,
- * their 16-step sequencer states, and Piano Roll MIDI note events.
- */
 class Pattern
 {
 public:
     explicit Pattern(juce::String patternName = "Pattern 1");
-
     const juce::String& getName() const noexcept { return name; }
     void setName(const juce::String& newName) { name = newName; }
+    int getBars() const noexcept { return bars; }
+    bool operator==(const Pattern&) const = default;
+    Tick length() const noexcept { return bars * ticksPerBar; }
+    int stepCount() const noexcept { return bars * 16; }
+    bool setBars(int newBars) noexcept;
 
     int addChannel(const juce::String& channelName);
     std::vector<ChannelData>& getChannels() noexcept { return channels; }
     const std::vector<ChannelData>& getChannels() const noexcept { return channels; }
-
     void toggleStep(int channelIndex, int stepIndex);
     void addNote(int channelIndex, const MidiNoteEvent& note);
-    void removeNoteAt(int channelIndex, int noteNumber, double beat);
+    void removeNoteAt(int channelIndex, int noteNumber, Tick tick);
 
 private:
     juce::String name;
+    int bars { 1 };
     std::vector<ChannelData> channels;
 };
-
-} // namespace musika::engine
+}

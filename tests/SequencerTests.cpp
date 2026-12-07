@@ -16,7 +16,7 @@ Project oneShot()
     sample->audio.setSize(1, 1);
     sample->audio.setSample(0, 0, 0.25f);
     project.addChannel("Pulse", {}, sample);
-    project.patterns.front().data.getChannels().front().volume = 1.0f;
+    project.channels.front().mix.gain = 1.0f;
     return project;
 }
 
@@ -52,9 +52,9 @@ TEST_CASE("Song mode layers pattern instances, uses mixer routing and stops afte
     auto project = oneShot();
     auto& row = project.patterns.front().data.getChannels().front();
     row.steps[0] = true;
-    row.mixerTrack = 1;
-    project.clips = { { 0, 1, 1 }, { 1, 1, 1 } };
-    project.buses[1] = { 0.5f, 1.0f, false };
+    project.channels.front().destination = 1;
+    project.clips = { { 1, 0, ticksPerBar, 1 }, { 2, 1, ticksPerBar, 1 } };
+    static_cast<MixSettings&>(project.buses[1]) = { 0.5f, 1.0f, false };
 
     Sequencer sequencer;
     sequencer.publish(project, 1);
@@ -109,7 +109,7 @@ TEST_CASE("Piano Roll voices transpose samples and honour note duration")
 
     project.channels.front().sample = sample;
     auto& row = project.patterns.front().data.getChannels().front();
-    row.notes.push_back({ 72, 0.0, 0.25, 0.5f });
+    row.notes.push_back({ 72, 0, ticksPerStep, 0.5f });
     Sequencer sequencer;
     sequencer.publish(project, 1);
     sequencer.togglePlay();

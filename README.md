@@ -1,15 +1,14 @@
-# Musika 0.2.0
+# Musika 0.3.0
 
-Musika is a Windows-first digital audio workstation for building sample-based beats. Its C++20 application uses JUCE for the desktop interface, audio device I/O, file decoding, and sample preview.
+Musika is a Windows-first digital audio workstation for sample-based music. It uses C++20 and JUCE for the desktop interface, audio devices, and media decoding.
 
 | Component | Implementation |
 | --- | --- |
-| Sample Browser | Recursively indexes configured folders, filters by filename, previews audio, and imports selected files as sampler channels. |
-| Channel Rack and Piano Roll | Share a project channel list. Each pattern stores 16 step triggers and pitched notes on a four-beat grid. |
-| Playlist | Stores one-bar pattern references in a six-lane, 16-bar arrangement. Instances follow edits to their source pattern. |
-| Sequencer | Publishes immutable playback snapshots from the message thread. The audio callback schedules sample voices at frame offsets, interpolates pitched samples, and renders stereo buses. |
-| Mixer | Routes channels to Master or one of four stereo inserts. Channel controls set gain, pan, and mute. Mixer buses add peak meters. |
-| Project files | Versioned JSON manifests store patterns, arrangement, mixer settings, and referenced sample paths. Save replaces the manifest atomically. Legacy 0.1.0 manifests load with sample relinking available. |
+| Browser | Indexes sample folders, filters filenames, previews audio, and supports drag and drop into the Rack or Playlist. |
+| Channel Rack and Piano Roll | Share sampler, Basic Synth, and VST3 instrument channels across reusable patterns of up to 16 bars. Edit steps, notes, snap, and velocities. |
+| Playlist | Arrange overlapping pattern instances and streamed audio clips on independent lanes. Move, trim, split, slip, fade, duplicate, or relink audio. |
+| Playback and Mixer | Schedules events from tick-based patterns. Streams audio from disk and routes stereo float audio through Master and up to 125 inserts with gain-controlled sends, built-in and VST3 effects, and peak meters. |
+| Projects and Export | Version 2 projects retain media references and open older Musika projects. Undo and redo track session edits. Export the song to stereo 24-bit WAV. |
 
 ## Build and run
 
@@ -22,6 +21,4 @@ ctest --test-dir build -C Debug --output-on-failure
 & .\build\Musika_artefacts\Debug\Musika.exe
 ```
 
-The test suite covers sequencer timing and rendering, routing and mute, project format compatibility, and library indexing.
-
-See the [user guide](docs/USER_GUIDE.md) for the first-beat workflow and [changelog](CHANGELOG.md) for release history. The [original implementation plan](implementation_plan.md) remains a design reference. VST3 hosting, audio clips, recording, export, and in-app project history are deferred.
+See the [user guide](docs/USER_GUIDE.md) for the first-song workflow and the [changelog](CHANGELOG.md) for release history. Automation, input recording, and time-stretching are future milestones.

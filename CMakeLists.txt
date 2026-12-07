@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Musika VERSION 0.2.0 LANGUAGES CXX)
+project(Musika VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,9 @@ add_library(MusikaCore STATIC
     src/engine/AudioEngine.cpp
     src/engine/AudioEngine.h
     src/engine/Project.h
+    src/engine/ProjectHistory.h
+    src/engine/StreamSource.cpp
+    src/engine/StreamSource.h
     src/engine/Sequencer.cpp
     src/engine/Sequencer.h
     src/engine/Pattern.cpp
@@ -40,6 +43,10 @@ add_library(MusikaCore STATIC
     src/storage/DirectoryManager.h
     src/storage/ProjectSerializer.cpp
     src/storage/ProjectSerializer.h
+    src/storage/WavExport.cpp
+    src/storage/WavExport.h
+    src/plugins/HostedProcessor.cpp
+    src/plugins/HostedProcessor.h
     src/plugins/PluginManager.cpp
     src/plugins/PluginManager.h
     src/plugins/PluginWindow.cpp
@@ -71,12 +78,15 @@ target_compile_definitions(MusikaCore PUBLIC
 juce_add_gui_app(Musika
     PRODUCT_NAME "Musika"
     COMPANY_NAME "MusikaAudio"
-    VERSION "0.2.0"
+    VERSION "0.3.0"
 )
 
 target_sources(Musika PRIVATE
     src/Main.cpp
     src/ui/MainWindow.cpp
+    src/ui/MainWindowMedia.cpp
+    src/ui/MainWindowPlugins.cpp
+    src/ui/WorkspaceTheme.h
     src/ui/MainWindow.h
     src/ui/BrowserPanel.cpp
     src/ui/BrowserPanel.h
@@ -104,6 +114,7 @@ add_executable(MusikaTests
     tests/DirectoryManagerTests.cpp
     tests/ProjectSerializerTests.cpp
     tests/SequencerTests.cpp
+    tests/ProductionWorkflowTests.cpp
 )
 
 target_link_libraries(MusikaTests PRIVATE

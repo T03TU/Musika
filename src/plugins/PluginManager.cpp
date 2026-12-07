@@ -30,9 +30,13 @@ void PluginManager::scanDirectory(const juce::File& directory)
 
 void PluginManager::scanDefaultWindowsVst3Paths()
 {
-    const juce::File commonVst3("C:\\Program Files\\Common Files\\VST3");
-    if (commonVst3.isDirectory())
-        scanDirectory(commonVst3);
+    for (int i = 0; i < formatManager.getNumFormats(); ++i)
+        if (auto* format = formatManager.getFormat(i); format && format->getName() == "VST3")
+        {
+            const auto locations = format->getDefaultLocationsToSearch();
+            for (int j = 0; j < locations.getNumPaths(); ++j)
+                scanDirectory(locations[j]);
+        }
 }
 
 std::vector<juce::PluginDescription> PluginManager::getInstruments() const

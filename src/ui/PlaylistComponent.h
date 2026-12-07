@@ -2,25 +2,60 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../engine/Project.h"
+#include <optional>
 
 namespace musika::ui
 {
-class PlaylistComponent : public juce::Component
+class PlaylistComponent : public juce::Component,
+                          public juce::DragAndDropTarget,
+                          public juce::FileDragAndDropTarget
 {
 public:
-    explicit PlaylistComponent(engine::Project& state) : project(state) {}
-    void paint(juce::Graphics& g) override;
-    void mouseDown(const juce::MouseEvent& e) override;
+    explicit PlaylistComponent(engine::Project& state);
+    void paint(juce::Graphics&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    bool keyPressed(const juce::KeyPress&) override;
+
+    bool isInterestedInDragSource(const SourceDetails&) override;
+    void itemDropped(const SourceDetails&) override;
+    bool isInterestedInFileDrag(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray&, int x, int y) override;
+    void fit(int viewportWidth, int viewportHeight);
+    void clearSelection() noexcept;
+    void addLane();
 
     int patternId { 1 };
-    std::function<void()> onEdit;
+    engine::Tick snap { engine::ticksPerBar };
+    int pixelsPerBar { 108 };
     double playhead { -1.0 };
-    static constexpr int headerWidth = 86;
-    static constexpr int barWidth = 106;
-    static constexpr int rulerHeight = 32;
-    static constexpr int laneHeight = 54;
+    std::function<void()> onEdit;
+    std::function<void(double)> onSeek;
+    std::function<void(const juce::File&, int, engine::Tick)> onImport;
+    std::function<void(int)> onRelink;
+    std::function<void(const juce::String&)> onStatus;
 
 private:
+    enum class Gesture { move, trimLeft, trimRight, slip, fadeIn, fadeOut };
+    static constexpr int headerWidth = 108;
+    static constexpr int rulerHeight = 32;
+    static constexpr int laneHeight = 62;
+
+    float xAt(double beat) const noexcept;
+    engine::Tick tickAt(int x, bool nearest = false) const noexcept;
+    int laneAt(int y) const noexcept;
+    juce::Rectangle<float> bounds(const engine::Clip&) const;
+    engine::Clip* clipById(int);
+    void showClipMenu(int id, engine::Tick at);
+    void renameLane(int lane);
+    void eraseSelected();
+    void commit();
+
     engine::Project& project;
+    int selected {};
+    int viewWidth {}, viewHeight {};
+    std::optional<engine::Clip> original, preview;
+    Gesture gesture {};
 };
 }
