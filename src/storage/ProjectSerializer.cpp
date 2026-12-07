@@ -46,13 +46,23 @@ juce::File resolvePath(const juce::var& path, const juce::File& parent)
 
 juce::var processorData(const ProcessorSlot& slot)
 {
-    return object({ { "kind", static_cast<int>(slot.kind) }, { "name", slot.name }, { "description", slot.description },
-                    { "state", slot.state }, { "amount", slot.amount }, { "mix", slot.mix }, { "bypass", slot.bypass } });
+    auto entry = object({ { "kind", static_cast<int>(slot.kind) }, { "name", slot.name }, { "description", slot.description },
+                          { "state", slot.state }, { "amount", slot.amount }, { "mix", slot.mix }, { "bypass", slot.bypass } });
+    if (slot.parameters)
+    {
+        auto parameters = object({});
+        const auto specs = effectParameters(slot.kind);
+        for (std::size_t i = 0; i < specs.size(); ++i)
+            parameters.getDynamicObject()->setProperty(specs[i].id, (*slot.parameters)[i]);
+        entry.getDynamicObject()->setProperty("parameters", parameters);
+    }
+    return entry;
 }
 
-bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument)
+bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, int version)
 {
-    const auto kind = integer(item.getProperty("kind", {}), 1, static_cast<int>(ProcessorKind::vst3));
+    const auto lastKind = version >= 4 ? ProcessorKind::equalizer : ProcessorKind::vst3;
+    const auto kind = integer(item.getProperty("kind", {}), 1, static_cast<int>(lastKind));
     const auto amount = number(item.getProperty("amount", {}), 0, 1, -1);
     const auto mix = number(item.getProperty("mix", {}), 0, 1, -1);
     const auto bypass = item.getProperty("bypass", {});
@@ -67,6 +77,27 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument)
     slot.amount = static_cast<float>(amount);
     slot.mix = static_cast<float>(mix);
     slot.bypass = static_cast<bool>(bypass);
+    if (item.hasProperty("parameters"))
+    {
+        const auto parameters = item.getProperty("parameters", {});
+        const auto specs = effectParameters(slot.kind);
+        if (version < 4 || !parameters.isObject() || specs.empty())
+            return false;
+        auto values = defaultEffectParameters(slot.kind);
+        for (std::size_t i = 0; i < specs.size(); ++i)
+        {
+            const auto& spec = specs[i];
+            const auto value = number(parameters.getProperty(spec.id, spec.initial), spec.minimum, spec.maximum, -1000.0);
+            const bool discrete = (slot.kind == ProcessorKind::filter && i == lowpass::slope)
+                || (slot.kind == ProcessorKind::delay && (i == delay::sync || i == delay::division));
+            if (value < spec.minimum || (discrete && value != std::floor(value)))
+                return false;
+            values[i] = static_cast<float>(value);
+        }
+        slot.parameters = values;
+    }
+    else if (slot.kind == ProcessorKind::equalizer)
+        return false;
     return slot.name.isNotEmpty() && (slot.kind != ProcessorKind::vst3 || slot.description.isNotEmpty());
 }
 
@@ -145,7 +176,7 @@ bool readBuses(const juce::var& array, Project& project, int version)
             if (!effects.isArray() || effects.size() > maxEffects)
                 return false;
             for (const auto& effect : *effects.getArray())
-                if (!readProcessor(effect, bus.effects.emplace_back(), false))
+                if (!readProcessor(effect, bus.effects.emplace_back(), false, version))
                     return false;
         }
     }
@@ -332,9 +363,13 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
             sends.add(object({ { "destination", send.destination }, { "gain", send.gain } }));
         Array effects;
         for (const auto& effect : bus.effects)
+        {
             effects.add(processorData(effect));
+            if (effect.parameters)
+                version = 4;
+        }
         if (!bus.effects.empty())
-            version = 3;
+            version = std::max(version, 3);
         buses.add(object({ { "gain", bus.gain }, { "pan", bus.pan }, { "muted", bus.muted },
                            { "sends", sends }, { "effects", effects } }));
     }
@@ -356,7 +391,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 3);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 4);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
@@ -385,7 +420,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         channel.mix.pan = static_cast<float>(number(entry.getProperty("pan", {}), -1, 1, 0));
         channel.destination = integer(entry.getProperty("mixerTrack", {}), 0, static_cast<int>(loaded.buses.size()) - 1, 0);
         if (version >= 3 && entry.hasProperty("instrument")
-            && !readProcessor(entry.getProperty("instrument", {}), channel.instrument, true))
+            && !readProcessor(entry.getProperty("instrument", {}), channel.instrument, true, version))
             return invalid;
     }
 

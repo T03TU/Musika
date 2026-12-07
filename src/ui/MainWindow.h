@@ -8,6 +8,7 @@
 #include "BrowserPanel.h"
 #include "ChannelRackComponent.h"
 #include "PianoRollComponent.h"
+#include "EffectEditor.h"
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
 #include "WorkspaceTheme.h"
@@ -51,6 +52,7 @@ private:
     void openInstrument();
     void showEffects(int bus, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
+    void showBuiltInEffect(int bus, const engine::ProcessorSlot&);
     void scanPlugins(bool chooseFolder);
     void scanPluginFolder(const juce::String& folder);
     int addInstrument(engine::ProcessorSlot, bool commit);
@@ -96,6 +98,7 @@ private:
     plugins::PluginManager pluginManager;
     std::shared_ptr<plugins::HostedProcessor> editingPlugin;
     std::unique_ptr<plugins::PluginWindow> pluginWindow;
+    std::unique_ptr<EffectWindow> effectWindow;
     double preparedProcessorRate {};
     BrowserPanel browser;
     ChannelRackComponent rack;

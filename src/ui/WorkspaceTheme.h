@@ -76,6 +76,42 @@ public:
 
     juce::Font getComboBoxFont(juce::ComboBox&) override { return workspace::font(13.0f); }
 
+    void drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height, float position,
+                          float start, float end, juce::Slider& slider) override
+    {
+        const auto radius = 0.5f * static_cast<float>(std::min(width, height)) - 5.0f;
+        if (radius <= 2.0f)
+            return;
+        const juce::Point<float> centre(x + width * 0.5f, y + height * 0.5f);
+        const auto dial = juce::Rectangle<float>(radius * 1.5f, radius * 1.5f).withCentre(centre);
+        auto accent = slider.isColourSpecified(juce::Slider::rotarySliderFillColourId)
+            ? slider.findColour(juce::Slider::rotarySliderFillColourId) : palette.accent;
+        const auto opacity = slider.isEnabled() ? 1.0f : 0.36f;
+        g.setOpacity(opacity);
+        g.setColour(palette.background.withAlpha(opacity));
+        g.fillEllipse(dial.translated(0.0f, 2.0f));
+        g.setGradientFill(juce::ColourGradient(palette.raised.withAlpha(opacity), dial.getX(), dial.getY(),
+                                              palette.canvas.withAlpha(opacity), dial.getRight(), dial.getBottom(), false));
+        g.fillEllipse(dial);
+        g.setColour(palette.line.withAlpha(opacity));
+        g.drawEllipse(dial, 1.0f);
+
+        const auto drawArc = [&](float from, float to, juce::Colour colour)
+        {
+            juce::Path arc;
+            arc.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, from, to, true);
+            g.setColour(colour.withAlpha(opacity));
+            g.strokePath(arc, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        };
+        const auto current = start + position * (end - start);
+        drawArc(start, end, palette.line);
+        if (current > start)
+            drawArc(start, current, accent);
+        g.setColour(accent.withAlpha(opacity));
+        g.drawLine({ centre.getPointOnCircumference(radius * 0.29f, current),
+                     centre.getPointOnCircumference(radius * 0.61f, current) }, 2.4f);
+    }
+
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&,
                               bool hovered, bool pressed) override
     {

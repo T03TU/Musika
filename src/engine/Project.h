@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Pattern.h"
+#include "EffectParameters.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <memory>
@@ -36,7 +37,6 @@ struct MixSettings
     bool operator==(const MixSettings&) const = default;
 };
 
-enum class ProcessorKind { none, tone, filter, compressor, delay, reverb, vst3 };
 inline constexpr int maxEffects = 10;
 
 struct ProcessorSlot
@@ -46,11 +46,13 @@ struct ProcessorSlot
     float amount { 0.5f }, mix { 1.0f };
     bool bypass {};
     std::shared_ptr<plugins::HostedProcessor> runtime;
+    std::optional<EffectParameters> parameters;
 
     bool operator==(const ProcessorSlot& other) const
     {
         return kind == other.kind && name == other.name && description == other.description
-            && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass;
+            && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass
+            && parameters == other.parameters;
     }
 };
 

@@ -32,6 +32,8 @@ add_library(MusikaCore STATIC
     src/engine/AudioEngine.cpp
     src/engine/AudioEngine.h
     src/engine/Project.h
+    src/engine/EffectParameters.cpp
+    src/engine/EffectParameters.h
     src/engine/ProjectHistory.h
     src/engine/StreamSource.cpp
     src/engine/StreamSource.h
@@ -47,6 +49,8 @@ add_library(MusikaCore STATIC
     src/storage/WavExport.h
     src/plugins/HostedProcessor.cpp
     src/plugins/HostedProcessor.h
+    src/plugins/EffectDSP.cpp
+    src/plugins/EffectDSP.h
     src/plugins/PluginManager.cpp
     src/plugins/PluginManager.h
     src/plugins/PluginWindow.cpp
@@ -104,6 +108,8 @@ target_sources(Musika PRIVATE
     src/ui/PianoRollComponent.h
     src/ui/MixerComponent.cpp
     src/ui/MixerComponent.h
+    src/ui/EffectEditor.cpp
+    src/ui/EffectEditor.h
     src/ui/PlaylistComponent.cpp
     src/ui/PlaylistComponent.h
 )
@@ -124,6 +130,7 @@ add_executable(MusikaTests
     tests/ProjectSerializerTests.cpp
     tests/SequencerTests.cpp
     tests/ProductionWorkflowTests.cpp
+    tests/EffectTests.cpp
     tests/PianoRollComponentTests.cpp
     src/ui/PianoRollComponent.cpp
 )

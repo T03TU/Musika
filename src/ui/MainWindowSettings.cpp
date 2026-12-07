@@ -310,6 +310,8 @@ void MainContentComponent::applyWorkspaceTheme()
         label->setColour(juce::Label::textColourId, palette.muted);
     sampleStatus.setColour(juce::Label::textColourId, palette.accent);
     sendLookAndFeelChange();
+    if (effectWindow)
+        effectWindow->sendLookAndFeelChange();
 }
 
 void MainContentComponent::showWorkspaceSettings()
