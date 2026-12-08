@@ -252,7 +252,13 @@ void MainContentComponent::loadWorkspaceSettings()
     customAccent = parseAccent(settings->getStringAttribute("accent"));
     libraryExpanded = settings->getBoolAttribute("library", true);
     channelExpanded = settings->getBoolAttribute("channel", true);
-    mixerDockEnabled = settings->getBoolAttribute("mixerDock", true);
+    if (const auto* layout = settings->getChildByName("layout"))
+    {
+        if (!editorsWorkspace.restore(*layout))
+            editorsWorkspace.reset();
+    }
+    else
+        editorsWorkspace.reset(settings->getBoolAttribute("mixerDock", true));
     noteControlsExpanded = settings->getBoolAttribute("noteLane", true);
     const auto savedVolume = settings->getDoubleAttribute("outputVolume", 100.0);
     if (std::isfinite(savedVolume))
@@ -294,7 +300,7 @@ void MainContentComponent::saveWorkspaceSettings()
         settings.setAttribute("accent", customAccent->toDisplayString(false));
     settings.setAttribute("library", libraryExpanded);
     settings.setAttribute("channel", channelExpanded);
-    settings.setAttribute("mixerDock", mixerDockEnabled);
+    settings.addChildElement(editorsWorkspace.save().release());
     settings.setAttribute("noteLane", noteControlsExpanded);
     settings.setAttribute("notePan", activeNoteControl == PianoRollComponent::NoteControl::pan);
     settings.setAttribute("outputVolume", outputVolume.getValue());

@@ -1,13 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
-- Added a three-band equalizer and live insert panels for EQ, low-pass filtering, compression, reverb, and delay, with draggable graphs, gain reduction metering, and saved effect settings.
-- Added workspace tabs, collapsible panels, theme presets, a custom accent colour, and rebindable shortcuts.
+- Added dockable Channel Rack, Piano Roll, Playlist, and Mixer panes. Drag a pane to float it inside Musika or snap it into a split. Resize panes, close and reopen them, and restore the default layout from the Workspace menu. Musika remembers the layout between sessions.
+- Added collapsible side panels, theme presets, a custom accent colour, and rebindable shortcuts. Editor buttons and shortcuts open or focus panes while preserving the current playback mode and position.
 - Added Piano Roll multi-selection, group move, duplicate and delete, note splitting, group velocity editing, per-note panning for sampler and Basic Synth channels, and grid panning with a fixed keyboard and bar ruler.
 - Added editor maximise and restore, a transport output volume knob, and draggable playheads in the Playlist, Piano Roll, and Channel Rack.
 - Added Piano Roll cut, copy, and paste between channels and patterns, tool icons with hover labels, and splitting across selected notes at a shared point.
 - Added chord presets with complete voicings and spelled chord tones, including sevenths, extended chords, and altered dominants.
+- Added **Move sequence** to the Channel Rack and Piano Roll. It transfers notes and steps in the active pattern to another instrument and merges them with that instrument's existing sequence.
+- Added clickable Channel Rack note previews that show pitch, timing, and duration above the step buttons. Clicking a preview opens the Piano Roll for that instrument at the corresponding time.
+- Added a three-band equalizer and live insert panels for EQ, low-pass filtering, compression, reverb, and delay, with draggable graphs and gain reduction metering. Detailed effect settings use project schema v4. Older projects retain their original effect processing on open.
+- Added an on-demand Windows smoke-test workflow and expanded automated coverage for effects, note editing, sequence moves, and workspace interactions.
 
 ## 0.3.0
 

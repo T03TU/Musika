@@ -14,6 +14,7 @@ public:
     enum class NoteControl { velocity, pan };
     explicit PianoRollComponent(engine::Pattern& pattern, juce::Viewport& viewport);
     void setChannelIndex(int channelIndex);
+    void reveal(engine::Tick tick);
     void setTool(Tool next);
     void setChordPreset(int index);
     void selectAll();
@@ -74,6 +75,8 @@ private:
     Gesture gesture {};
     std::vector<int> selected, marqueeBase;
     std::vector<engine::MidiNoteEvent> noteClipboard;
+    engine::Tick clipboardStart {};
+    bool clipboardWasCut {};
     std::vector<std::pair<int, engine::MidiNoteEvent>> originals;
     juce::Rectangle<int> marquee;
     juce::Point<int> panStart, panPointerStart;

@@ -11,6 +11,7 @@
 #include "EffectEditor.h"
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
+#include "Workspace.h"
 #include "WorkspaceTheme.h"
 #include "WorkspaceShortcuts.h"
 #include "../plugins/HostedProcessor.h"
@@ -35,7 +36,10 @@ private:
     void timerCallback() override;
     void updateTransport();
     void updateOutputVolume();
-    void showEditor(int index);
+    void showEditor(Pane);
+    void setupWorkspace();
+    void updateWorkspaceNavigation();
+    void openChannelPiano(int channel, engine::Tick tick);
     void showFileMenu();
     void showAudioSettings();
     void showWorkspaceSettings();
@@ -49,8 +53,10 @@ private:
     void createPattern(bool duplicate);
     void renamePattern();
     void selectChannel(int index);
+    void updateMoveSequenceControl();
+    void showMoveSequenceMenu(juce::Component& anchor);
     void updateChannelMix();
-    void showInstruments();
+    void showInstruments(juce::Component& anchor);
     void openInstrument();
     void showEffects(int bus, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
@@ -116,15 +122,28 @@ private:
     juce::Viewport rackView, mixerView;
     PianoNoteLane noteLane { piano };
     PianoRuler pianoRuler { piano };
+    struct PaneToolbar : juce::Viewport
+    {
+        PaneToolbar();
+        ~PaneToolbar() override;
+        using Item = std::pair<juce::Component*, int>;
+        void setItems(std::initializer_list<Item>);
+        void resized() override;
+        juce::Component strip;
+        std::vector<Item> items;
+    };
+    std::array<PaneToolbar, Workspace::panes.size()> paneTools;
+    Workspace editorsWorkspace;
     juce::TooltipWindow tooltips { this };
     std::array<juce::TextButton, 4> editors;
     juce::TextButton fileButton { "File" }, playButton { "Play" }, stopButton { "Stop" },
                      modeButton { "Pattern mode" }, audioButton { "Audio Settings" };
     juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, cancelExport { "Cancel export" };
-    juce::TextButton addInstrumentButton { "+ Instrument" };
+    juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
+                     addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
     juce::TextButton settingsButton { "Settings" }, maximiseEditor { "Maximise" };
-    juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, mixerDock { "Mixer dock" };
+    juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, workspaceButton { "Workspace" };
     class NoteToolButton : public juce::TextButton
     {
     public:
@@ -138,9 +157,9 @@ private:
                    splitNotes { "Split", PianoRollComponent::Tool::split };
     juce::TextButton duplicateNotes { "Duplicate" }, deleteNotes { "Delete" },
                      velocityPanel { "Velocity" }, notePanPanel { "Note pan" };
-    juce::Label workspaceTitle, inspectorTitle, routingTitle, dockTitle, outputStatus, noteSelection;
-    juce::Rectangle<int> sidebarBounds, headerBounds, inspectorBounds, editorBounds, dockBounds, footerBounds, navigationBounds;
-    juce::ComboBox patternPicker, channelPicker, routing, bars, snap, zoom, chordPicker;
+    juce::Label inspectorTitle, routingTitle, outputStatus, noteSelection;
+    juce::Rectangle<int> sidebarBounds, headerBounds, inspectorBounds, footerBounds, navigationBounds;
+    juce::ComboBox patternPicker, channelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom, chordPicker;
     juce::ToggleButton mute { "Mute" };
     juce::Slider bpm, gain, pan, outputVolume;
     juce::Label position, projectTitle, sampleStatus, status;
@@ -148,13 +167,12 @@ private:
     juce::File projectFile;
     int activePattern {};
     int selectedChannel { -1 };
-    int editor { 2 };
     int themePreset {};
     std::optional<juce::Colour> customAccent;
     ShortcutKeys keyBindings { defaultShortcuts() };
     PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
-    bool libraryExpanded { true }, channelExpanded { true }, mixerDockEnabled { true }, noteControlsExpanded { true };
-    bool editorMaximised {}, draggingOutputVolume {};
+    bool libraryExpanded { true }, channelExpanded { true }, noteControlsExpanded { true };
+    bool draggingOutputVolume {};
     engine::ProjectHistory history;
     std::uint64_t projectEpoch {};
     bool dirty {}, controlDragging {}, mediaBusy {};

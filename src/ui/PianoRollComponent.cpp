@@ -26,6 +26,33 @@ void PianoRollComponent::setChannelIndex(int channel)
     setSelection({});
 }
 
+void PianoRollComponent::reveal(Tick tick)
+{
+    const auto x = juce::roundToInt(xAt(tick));
+    int left = view.getViewPositionX();
+    int top = view.getViewPositionY();
+    const int width = view.getViewWidth();
+    const int height = view.getViewHeight();
+    if (x < left + keyWidth || x >= left + width - 6)
+        left = x - keyWidth - std::max(0, width - keyWidth) / 3;
+
+    int pitch = 60;
+    if (const auto* list = notes(); list && !list->empty())
+    {
+        const auto distance = [tick](const MidiNoteEvent& note)
+        {
+            return std::max({ 0, note.start - tick, tick - (note.start + note.duration) });
+        };
+        const auto nearest = std::min_element(list->begin(), list->end(),
+            [&](const auto& a, const auto& b) { return distance(a) < distance(b); });
+        pitch = nearest->noteNumber;
+    }
+    const int y = (rows - 1 - pitch) * rowHeight;
+    if (y < top || y + rowHeight > top + height)
+        top = y + (rowHeight - height) / 2;
+    view.setViewPosition(left, top);
+}
+
 void PianoRollComponent::setTool(Tool next)
 {
     tool = next;
@@ -87,23 +114,28 @@ bool PianoRollComponent::copySelection()
     for (const auto index : selected)
         noteClipboard.push_back((*list)[static_cast<std::size_t>(index)]);
 
-    const auto first = std::min_element(noteClipboard.begin(), noteClipboard.end(),
-                                       [](const auto& a, const auto& b) { return a.start < b.start; })->start;
-    for (auto& note : noteClipboard)
-        note.start -= first;
+    clipboardStart = std::min_element(noteClipboard.begin(), noteClipboard.end(),
+                                      [](const auto& a, const auto& b) { return a.start < b.start; })->start;
     return true;
 }
 
 void PianoRollComponent::copySelected()
 {
-    if (copySelection() && onStatus)
-        onStatus("Copied notes. Press Paste to place them at the pointer or playhead.");
+    if (copySelection())
+    {
+        clipboardWasCut = false;
+        if (onStatus)
+            onStatus("Copied notes. Point at the grid to paste them at a new time.");
+    }
+    else if (!isEditing() && onStatus)
+        onStatus("Select notes to copy.");
 }
 
 void PianoRollComponent::cutSelected()
 {
     if (copySelection())
     {
+        clipboardWasCut = true;
         eraseNotes(selected);
         if (onStatus)
             onStatus("Cut notes. Press Paste to place them at the pointer or playhead.");
@@ -112,17 +144,25 @@ void PianoRollComponent::cutSelected()
 
 void PianoRollComponent::pasteNotes(std::optional<Tick> at)
 {
-    if (noteClipboard.empty() || isEditing())
+    if (isEditing())
         return;
+    if (noteClipboard.empty())
+    {
+        if (onStatus)
+            onStatus("Cut or copy notes before pasting.");
+        return;
+    }
 
     const auto visible = view.getViewArea().withTrimmedLeft(keyWidth);
     const auto pointer = getMouseXYRelative();
-    const auto destination = at.value_or(isShowing() && visible.contains(pointer) ? tickAt(pointer.x)
-                                          : playhead >= 0.0 ? toTicks(playhead) : tickAt(visible.getX()));
-    const auto start = std::clamp(destination, 0, currentPattern.length() - 1) / snap * snap;
+    if (!at && isMouseOver() && visible.contains(pointer))
+        at = tickAt(pointer.x);
+    if (!at && clipboardWasCut)
+        at = playhead >= 0.0 ? toTicks(playhead) : tickAt(visible.getX());
+    const auto start = at ? std::clamp(*at, 0, currentPattern.length() - 1) / snap * snap : clipboardStart;
     auto additions = noteClipboard;
     for (auto& note : additions)
-        note.start += start;
+        note.start += start - clipboardStart;
     if (appendNotes(additions))
         commit();
 }
@@ -374,6 +414,13 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
         return;
 
     const auto pitch = std::clamp(127 - e.y / rowHeight, 0, 127);
+    const bool additive = e.mods.isShiftDown();
+    if (tool == Tool::draw && chordPreset != 0 && !additive && !e.mods.isPopupMenu())
+    {
+        drawNotesAt(pitch, tick);
+        return;
+    }
+
     auto* list = notes();
     int hit = -1;
     if (list != nullptr)
@@ -394,7 +441,6 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
             eraseNotes({ hit });
         return;
     }
-    const bool additive = e.mods.isShiftDown();
     if (tool == Tool::split && !additive)
     {
         if (hit >= 0)
