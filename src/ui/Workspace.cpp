@@ -106,7 +106,7 @@ struct Workspace::PaneFrame : juce::Component
         addChildComponent(grip);
         title = name(pane);
         menu.setTitle(juce::String(name(pane)) + " pane options");
-        menu.setTooltip("Dock, float, or close this pane");
+        menu.setTooltip("Maximise, dock, float, or close this pane");
         menu.onClick = [this] { owner.showPaneMenu(pane, menu); };
         menu.addMouseListener(this, false);
         addAndMakeVisible(menu);
@@ -122,7 +122,7 @@ struct Workspace::PaneFrame : juce::Component
         auto heading = space.removeFromTop(titleHeight);
         close.setBounds(heading.removeFromRight(27).reduced(2, 3));
         menu.setBounds(heading.removeFromRight(29).reduced(2, 3));
-        const bool floating = !owner.isDocked(pane);
+        const bool floating = !owner.isDocked(pane) && !owner.isMaximised();
         grip.setVisible(floating);
         if (floating)
         {
@@ -171,7 +171,7 @@ struct Workspace::PaneFrame : juce::Component
     {
         owner.activate(pane);
         const bool fromGrip = e.eventComponent == &grip;
-        if (!e.mods.isLeftButtonDown() || (!fromGrip && (e.eventComponent != this || e.y > titleHeight)))
+        if (owner.isMaximised() || !e.mods.isLeftButtonDown() || (!fromGrip && (e.eventComponent != this || e.y > titleHeight)))
             return;
         moving = true;
         resizing = fromGrip;
@@ -280,6 +280,7 @@ Workspace::Bounds Workspace::paneBounds(Pane pane) const { return frames[index(p
 
 void Workspace::reset(bool showMixer)
 {
+    maximised = false;
     states = {};
     states[index(Pane::playlist)].open = true;
     states[index(Pane::mixer)].open = showMixer;
@@ -298,6 +299,8 @@ void Workspace::show(Pane pane)
     activate(pane);
     if (wasClosed)
         notifyLayout();
+    else if (maximised)
+        resized();
 }
 
 void Workspace::activate(Pane pane)
@@ -326,6 +329,8 @@ void Workspace::selectFallback()
 
 void Workspace::close(Pane pane)
 {
+    if (activePane == pane)
+        maximised = false;
     states[index(pane)].open = false;
     selectFallback();
     notifyLayout();
@@ -333,6 +338,11 @@ void Workspace::close(Pane pane)
 
 void Workspace::floatPane(Pane pane)
 {
+    if (maximised)
+    {
+        maximised = false;
+        resized();
+    }
     auto& state = states[index(pane)];
     if (state.floating.isEmpty() && isOpen(pane) && isDocked(pane))
         state.floating = paneBounds(pane);
@@ -346,6 +356,11 @@ void Workspace::dock(Pane pane, Edge edge, std::optional<Pane> beside)
 {
     if (beside == pane)
         return;
+    if (maximised)
+    {
+        maximised = false;
+        resized();
+    }
     auto& state = states[index(pane)];
     if (isOpen(pane) && !isDocked(pane))
         state.floating = paneBounds(pane);
@@ -367,6 +382,16 @@ void Workspace::dock(Pane pane, Edge edge, std::optional<Pane> beside)
     state.open = true;
     activate(pane);
     notifyLayout();
+}
+
+void Workspace::toggleMaximise()
+{
+    if (activePane)
+    {
+        maximised = !maximised;
+        target.reset();
+        notifyLayout();
+    }
 }
 
 void Workspace::notifyLayout()
@@ -443,7 +468,8 @@ void Workspace::arrange(DockNode* node, Bounds area, std::size_t& nextDivider)
 void Workspace::resized()
 {
     std::size_t nextDivider = 0;
-    arrange(root.get(), getLocalBounds(), nextDivider);
+    if (!maximised)
+        arrange(root.get(), getLocalBounds(), nextDivider);
     for (std::size_t i = nextDivider; i < dividers.size(); ++i)
     {
         dividers[i]->setVisible(false);
@@ -453,10 +479,13 @@ void Workspace::resized()
     {
         auto& frame = *frames[index(pane)];
         const auto& state = states[index(pane)];
-        frame.setVisible(state.open);
-        if (!state.open)
+        const bool visible = state.open && (!maximised || activePane == pane);
+        frame.setVisible(visible);
+        if (!visible)
             continue;
-        if (!isDocked(pane))
+        if (maximised)
+            frame.setBounds(getLocalBounds());
+        else if (!isDocked(pane))
             frame.setBounds(state.floating.isEmpty() ? defaultFloating(pane) : fitFloating(state.floating));
         frame.resized();
         if (isDocked(pane))
@@ -466,7 +495,7 @@ void Workspace::resized()
         if (divider->isVisible())
             divider->toFront(false);
     for (const auto pane : stacking)
-        if (isOpen(pane) && !isDocked(pane))
+        if (frames[index(pane)]->isVisible() && !isDocked(pane))
             frames[index(pane)]->toFront(false);
     if (activePane)
         frames[index(*activePane)]->toFront(false);
@@ -496,11 +525,12 @@ void Workspace::showPaneMenu(Pane pane, juce::Component& anchor)
 {
     activate(pane);
     juce::PopupMenu menu;
-    menu.addItem(1, "Float", isDocked(pane));
-    menu.addItem(2, "Dock left");
-    menu.addItem(3, "Dock right");
-    menu.addItem(4, "Dock top");
-    menu.addItem(5, "Dock bottom");
+    menu.addItem(7, maximised ? "Restore" : "Maximise");
+    menu.addItem(1, "Float", !maximised && isDocked(pane));
+    menu.addItem(2, "Dock left", !maximised);
+    menu.addItem(3, "Dock right", !maximised);
+    menu.addItem(4, "Dock top", !maximised);
+    menu.addItem(5, "Dock bottom", !maximised);
     menu.addSeparator();
     menu.addItem(6, "Close");
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor), [safe = SafePointer(this), pane](int choice)
@@ -514,6 +544,11 @@ void Workspace::showPaneMenu(Pane pane, juce::Component& anchor)
             safe->dock(pane, edges[static_cast<std::size_t>(choice - 2)]);
         else if (choice == 6)
             safe->close(pane);
+        else if (choice == 7)
+        {
+            safe->activate(pane);
+            safe->toggleMaximise();
+        }
     });
 }
 
@@ -693,6 +728,7 @@ bool Workspace::restore(const juce::XmlElement& xml)
         return false;
 
     states = nextStates;
+    maximised = false;
     root = std::move(nextRoot);
     stacking = nextStacking;
     const int active = xml.getIntAttribute("active", -1);

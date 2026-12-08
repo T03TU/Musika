@@ -1,4 +1,5 @@
 #include "PlaylistComponent.h"
+#include "ViewportLayout.h"
 #include "WorkspaceTheme.h"
 #include "../engine/StreamSource.h"
 #include <algorithm>
@@ -8,7 +9,7 @@ namespace musika::ui
 {
 using namespace engine;
 
-PlaylistComponent::PlaylistComponent(Project& state) : project(state)
+PlaylistComponent::PlaylistComponent(Project& state, juce::Viewport& viewport) : project(state), view(viewport)
 {
     setWantsKeyboardFocus(true);
     setTitle("Playlist");
@@ -39,16 +40,13 @@ juce::Rectangle<float> PlaylistComponent::bounds(const Clip& clip) const
              std::max(3.0f, width - 2.0f), static_cast<float>(laneHeight - 6) };
 }
 
-void PlaylistComponent::fit(int viewportWidth, int viewportHeight)
+void PlaylistComponent::fit()
 {
-    viewWidth = viewportWidth;
-    viewHeight = viewportHeight;
     double end = 0.0;
     for (const auto& clip : project.clips)
         end = std::max(end, toBeats(clip.start) + project.clipBeats(clip));
     const auto bars = static_cast<int>(std::clamp(std::ceil(end / 4.0) + 8.0, 16.0, static_cast<double>(maxBars)));
-    setSize(std::max(viewWidth, headerWidth + bars * pixelsPerBar),
-            std::max(viewHeight, rulerHeight + project.lanes.size() * laneHeight));
+    fillViewport(*this, view, headerWidth + bars * pixelsPerBar, rulerHeight + project.lanes.size() * laneHeight);
 }
 
 void PlaylistComponent::paint(juce::Graphics& g)
@@ -57,11 +55,8 @@ void PlaylistComponent::paint(juce::Graphics& g)
     const auto& [background, panel, canvas, raised, line, text, muted, accent, audio, signal] = colours(*this);
     g.fillAll(canvas);
     const auto visible = g.getClipBounds();
-    g.setColour(panel);
-    g.fillRect(0, 0, getWidth(), rulerHeight);
+    const int rulerY = view.getViewPositionY();
     g.setFont(font(13.0f, juce::Font::bold));
-    g.setColour(muted);
-    g.drawText("LANES", 12, 0, headerWidth - 20, rulerHeight, juce::Justification::centredLeft);
     for (int lane = 0; lane < project.lanes.size(); ++lane)
     {
         const int y = rulerHeight + lane * laneHeight;
@@ -83,13 +78,8 @@ void PlaylistComponent::paint(juce::Graphics& g)
     {
         const auto x = static_cast<int>(xAt(beat));
         g.setColour(beat % 16 == 0 ? muted.withAlpha(0.42f) : beat % 4 == 0 ? line : line.withAlpha(0.38f));
-        g.drawVerticalLine(x, beat % 4 == 0 ? 0.0f : static_cast<float>(rulerHeight), static_cast<float>(visible.getBottom()));
-        if (beat % 4 == 0)
-        {
-            g.setColour(beat % 16 == 0 ? accent : muted);
-            g.drawText(juce::String(beat / 4 + 1), x + 6, 0, pixelsPerBar - 8, rulerHeight,
-                       juce::Justification::centredLeft);
-        }
+        if (visible.getBottom() > rulerY + rulerHeight)
+            g.drawVerticalLine(x, static_cast<float>(rulerY + rulerHeight), static_cast<float>(visible.getBottom()));
     }
 
     const auto drawClip = [&](const Clip& clip)
@@ -180,7 +170,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
 
     if (project.clips.empty())
     {
-        const juce::Rectangle<int> card(headerWidth + 25, rulerHeight + 25, std::min(330, std::max(200, viewWidth - headerWidth - 42)), 74);
+        const juce::Rectangle<int> card(headerWidth + 25, rulerHeight + 25, std::min(330, std::max(200, view.getViewWidth() - headerWidth - 42)), 74);
         g.setColour(panel);
         g.fillRoundedRectangle(card.toFloat(), 8.0f);
         g.setColour(line);
@@ -194,13 +184,28 @@ void PlaylistComponent::paint(juce::Graphics& g)
         g.drawFittedText("Drop audio here or click a lane to place a pattern.", copy, juce::Justification::centredLeft, 2);
     }
 
+    g.setColour(panel);
+    g.fillRect(0, rulerY, getWidth(), rulerHeight);
+    g.setColour(muted);
+    g.setFont(font(13.0f, juce::Font::bold));
+    g.drawText("LANES", 12, rulerY, headerWidth - 20, rulerHeight, juce::Justification::centredLeft);
+    for (int beat = first / 4 * 4; beat <= last; beat += 4)
+    {
+        const auto x = static_cast<int>(xAt(beat));
+        g.setColour(beat % 16 == 0 ? muted.withAlpha(0.42f) : line);
+        g.drawVerticalLine(x, static_cast<float>(rulerY), static_cast<float>(rulerY + rulerHeight));
+        g.setColour(beat % 16 == 0 ? accent : muted);
+        g.drawText(juce::String(beat / 4 + 1), x + 6, rulerY, pixelsPerBar - 8, rulerHeight,
+                   juce::Justification::centredLeft);
+    }
+
     if (playhead >= 0.0)
     {
         const auto x = xAt(playhead);
         g.setColour(signal);
-        g.drawVerticalLine(static_cast<int>(x), 0.0f, static_cast<float>(visible.getBottom()));
+        g.drawVerticalLine(static_cast<int>(x), static_cast<float>(rulerY), static_cast<float>(visible.getBottom()));
         juce::Path marker;
-        marker.addTriangle(x - 5.0f, 0.0f, x + 5.0f, 0.0f, x, 8.0f);
+        marker.addTriangle(x - 5.0f, static_cast<float>(rulerY), x + 5.0f, static_cast<float>(rulerY), x, rulerY + 8.0f);
         g.fillPath(marker);
     }
 }
@@ -213,12 +218,15 @@ Clip* PlaylistComponent::clipById(int id)
 
 void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
 {
-    grabKeyboardFocus();
+    if (isShowing())
+        grabKeyboardFocus();
     original.reset();
     preview.reset();
-    if (e.y < rulerHeight && e.x >= headerWidth)
+    if (e.y < view.getViewPositionY() + rulerHeight)
     {
-        if (onSeek) onSeek(toBeats(tickAt(e.x, true)));
+        seeking = e.x >= headerWidth && e.mods.isLeftButtonDown();
+        if (seeking)
+            seekFromRuler(e.x);
         return;
     }
     const int lane = laneAt(e.y);
@@ -275,8 +283,29 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
     }
 }
 
+void PlaylistComponent::mouseMove(const juce::MouseEvent& e)
+{
+    setMouseCursor(e.y < view.getViewPositionY() + rulerHeight && e.x >= headerWidth
+                       ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+}
+
+void PlaylistComponent::seekFromRuler(int x)
+{
+    if (onSeek)
+    {
+        const int left = view.getViewPositionX();
+        const int pointer = std::clamp(x, left, left + std::max(0, view.getViewWidth() - 1));
+        onSeek(std::clamp((pointer - headerWidth) * 4.0 / pixelsPerBar, 0.0, toBeats(timelineLimit - 1)));
+    }
+}
+
 void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
 {
+    if (seeking)
+    {
+        seekFromRuler(e.x);
+        return;
+    }
     if (!original)
         return;
     auto clip = *original;
@@ -331,6 +360,7 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
 
 void PlaylistComponent::mouseUp(const juce::MouseEvent&)
 {
+    seeking = false;
     if (original && preview && *original != *preview)
         if (auto* target = clipById(original->id))
         {
@@ -474,7 +504,7 @@ void PlaylistComponent::clearSelection() noexcept
 
 void PlaylistComponent::commit()
 {
-    fit(viewWidth, viewHeight);
+    fit();
     if (onEdit) onEdit();
     repaint();
 }
@@ -498,7 +528,8 @@ bool PlaylistComponent::isInterestedInFileDrag(const juce::StringArray& files)
 void PlaylistComponent::filesDropped(const juce::StringArray& files, int x, int y)
 {
     const auto lane = laneAt(y);
-    if (onImport && files.size() == 1 && x >= headerWidth && juce::isPositiveAndBelow(lane, project.lanes.size()))
+    if (onImport && files.size() == 1 && x >= headerWidth && y >= view.getViewPositionY() + rulerHeight
+        && juce::isPositiveAndBelow(lane, project.lanes.size()))
         onImport(juce::File(files[0]), lane, tickAt(x));
 }
 }

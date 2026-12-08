@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "ChordPresets.h"
 #include <MusikaBranding.h>
 #include <algorithm>
 #include <cmath>
@@ -23,16 +24,77 @@ void configureSlider(juce::Slider& slider, const juce::String& name, double low,
 }
 }
 
+void MainContentComponent::NoteToolButton::paintButton(juce::Graphics& g, bool hovered, bool pressed)
+{
+    getLookAndFeel().drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), hovered, pressed);
+    const auto& palette = workspace::colours(*this);
+    g.setColour(getToggleState() ? palette.accent : palette.text);
+    const auto icon = juce::Rectangle<float>(18.0f, 18.0f).withCentre(getLocalBounds().toFloat().getCentre());
+    const auto x = icon.getX(), y = icon.getY();
+    switch (tool)
+    {
+        case PianoRollComponent::Tool::draw:
+        {
+            juce::Path pencil;
+            pencil.startNewSubPath(x + 2, y + 16);
+            pencil.lineTo(x + 3, y + 11);
+            pencil.lineTo(x + 12, y + 2);
+            pencil.lineTo(x + 16, y + 6);
+            pencil.lineTo(x + 7, y + 15);
+            pencil.closeSubPath();
+            g.strokePath(pencil, juce::PathStrokeType(1.5f));
+            g.drawLine(x + 10, y + 4, x + 14, y + 8, 1.5f);
+            break;
+        }
+        case PianoRollComponent::Tool::select:
+        {
+            juce::Path box, dashed;
+            box.addRectangle(icon.reduced(2.0f));
+            constexpr float dashes[] { 3.0f, 2.0f };
+            juce::PathStrokeType(1.5f).createDashedStroke(dashed, box, dashes, 2);
+            g.fillPath(dashed);
+            break;
+        }
+        case PianoRollComponent::Tool::split:
+            g.drawEllipse(x + 1, y + 11, 5.5f, 5.5f, 1.5f);
+            g.drawEllipse(x + 11.5f, y + 11, 5.5f, 5.5f, 1.5f);
+            g.drawLine(x + 5.5f, y + 12, x + 14, y + 1.5f, 1.5f);
+            g.drawLine(x + 12.5f, y + 12, x + 4, y + 1.5f, 1.5f);
+            break;
+    }
+}
+
 MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     : audioEngine(engine), browser(directoryManager, engine.getDeviceManager()), rack(workingPattern),
-      piano(workingPattern, pianoView), mixer(project, engine.getSequencer()), playlist(project)
+      piano(workingPattern, pianoView), mixer(project, engine.getSequencer()), playlist(project, playlistView)
 {
     fileButton.setTooltip("New, open, save, and export projects");
     playButton.setComponentID("primary");
+    outputVolume.setTitle("Output volume");
+    outputVolume.setTooltip("Output volume for playback and sample previews. Double-click to reset.");
+    outputVolume.setSliderStyle(juce::Slider::RotaryVerticalDrag);
+    outputVolume.setTextBoxStyle(juce::Slider::TextBoxRight, false, 38, 24);
+    outputVolume.setRange(0.0, 100.0, 1.0);
+    outputVolume.setTextValueSuffix("%");
+    outputVolume.setDoubleClickReturnValue(true, 100.0);
+    outputVolume.setValue(100.0, juce::dontSendNotification);
 
     setLookAndFeel(&theme);
     loadWorkspaceSettings();
     applyWorkspaceTheme();
+    updateOutputVolume();
+    outputVolume.onValueChange = [this]
+    {
+        updateOutputVolume();
+        if (!draggingOutputVolume)
+            saveWorkspaceSettings();
+    };
+    outputVolume.onDragStart = [this] { draggingOutputVolume = true; };
+    outputVolume.onDragEnd = [this]
+    {
+        draggingOutputVolume = false;
+        saveWorkspaceSettings();
+    };
 
     rackView.setViewedComponent(&rack, false);
     pianoView.setViewedComponent(&piano, false);
@@ -44,6 +106,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         noteLane.repaint();
     };
     playlistView.setViewedComponent(&playlist, false);
+    playlistView.onScroll = [this] { playlist.repaint(); };
     mixerView.setViewedComponent(&mixer, false);
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
@@ -51,7 +114,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
         &channelPicker, &routing, &mute, &gain, &pan, &relink, &sampleStatus, &status,
         &bars, &cancelExport, &workspaceButton, &inspectorTitle, &outputStatus, &settingsButton, &libraryPanel,
-        &channelPanel, &routingTitle })
+        &channelPanel, &routingTitle, &outputVolume, &maximiseEditor })
         addAndMakeVisible(*component);
 
     for (const auto pane : Workspace::panes)
@@ -65,6 +128,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 
     newPattern.setButtonText("+ Pattern");
     settingsButton.onClick = [this] { showWorkspaceSettings(); };
+    maximiseEditor.onClick = [this] { editorsWorkspace.toggleMaximise(); };
     libraryPanel.onClick = [this] { togglePanel(libraryExpanded); };
     channelPanel.onClick = [this] { togglePanel(channelExpanded); };
     workspaceButton.onClick = [this]
@@ -124,7 +188,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
                 return;
             }
         project.bpm = next;
-        playlist.fit(playlistView.getMaximumVisibleWidth(), playlistView.getMaximumVisibleHeight());
+        playlist.fit();
         publishEdit(!controlDragging);
     };
     gain.onValueChange = pan.onValueChange = mute.onClick = [this] { updateChannelMix(); };
@@ -185,9 +249,16 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     drawNotes.onClick = [setTool] { setTool(PianoRollComponent::Tool::draw); };
     selectNotes.onClick = [setTool] { setTool(PianoRollComponent::Tool::select); };
     splitNotes.onClick = [setTool] { setTool(PianoRollComponent::Tool::split); };
+    drawNotes.setToggleState(true, juce::dontSendNotification);
+    drawNotes.setTitle("Draw");
+    selectNotes.setTitle("Select");
+    splitNotes.setTitle("Split");
+    drawNotes.setTooltip("Draw notes. Drag notes to move them or drag a right edge to resize.");
+    selectNotes.setTooltip("Select notes. Drag a box or Shift-click individual notes.");
+    splitNotes.setTooltip("Split notes. Click inside a note or a selected group.");
     chordPicker.setTitle("Chord preset");
-    chordPicker.setTooltip("Choose a chord and click its root pitch and time in the grid.");
-    for (const auto& preset : PianoRollComponent::chordPresets)
+    chordPicker.setTooltip("Choose a chord, then click its root pitch and starting time in the grid.");
+    for (const auto& preset : chords::presets)
         chordPicker.addItem(preset.name, chordPicker.getNumItems() + 1);
     chordPicker.setSelectedItemIndex(0, juce::dontSendNotification);
     chordPicker.onChange = [this, setTool]
@@ -195,10 +266,6 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         piano.setChordPreset(chordPicker.getSelectedItemIndex());
         setTool(PianoRollComponent::Tool::draw);
     };
-    drawNotes.setToggleState(true, juce::dontSendNotification);
-    drawNotes.setTooltip("Draw notes. Drag notes to move them or drag a right edge to resize.");
-    selectNotes.setTooltip("Drag a box around notes. Shift-click to add or remove individual notes.");
-    splitNotes.setTooltip("Click a note to split it at the snapped position.");
     duplicateNotes.onClick = [this] { piano.duplicateSelected(); piano.grabKeyboardFocus(); };
     deleteNotes.onClick = [this] { piano.deleteSelected(); piano.grabKeyboardFocus(); };
     piano.onSelectionChanged = [this] { updatePianoControls(); };
@@ -224,8 +291,13 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
     playlist.onSeek = [this](double beat)
     {
-        if (!sequencer().isSongMode()) sequencer().setSongMode(true);
-        sequencer().seek(beat);
+        sequencer().seek(beat, true);
+        updateTransport();
+    };
+    piano.onSeek = rack.onSeek = [this](double beat)
+    {
+        sequencer().seek(beat, false);
+        updateTransport();
     };
     for (int i = 1; i <= maxPatternBars; ++i)
         bars.addItem(juce::String(i) + (i == 1 ? " bar" : " bars"), i);
@@ -317,6 +389,8 @@ MainContentComponent::~MainContentComponent()
         mediaWorker.join();
     pianoView.onScroll = {};
     pianoView.setViewedComponent(nullptr, false);
+    playlistView.onScroll = {};
+    playlistView.setViewedComponent(nullptr, false);
     setLookAndFeel(nullptr);
 }
 
@@ -399,6 +473,24 @@ void MainContentComponent::timerCallback()
         pluginWindow.reset();
         editingPlugin.reset();
     }
+    updateTransport();
+    const bool hasOutput = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr;
+    outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
+    const auto& palette = theme.colours();
+    outputStatus.setColour(juce::Label::textColourId, hasOutput ? palette.signal : palette.accent);
+    if (mixerView.isShowing())
+        mixer.repaint();
+
+    const auto underruns = sequencer().underrunCount();
+    if (!exporting && underruns != lastUnderruns)
+        setStatus("Audio streaming fell behind. Playback continued.");
+    lastUnderruns = underruns;
+    if (exporting && !mediaWorker.get_stop_token().stop_requested())
+        setStatus("Exporting WAV... " + juce::String(exportProgress.load() * 100.0f, 0) + "%");
+}
+
+void MainContentComponent::updateTransport()
+{
     const bool playing = sequencer().isPlaying();
     const bool song = sequencer().isSongMode();
     const double beat = sequencer().position();
@@ -409,10 +501,6 @@ void MainContentComponent::timerCallback()
                      + juce::String(static_cast<int>(beat) % 4 + 1), juce::dontSendNotification);
     playlist.playhead = song ? beat : -1.0;
     rack.playhead = piano.playhead = song ? -1.0 : beat;
-    const bool hasOutput = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr;
-    outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
-    const auto& palette = theme.colours();
-    outputStatus.setColour(juce::Label::textColourId, hasOutput ? palette.signal : palette.accent);
     if (rackView.isShowing())
         rack.repaint();
     if (pianoView.isShowing())
@@ -422,15 +510,13 @@ void MainContentComponent::timerCallback()
     }
     if (playlistView.isShowing())
         playlist.repaint();
-    if (mixerView.isShowing())
-        mixer.repaint();
+}
 
-    const auto underruns = sequencer().underrunCount();
-    if (!exporting && underruns != lastUnderruns)
-        setStatus("Audio streaming fell behind. Playback continued.");
-    lastUnderruns = underruns;
-    if (exporting && !mediaWorker.get_stop_token().stop_requested())
-        setStatus("Exporting WAV... " + juce::String(exportProgress.load() * 100.0f, 0) + "%");
+void MainContentComponent::updateOutputVolume()
+{
+    const auto level = static_cast<float>(outputVolume.getValue() / 100.0);
+    sequencer().setOutputGain(level);
+    browser.setOutputGain(level);
 }
 
 void MainContentComponent::setStatus(const juce::String& message)
@@ -727,16 +813,6 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
         return true;
     }
     const auto shortcut = normaliseShortcut(key);
-    if (inPiano && shortcut == juce::KeyPress('C', juce::ModifierKeys::commandModifier, 0))
-    {
-        piano.copySelected();
-        return true;
-    }
-    if (inPiano && shortcut == juce::KeyPress('V', juce::ModifierKeys::commandModifier, 0))
-    {
-        piano.pasteNotes();
-        return true;
-    }
     const auto binding = std::find(keyBindings.begin(), keyBindings.end(), shortcut);
     if (binding == keyBindings.end())
         return false;
@@ -762,6 +838,15 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
             return inPiano;
         case Shortcut::splitNotes:
             if (inPiano) piano.splitSelected();
+            return inPiano;
+        case Shortcut::cutNotes:
+            if (inPiano) piano.cutSelected();
+            return inPiano;
+        case Shortcut::copyNotes:
+            if (inPiano) piano.copySelected();
+            return inPiano;
+        case Shortcut::pasteNotes:
+            if (inPiano) piano.pasteNotes();
             return inPiano;
         case Shortcut::count: break;
     }

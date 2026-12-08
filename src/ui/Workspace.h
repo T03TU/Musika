@@ -27,9 +27,11 @@ public:
     void close(Pane);
     void floatPane(Pane);
     void dock(Pane, Edge, std::optional<Pane> beside = {});
+    void toggleMaximise();
     void reset(bool showMixer = true);
     bool isOpen(Pane) const;
     bool isDocked(Pane) const;
+    bool isMaximised() const noexcept { return maximised; }
     std::optional<Pane> active() const { return activePane; }
     Bounds paneBounds(Pane) const;
 
@@ -68,5 +70,6 @@ private:
     std::array<Pane, panes.size()> stacking = panes;
     std::optional<Pane> activePane;
     std::optional<Target> target;
+    bool maximised {};
 };
 }

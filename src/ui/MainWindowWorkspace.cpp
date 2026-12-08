@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "ViewportLayout.h"
 #include <algorithm>
 #include <numeric>
 
@@ -72,10 +73,9 @@ void MainContentComponent::setupWorkspace()
         [this](juce::Rectangle<int> area)
         {
             rackView.setBounds(area);
-            rack.setSize(std::max(rack.contentWidth(), rackView.getMaximumVisibleWidth()),
-                         std::max(rack.contentHeight(), rackView.getMaximumVisibleHeight()));
+            fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
         });
-    addPane(Pane::piano, { { &drawNotes, 53 }, { &selectNotes, 56 }, { &splitNotes, 51 }, { &chordPicker, 111 },
+    addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 }, { &chordPicker, 156 },
                          { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &velocityPanel, 72 }, { &notePanPanel, 72 },
                          { &duplicateNotes, 78 }, { &deleteNotes, 60 }, { &addPianoInstrument, 113 },
                          { &movePianoSequence, 125 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
@@ -95,21 +95,20 @@ void MainContentComponent::setupWorkspace()
             noteLane.setVisible(laneHeight > 0);
             noteLane.setBounds(area.removeFromBottom(laneHeight));
             pianoView.setBounds(area);
-            piano.setSize(std::max(PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
-                                   pianoView.getMaximumVisibleWidth()), PianoRollComponent::rows * PianoRollComponent::rowHeight);
+            fillViewport(piano, pianoView, PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
+                         PianoRollComponent::rows * PianoRollComponent::rowHeight);
             noteLane.repaint();
         });
     addPane(Pane::playlist, { { &playlistSnap, 73 }, { &playlistZoom, 73 }, { &addLane, 72 } }, { &playlistView },
         [this](juce::Rectangle<int> area)
         {
             playlistView.setBounds(area);
-            playlist.fit(playlistView.getMaximumVisibleWidth(), playlistView.getMaximumVisibleHeight());
+            playlist.fit();
         });
     addPane(Pane::mixer, { { &addInsert, 85 } }, { &mixerView }, [this](juce::Rectangle<int> area)
     {
         mixerView.setBounds(area);
-        mixer.setSize(std::max(mixer.contentWidth(), mixerView.getMaximumVisibleWidth()),
-                      std::max(172, mixerView.getMaximumVisibleHeight()));
+        fillViewport(mixer, mixerView, mixer.contentWidth(), 172);
     });
 
     editorsWorkspace.onLayoutChanged = [this]
@@ -124,20 +123,23 @@ void MainContentComponent::setupWorkspace()
 void MainContentComponent::resized()
 {
     constexpr int gap = 10;
-    const bool inspectChannel = editorsWorkspace.isOpen(Pane::rack) || editorsWorkspace.isOpen(Pane::piano);
+    const bool maximised = editorsWorkspace.isMaximised();
+    const bool inspectChannel = !maximised && (editorsWorkspace.isOpen(Pane::rack) || editorsWorkspace.isOpen(Pane::piano));
     const bool showInspector = inspectChannel && channelExpanded;
+    const bool showLibrary = !maximised && libraryExpanded;
     auto space = getLocalBounds();
     auto transport = space.removeFromTop(56).reduced(11, 9);
     transport.removeFromLeft(120);
     place(transport, fileButton, 58);
     settingsButton.setBounds(transport.removeFromRight(81).reduced(3, 3));
     audioButton.setBounds(transport.removeFromRight(110).reduced(3, 3));
-    auto controls = transport.removeFromRight(430);
-    place(controls, playButton, 80);
-    place(controls, stopButton, 57);
-    place(controls, modeButton, 106);
-    place(controls, bpm, 107);
-    place(controls, position, 80);
+    auto controls = transport.removeFromRight(460);
+    place(controls, playButton, 77);
+    place(controls, stopButton, 50);
+    outputVolume.setBounds(controls.removeFromLeft(78));
+    place(controls, modeButton, 98);
+    place(controls, bpm, 96);
+    place(controls, position, 61);
     projectTitle.setBounds(transport.reduced(7, 0));
 
     navigationBounds = space.removeFromTop(43);
@@ -146,9 +148,11 @@ void MainContentComponent::resized()
     for (std::size_t i = 0; i < editors.size(); ++i)
         place(navigation, editors[i], tabWidths[i]);
     place(navigation, workspaceButton, 100);
+    maximiseEditor.setBounds(navigation.removeFromRight(91).reduced(3, 3));
     panelToggle(libraryPanel, libraryExpanded, "the sample library");
     panelToggle(channelPanel, showInspector, "channel controls");
     libraryPanel.setBounds(navigation.removeFromRight(80).reduced(3, 3));
+    libraryPanel.setVisible(!maximised);
     channelPanel.setVisible(inspectChannel);
     channelPanel.setBounds(navigation.removeFromRight(86).reduced(3, 3));
 
@@ -161,8 +165,8 @@ void MainContentComponent::resized()
 
     space.reduce(12, gap);
     sidebarBounds = {};
-    browser.setVisible(libraryExpanded);
-    if (libraryExpanded)
+    browser.setVisible(showLibrary);
+    if (showLibrary)
     {
         sidebarBounds = space.removeFromLeft(getWidth() < 1040 ? 194 : 224);
         browser.setBounds(sidebarBounds.reduced(8));
@@ -212,6 +216,11 @@ void MainContentComponent::resized()
 
 void MainContentComponent::updateWorkspaceNavigation()
 {
+    const bool maximised = editorsWorkspace.isMaximised();
+    maximiseEditor.setEnabled(editorsWorkspace.active().has_value());
+    maximiseEditor.setButtonText(maximised ? "Restore" : "Maximise");
+    maximiseEditor.setToggleState(maximised, juce::dontSendNotification);
+    maximiseEditor.setTooltip(maximised ? "Restore the workspace layout" : "Maximise the active pane");
     for (const auto pane : Workspace::panes)
     {
         auto& button = editors[static_cast<std::size_t>(pane)];

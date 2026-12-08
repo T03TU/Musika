@@ -113,7 +113,7 @@ public:
         updateAppearance(false);
         refreshBindings();
         setMessage("Select a shortcut to change it.");
-        setSize(640, 416);
+        setSize(640, 446);
     }
 
     ~WorkspaceSettingsPanel() override
@@ -260,6 +260,9 @@ void MainContentComponent::loadWorkspaceSettings()
     else
         editorsWorkspace.reset(settings->getBoolAttribute("mixerDock", true));
     noteControlsExpanded = settings->getBoolAttribute("noteLane", true);
+    const auto savedVolume = settings->getDoubleAttribute("outputVolume", 100.0);
+    if (std::isfinite(savedVolume))
+        outputVolume.setValue(savedVolume, juce::dontSendNotification);
     activeNoteControl = settings->getBoolAttribute("notePan")
         ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity;
 
@@ -277,9 +280,14 @@ void MainContentComponent::loadWorkspaceSettings()
             if (canBindShortcut(key))
                 loaded[i] = key;
         }
+        const auto clipboardStart = loaded.begin() + static_cast<std::size_t>(Shortcut::cutNotes);
         for (auto key = loaded.begin(); key != loaded.end(); ++key)
             if (std::find(loaded.begin(), key, *key) != key)
-                return;
+            {
+                if (key < clipboardStart)
+                    return;
+                *key = {};
+            }
         keyBindings = loaded;
     }
 }
@@ -295,6 +303,7 @@ void MainContentComponent::saveWorkspaceSettings()
     settings.addChildElement(editorsWorkspace.save().release());
     settings.setAttribute("noteLane", noteControlsExpanded);
     settings.setAttribute("notePan", activeNoteControl == PianoRollComponent::NoteControl::pan);
+    settings.setAttribute("outputVolume", outputVolume.getValue());
 
     auto* shortcuts = settings.createNewChildElement("shortcuts");
     for (std::size_t i = 0; i < keyBindings.size(); ++i)

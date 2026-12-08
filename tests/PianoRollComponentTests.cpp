@@ -1,4 +1,5 @@
 #include "ui/PianoRollComponent.h"
+#include "ui/ChordPresets.h"
 #include "ui/ChannelRackComponent.h"
 #include <catch2/catch_test_macros.hpp>
 
@@ -146,6 +147,101 @@ TEST_CASE("Piano Roll pans both axes without drawing a note")
     REQUIRE(editor.view.getViewPositionY() == 440);
     REQUIRE(editor.pattern.getChannels().front().notes.empty());
     REQUIRE(editor.edits == 0);
+}
+
+TEST_CASE("Piano Roll cuts a group and pastes it in another pattern and channel")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& source = editor.pattern.getChannels().front().notes;
+    source = { { 64, 720, 360, 0.7f, 0.25f }, { 60, 240, 480, 0.9f, -0.5f } };
+    piano.selectAll();
+    piano.cutSelected();
+    REQUIRE(source.empty());
+    REQUIRE(piano.selectionSize() == 0);
+    REQUIRE(editor.edits == 1);
+
+    editor.pattern = Pattern("Destination");
+    editor.pattern.addChannel("Piano");
+    editor.pattern.addChannel("Bass");
+    piano.setChannelIndex(1);
+    const auto& destination = editor.pattern.getChannels()[1].notes;
+    piano.pasteNotes(editor.pattern.length() - ticksPerStep);
+    REQUIRE(destination.empty());
+    REQUIRE(editor.edits == 1);
+
+    piano.pasteNotes(1260);
+    REQUIRE(destination == std::vector<MidiNoteEvent> { { 64, 1680, 360, 0.7f, 0.25f },
+                                                       { 60, 1200, 480, 0.9f, -0.5f } });
+    REQUIRE(piano.selectionSize() == 2);
+    REQUIRE(editor.edits == 2);
+}
+
+TEST_CASE("Piano Roll draws every chord extension and spells altered chord tones by degree")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    juce::String status;
+    piano.onStatus = [&](const juce::String& message) { status = message; };
+    const auto choose = [&](const juce::String& name)
+    {
+        const auto found = std::find_if(ui::chords::presets.begin(), ui::chords::presets.end(),
+                                       [&](const auto& preset) { return name == preset.name; });
+        REQUIRE(found != ui::chords::presets.end());
+        piano.setChordPreset(static_cast<int>(found - ui::chords::presets.begin()));
+    };
+    const auto draw = [&](Tick tick, int pitch)
+    {
+        const auto position = editor.at(tick, pitch);
+        piano.mouseDown(editor.event(position, position, juce::ModifierKeys::leftButtonModifier));
+        piano.mouseUp(editor.event(position, position, 0));
+    };
+
+    choose("Dominant 13th");
+    draw(240, 60);
+    REQUIRE(notes.size() == 7);
+    for (const auto pitch : { 60, 64, 67, 70, 74, 77, 81 })
+        CHECK(std::count(notes.begin(), notes.end(), MidiNoteEvent { pitch, 240, 240, 0.8f }) == 1);
+    CHECK(status == "C Dominant 13th (C, E, G, Bb, D, F, A)");
+
+    choose("Diminished 7th");
+    draw(960, 60);
+    REQUIRE(notes.size() == 11);
+    CHECK(notes.back() == MidiNoteEvent { 69, 960, 240, 0.8f });
+    CHECK(status == "C Diminished 7th (C, Eb, Gb, Bbb)");
+
+    draw(1440, 122);
+    CHECK(notes.size() == 11);
+    CHECK(editor.edits == 2);
+}
+
+TEST_CASE("Piano Roll splits selected notes together within a grid cell")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    notes = { { 60, 0, 240, 0.5f }, { 64, 0, 240, 0.9f }, { 67, 240, 240, 0.6f } };
+    piano.selectAll();
+    piano.setTool(ui::PianoRollComponent::Tool::split);
+    const auto position = editor.at(90, 60);
+    piano.mouseDown(editor.event(position, position, juce::ModifierKeys::leftButtonModifier));
+    piano.mouseUp(editor.event(position, position, 0));
+
+    REQUIRE(notes == std::vector<MidiNoteEvent> { { 60, 0, 90, 0.5f }, { 64, 0, 90, 0.9f },
+                                                 { 67, 240, 240, 0.6f }, { 60, 90, 150, 0.5f },
+                                                 { 64, 90, 150, 0.9f } });
+    REQUIRE(editor.edits == 1);
+}
+
+TEST_CASE("Piano Roll ruler takes horizontal scroll into account when seeking")
+{
+    PianoFixture editor;
+    editor.view.setViewPosition(360, 400);
+    double target = -1.0;
+    editor.piano.onSeek = [&](double beat) { target = beat; };
+    editor.piano.seekFromRuler(ui::PianoRollComponent::keyWidth + 420);
+    CHECK(target == toBeats(780));
 }
 
 TEST_CASE("Piano Roll copies selected notes to another channel over existing notes")

@@ -86,6 +86,35 @@ TEST_CASE("Workspace restores dock placement and visibility and rejects invalid 
     CHECK(restored.isOpen(Pane::mixer));
 }
 
+TEST_CASE("Maximising and switching panes preserves their dock and floating layouts")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    Workspace workspace;
+    workspace.setSize(1000, 650);
+    workspace.show(Pane::piano);
+    auto& piano = *workspace.content(Pane::piano).getParentComponent();
+    auto& playlist = *workspace.content(Pane::playlist).getParentComponent();
+    const auto floatingBounds = piano.getBounds();
+    const auto dockedBounds = playlist.getBounds();
+
+    workspace.toggleMaximise();
+    REQUIRE(workspace.isMaximised());
+    CHECK(piano.getBounds() == workspace.getLocalBounds());
+    CHECK_FALSE(playlist.isVisible());
+    CHECK(workspace.isDocked(Pane::playlist));
+
+    workspace.show(Pane::playlist);
+    CHECK(playlist.isVisible());
+    CHECK_FALSE(piano.isVisible());
+    CHECK(playlist.getBounds() == workspace.getLocalBounds());
+
+    workspace.toggleMaximise();
+    CHECK_FALSE(workspace.isMaximised());
+    CHECK(piano.isVisible());
+    CHECK(piano.getBounds() == floatingBounds);
+    CHECK(playlist.getBounds() == dockedBounds);
+}
+
 TEST_CASE("Dragging the workspace title and divider docks, floats and resizes the same pane")
 {
     juce::ScopedJuceInitialiser_GUI gui;

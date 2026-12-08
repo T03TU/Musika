@@ -34,6 +34,8 @@ private:
     using Action = std::function<void()>;
     engine::Sequencer& sequencer() noexcept { return audioEngine.getSequencer(); }
     void timerCallback() override;
+    void updateTransport();
+    void updateOutputVolume();
     void showEditor(Pane);
     void setupWorkspace();
     void updateWorkspaceNavigation();
@@ -108,16 +110,16 @@ private:
     double preparedProcessorRate {};
     BrowserPanel browser;
     ChannelRackComponent rack;
-    struct PianoViewport : juce::Viewport
+    struct TimelineViewport : juce::Viewport
     {
         Action onScroll;
         void visibleAreaChanged(const juce::Rectangle<int>&) override { if (onScroll) onScroll(); }
     };
-    PianoViewport pianoView;
+    TimelineViewport pianoView, playlistView;
     PianoRollComponent piano;
     MixerComponent mixer;
     PlaylistComponent playlist;
-    juce::Viewport rackView, playlistView, mixerView;
+    juce::Viewport rackView, mixerView;
     PianoNoteLane noteLane { piano };
     PianoRuler pianoRuler { piano };
     struct PaneToolbar : juce::Viewport
@@ -140,16 +142,26 @@ private:
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, cancelExport { "Cancel export" };
     juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
                      addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
-    juce::TextButton settingsButton { "Settings" };
+    juce::TextButton settingsButton { "Settings" }, maximiseEditor { "Maximise" };
     juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, workspaceButton { "Workspace" };
-    juce::TextButton drawNotes { "Draw" }, selectNotes { "Select" }, splitNotes { "Split" };
+    class NoteToolButton : public juce::TextButton
+    {
+    public:
+        NoteToolButton(const juce::String& name, PianoRollComponent::Tool kind) : TextButton(name), tool(kind) {}
+    private:
+        void paintButton(juce::Graphics&, bool hovered, bool pressed) override;
+        PianoRollComponent::Tool tool;
+    };
+    NoteToolButton drawNotes { "Draw", PianoRollComponent::Tool::draw },
+                   selectNotes { "Select", PianoRollComponent::Tool::select },
+                   splitNotes { "Split", PianoRollComponent::Tool::split };
     juce::TextButton duplicateNotes { "Duplicate" }, deleteNotes { "Delete" },
                      velocityPanel { "Velocity" }, notePanPanel { "Note pan" };
     juce::Label inspectorTitle, routingTitle, outputStatus, noteSelection;
     juce::Rectangle<int> sidebarBounds, headerBounds, inspectorBounds, footerBounds, navigationBounds;
     juce::ComboBox patternPicker, channelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom, chordPicker;
     juce::ToggleButton mute { "Mute" };
-    juce::Slider bpm, gain, pan;
+    juce::Slider bpm, gain, pan, outputVolume;
     juce::Label position, projectTitle, sampleStatus, status;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File projectFile;
@@ -160,6 +172,7 @@ private:
     ShortcutKeys keyBindings { defaultShortcuts() };
     PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
     bool libraryExpanded { true }, channelExpanded { true }, noteControlsExpanded { true };
+    bool draggingOutputVolume {};
     engine::ProjectHistory history;
     std::uint64_t projectEpoch {};
     bool dirty {}, controlDragging {}, mediaBusy {};

@@ -18,6 +18,9 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent&) override { seeking = false; }
     void refreshRows();
 
     int getSelectedChannelIndex() const noexcept { return selectedChannel; }
@@ -26,6 +29,7 @@ public:
     std::function<void(int)> onChannelSelected;
     std::function<void(int, engine::Tick)> onOpenPiano;
     std::function<void()> onEdit;
+    std::function<void(double)> onSeek;
     std::function<void(const juce::File&)> onImport;
     int contentWidth() const { return labelWidth + currentPattern.stepCount() * 30 + 16; }
     bool isInterestedInDragSource(const SourceDetails&) override;
@@ -35,6 +39,7 @@ public:
     double playhead { -1.0 };
 
 private:
+    void seekFromHeader(int x);
     struct PreviewButton;
     int timelineWidth() const;
     engine::Tick tickAt(int x) const;
@@ -42,6 +47,7 @@ private:
     std::vector<std::unique_ptr<PreviewButton>> previews;
     musika::engine::Pattern& currentPattern;
     int selectedChannel { 0 };
+    bool seeking {};
 
     static constexpr int rowHeight = 58;
     static constexpr int labelWidth = 140;

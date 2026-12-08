@@ -116,6 +116,9 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         const auto x = labelWidth + static_cast<float>(playhead * 4.0) * stepWidth;
         g.setColour(palette.signal);
         g.fillRect(x, 24.0f, 2.0f, 10.0f);
+        juce::Path marker;
+        marker.addTriangle(x - 4.0f, 23.0f, x + 6.0f, 23.0f, x + 1.0f, 29.0f);
+        g.fillPath(marker);
     }
 
     for (int ch = 0; ch < static_cast<int>(channels.size()); ++ch)
@@ -181,8 +184,15 @@ void ChannelRackComponent::paint(juce::Graphics& g)
 
 void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
 {
-    if (!e.mods.isLeftButtonDown() || e.y < 36)
+    if (!e.mods.isLeftButtonDown())
         return;
+    if (e.y < 36)
+    {
+        seeking = e.x >= labelWidth;
+        if (seeking)
+            seekFromHeader(e.x);
+        return;
+    }
     const int ch = (e.y - 36) / rowHeight;
     const auto& channels = currentPattern.getChannels();
     if (ch < 0 || ch >= static_cast<int>(channels.size()))
@@ -215,6 +225,27 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
         currentPattern.toggleStep(ch, step);
         if (onEdit) onEdit();
         repaint();
+    }
+}
+
+void ChannelRackComponent::mouseMove(const juce::MouseEvent& e)
+{
+    setMouseCursor(e.y < 36 && e.x >= labelWidth ? juce::MouseCursor::LeftRightResizeCursor
+                                                : juce::MouseCursor::NormalCursor);
+}
+
+void ChannelRackComponent::mouseDrag(const juce::MouseEvent& e)
+{
+    if (seeking)
+        seekFromHeader(e.x);
+}
+
+void ChannelRackComponent::seekFromHeader(int x)
+{
+    if (onSeek)
+    {
+        const double beat = (x - labelWidth) * engine::toBeats(currentPattern.length()) / timelineWidth();
+        onSeek(std::clamp(beat, 0.0, engine::toBeats(currentPattern.length() - 1)));
     }
 }
 

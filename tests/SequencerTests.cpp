@@ -98,6 +98,49 @@ TEST_CASE("Tempo changes preserve the beat position and pause holds the playhead
     CHECK(sequencer.position() == 0.0);
 }
 
+TEST_CASE("Seeking across editors keeps playback and can park past the song's last clip")
+{
+    auto project = oneShot();
+    project.clips = { { 1, 0, 0, 1 } };
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    sequencer.seek(1.5, true);
+    CHECK(sequencer.isSongMode());
+    CHECK(sequencer.isPlaying());
+    render(sequencer, 10);
+    CHECK(sequencer.position() == Approx(1.7));
+
+    sequencer.seek(6.25, true);
+    CHECK(render(sequencer, 10).getMagnitude(0, 0, 10) == 0.0f);
+    CHECK_FALSE(sequencer.isPlaying());
+    render(sequencer, 10);
+    CHECK(sequencer.position() == Approx(6.25));
+
+    sequencer.seek(2.75, false);
+    CHECK_FALSE(sequencer.isSongMode());
+    sequencer.togglePlay();
+    render(sequencer, 10);
+    CHECK(sequencer.position() == Approx(2.95));
+}
+
+TEST_CASE("Output volume attenuates live audio before clipping and leaves mixer meters intact")
+{
+    auto project = oneShot();
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+    project.channels.front().mix.gain = 8.0f;
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setOutputGain(0.25f);
+    sequencer.togglePlay();
+    CHECK(render(sequencer, 1).getSample(0, 0) == Approx(0.5f));
+    CHECK(sequencer.meter(0) == Approx(2.0f));
+
+    sequencer.setOutputGain(0.0f);
+    sequencer.seek(0.0);
+    CHECK(render(sequencer, 1).getMagnitude(0, 0, 1) == 0.0f);
+}
+
 TEST_CASE("Piano Roll voices transpose samples and honour note duration")
 {
     auto project = oneShot();

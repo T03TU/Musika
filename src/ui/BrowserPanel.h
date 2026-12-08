@@ -26,6 +26,7 @@ public:
 
     void refreshList();
     void stopPreview();
+    void setOutputGain(float gain) noexcept { previewPlayer.setGain(gain * 0.5f); }
     std::function<void(const juce::File&)> onAddSample;
     std::function<void()> onLibraryChanged;
 

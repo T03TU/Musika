@@ -66,7 +66,9 @@ public:
     void togglePlay() noexcept;
     void stop() noexcept;
     void seek(double beat) noexcept;
+    void seek(double beat, bool song) noexcept;
     void setSongMode(bool song) noexcept;
+    void setOutputGain(float gain) noexcept;
     void render(float* const* output, int channels, int frames, double sampleRate) noexcept;
 
     bool isPlaying() const noexcept { return (command.load() & playingBit) != 0; }
@@ -102,6 +104,8 @@ private:
     unsigned lastCommand {};
     std::atomic<double> seekBeat {};
     std::atomic<double> displayBeat {};
+    std::atomic<float> outputGain { 1.0f };
+    juce::SmoothedValue<float> smoothedOutputGain { 1.0f };
     std::atomic<unsigned> underruns {};
     std::array<std::atomic<float>, maxBusCount> meters {};
     std::array<Voice, 128> voices {};
