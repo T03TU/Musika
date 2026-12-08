@@ -1,6 +1,7 @@
 #include "PianoRollComponent.h"
 #include "WorkspaceTheme.h"
 #include <algorithm>
+#include <numeric>
 
 namespace musika::ui
 {
@@ -24,10 +25,43 @@ void PianoRollComponent::setChannelIndex(int channel)
     setSelection({});
 }
 
+void PianoRollComponent::reveal(Tick tick)
+{
+    const auto x = juce::roundToInt(xAt(tick));
+    int left = view.getViewPositionX();
+    int top = view.getViewPositionY();
+    const int width = view.getViewWidth();
+    const int height = view.getViewHeight();
+    if (x < left + keyWidth || x >= left + width - 6)
+        left = x - keyWidth - std::max(0, width - keyWidth) / 3;
+
+    int pitch = 60;
+    if (const auto* list = notes(); list && !list->empty())
+    {
+        const auto distance = [tick](const MidiNoteEvent& note)
+        {
+            return std::max({ 0, note.start - tick, tick - (note.start + note.duration) });
+        };
+        const auto nearest = std::min_element(list->begin(), list->end(),
+            [&](const auto& a, const auto& b) { return distance(a) < distance(b); });
+        pitch = nearest->noteNumber;
+    }
+    const int y = (rows - 1 - pitch) * rowHeight;
+    if (y < top || y + rowHeight > top + height)
+        top = y + (rowHeight - height) / 2;
+    view.setViewPosition(left, top);
+}
+
 void PianoRollComponent::setTool(Tool next)
 {
     tool = next;
     setMouseCursor(tool == Tool::draw ? juce::MouseCursor::NormalCursor : juce::MouseCursor::CrosshairCursor);
+}
+
+void PianoRollComponent::setChordPreset(int index)
+{
+    if (juce::isPositiveAndBelow(index, static_cast<int>(chordPresets.size())))
+        chordPreset = index;
 }
 
 std::vector<MidiNoteEvent>* PianoRollComponent::notes()
@@ -66,6 +100,101 @@ void PianoRollComponent::selectAll()
             indices.push_back(i);
         setSelection(std::move(indices));
     }
+}
+
+void PianoRollComponent::copySelected()
+{
+    if (isEditing())
+        return;
+    const auto* list = notes();
+    if (list == nullptr || selected.empty())
+    {
+        if (onStatus)
+            onStatus("Select notes to copy.");
+        return;
+    }
+
+    noteClipboard.clear();
+    noteClipboard.reserve(selected.size());
+    for (const auto index : selected)
+        noteClipboard.push_back((*list)[static_cast<std::size_t>(index)]);
+    if (onStatus)
+        onStatus("Copied " + juce::String(selectionSize()) + (selectionSize() == 1 ? " note." : " notes."));
+}
+
+void PianoRollComponent::pasteNotes()
+{
+    if (isEditing())
+        return;
+    if (noteClipboard.empty())
+    {
+        if (onStatus)
+            onStatus("Copy notes before pasting.");
+        return;
+    }
+    insertNotes(noteClipboard);
+}
+
+void PianoRollComponent::insertNotes(std::span<const MidiNoteEvent> additions)
+{
+    auto* list = notes();
+    if (list == nullptr)
+    {
+        if (onStatus)
+            onStatus("Select a channel first.");
+        return;
+    }
+    if (std::any_of(additions.begin(), additions.end(), [this](const MidiNoteEvent& note)
+        { return note.start + note.duration > currentPattern.length(); }))
+    {
+        if (onStatus)
+            onStatus("Extend the pattern to fit all the notes.");
+        return;
+    }
+    if (list->size() + additions.size() > maxNotesPerChannel)
+    {
+        if (onStatus)
+            onStatus("The channel has reached its note limit.");
+        return;
+    }
+
+    std::vector<int> indices(additions.size());
+    std::iota(indices.begin(), indices.end(), static_cast<int>(list->size()));
+    list->insert(list->end(), additions.begin(), additions.end());
+    setSelection(std::move(indices));
+    commit();
+}
+
+MidiNoteEvent PianoRollComponent::makeDrawnNote(int pitch, Tick tick) const
+{
+    const auto start = tick / snap * snap;
+    const auto duration = std::min(std::max(snap, ticksPerStep), currentPattern.length() - start);
+    return { pitch, start, duration, 0.8f };
+}
+
+void PianoRollComponent::drawChord(int pitch, Tick tick)
+{
+    const auto root = makeDrawnNote(pitch, tick);
+    std::array<MidiNoteEvent, 4> chord { root };
+    std::size_t count = 1;
+    for (const auto interval : chordPresets[static_cast<std::size_t>(chordPreset)].upperIntervals)
+    {
+        if (interval == 0)
+            continue;
+        if (pitch + interval >= rows)
+        {
+            if (onStatus)
+                onStatus("Choose a lower root so the whole chord fits.");
+            return;
+        }
+        auto tone = root;
+        tone.noteNumber += interval;
+        chord[count++] = tone;
+    }
+
+    if (notes() == nullptr && onFirstNote)
+        onFirstNote();
+    insertNotes(std::span(chord).first(count));
 }
 
 float PianoRollComponent::xAt(Tick tick) const noexcept
@@ -224,6 +353,13 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
         return;
 
     const auto pitch = std::clamp(127 - e.y / rowHeight, 0, 127);
+    const bool additive = e.mods.isShiftDown();
+    if (tool == Tool::draw && chordPreset != 0 && !additive && !e.mods.isPopupMenu())
+    {
+        drawChord(pitch, tick);
+        return;
+    }
+
     auto* list = notes();
     int hit = -1;
     if (list != nullptr)
@@ -244,7 +380,6 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
             eraseNotes({ hit });
         return;
     }
-    const bool additive = e.mods.isShiftDown();
     if (tool == Tool::split && !additive)
     {
         if (hit >= 0)
@@ -298,9 +433,7 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
     if (list == nullptr || list->size() >= maxNotesPerChannel)
         return;
 
-    const auto start = tick / snap * snap;
-    const auto duration = std::min(std::max(snap, ticksPerStep), currentPattern.length() - start);
-    list->push_back({ pitch, start, duration, 0.8f });
+    list->push_back(makeDrawnNote(pitch, tick));
     const int index = static_cast<int>(list->size()) - 1;
     setSelection({ index });
     originals.emplace_back(index, list->back());

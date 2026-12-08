@@ -1,4 +1,5 @@
 #include "ui/PianoRollComponent.h"
+#include "ui/ChannelRackComponent.h"
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -145,4 +146,196 @@ TEST_CASE("Piano Roll pans both axes without drawing a note")
     REQUIRE(editor.view.getViewPositionY() == 440);
     REQUIRE(editor.pattern.getChannels().front().notes.empty());
     REQUIRE(editor.edits == 0);
+}
+
+TEST_CASE("Piano Roll copies selected notes to another channel over existing notes")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    editor.pattern.addChannel("Sampler");
+    auto& source = editor.pattern.getChannels()[0].notes;
+    auto& destination = editor.pattern.getChannels()[1].notes;
+    const MidiNoteEvent first { 60, 247, 315, 0.5f, -0.7f };
+    const MidiNoteEvent second { 64, 480, 270, 0.9f, 0.4f };
+    const MidiNoteEvent unselected { 67, 720, 240, 0.6f };
+    const MidiNoteEvent existing { 69, 480, 480, 0.7f };
+    source = { first, second, unselected };
+    destination = { existing };
+
+    const auto shiftClick = juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier;
+    for (const auto& note : { first, second })
+    {
+        const auto point = editor.at(note.start + 5, note.noteNumber);
+        piano.mouseDown(editor.event(point, point, shiftClick));
+        piano.mouseUp(editor.event(point, point, 0));
+    }
+    REQUIRE(piano.selectionSize() == 2);
+    piano.copySelected();
+    REQUIRE(editor.edits == 0);
+
+    piano.setChannelIndex(1);
+    REQUIRE(piano.selectionSize() == 0);
+    piano.pasteNotes();
+    REQUIRE(source == std::vector<MidiNoteEvent> { first, second, unselected });
+    REQUIRE(destination == std::vector<MidiNoteEvent> { existing, first, second });
+    REQUIRE(piano.selectionSize() == 2);
+    REQUIRE(editor.edits == 1);
+}
+
+TEST_CASE("Piano Roll leaves the destination intact when the clipboard does not fit")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    REQUIRE(editor.pattern.setBars(2));
+    editor.pattern.addNote(0, { 60, 0, 240, 0.8f });
+    editor.pattern.addNote(0, { 64, ticksPerBar, 240, 0.7f });
+    piano.selectAll();
+    piano.copySelected();
+
+    Pattern destination { "Destination" };
+    destination.addChannel("Sampler");
+    const MidiNoteEvent existing { 70, 120, 480, 0.8f };
+    auto& notes = destination.getChannels().front().notes;
+    notes.push_back(existing);
+    SECTION("Pattern is shorter than the copied phrase")
+    {
+        CHECK(destination.getBars() == 1);
+    }
+    SECTION("Channel has room for only one of the copied notes")
+    {
+        REQUIRE(destination.setBars(2));
+        notes.resize(maxNotesPerChannel - 1, existing);
+    }
+
+    editor.pattern = destination;
+    piano.setChannelIndex(0);
+    piano.pasteNotes();
+    CHECK(editor.pattern == destination);
+    CHECK(piano.selectionSize() == 0);
+    CHECK(editor.edits == 0);
+}
+
+TEST_CASE("Piano Roll draws chord presets at the snapped root and preserves existing notes")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    const MidiNoteEvent existing { 60, 240, 480, 0.6f };
+    notes.push_back(existing);
+    piano.setChordPreset(7); // Major 7th
+    const auto click = [&](Tick tick, int pitch)
+    {
+        const auto point = editor.at(tick, pitch);
+        piano.mouseDown(editor.event(point, point, juce::ModifierKeys::leftButtonModifier));
+        piano.mouseUp(editor.event(point, point, 0));
+    };
+
+    click(280, 60);
+    REQUIRE(notes == std::vector<MidiNoteEvent> { existing, { 60, 240, 240 }, { 64, 240, 240 },
+                                                 { 67, 240, 240 }, { 71, 240, 240 } });
+    REQUIRE(piano.selectionSize() == 4);
+    REQUIRE(editor.edits == 1);
+
+    click(530, 62);
+    REQUIRE(notes.size() == 9);
+    CHECK(notes.back() == MidiNoteEvent { 73, 480, 240 });
+    CHECK(editor.edits == 2);
+
+    click(780, 120);
+    CHECK(notes.size() == 9);
+    CHECK(editor.edits == 2);
+
+    piano.setChordPreset(0);
+    click(780, 120);
+    REQUIRE(notes.size() == 10);
+    CHECK(notes.back() == MidiNoteEvent { 120, 720, 240 });
+    CHECK(editor.edits == 3);
+}
+
+TEST_CASE("Channel Rack paints the Piano Roll note timing separately from step triggers")
+{
+    PianoFixture editor;
+    ui::ChannelRackComponent rack { editor.pattern };
+    rack.setSize(rack.contentWidth(), rack.contentHeight());
+    const auto render = [&]
+    {
+        juce::Image image(juce::Image::ARGB, rack.getWidth(), rack.getHeight(), true);
+        juce::Graphics graphics(image);
+        rack.paint(graphics);
+        return image;
+    };
+
+    const auto empty = render();
+    editor.piano.snap = ticksPerBeat / 8;
+    const auto point = editor.at(ticksPerBeat / 8, 60);
+    editor.piano.mouseDown(editor.event(point, point, juce::ModifierKeys::leftButtonModifier));
+    editor.piano.mouseUp(editor.event(point, point, 0));
+
+    const auto preview = render();
+    CHECK(preview.getPixelAt(150, 52) == empty.getPixelAt(150, 52));
+    CHECK(preview.getPixelAt(165, 52) != empty.getPixelAt(165, 52));
+    CHECK(preview.getPixelAt(183, 52) != empty.getPixelAt(183, 52));
+    CHECK(preview.getPixelAt(188, 52) == empty.getPixelAt(188, 52));
+    CHECK(preview.getPixelAt(165, 74) == empty.getPixelAt(165, 74));
+    CHECK_FALSE(editor.pattern.getChannels().front().steps[0]);
+}
+
+TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled pattern time")
+{
+    PianoFixture editor;
+    editor.pattern.addChannel("Destination");
+    REQUIRE(editor.pattern.setBars(4));
+    editor.pattern.addNote(1, { 92, 2 * ticksPerBar, ticksPerBeat });
+    ui::ChannelRackComponent rack { editor.pattern };
+    juce::Viewport rackView;
+    rackView.setSize(370, 220);
+    rackView.setViewedComponent(&rack, false);
+    rack.setSize(rack.contentWidth(), rack.contentHeight());
+    rackView.setViewPosition(960, 0);
+    editor.piano.setSize(ui::PianoRollComponent::keyWidth + editor.pattern.length(),
+                         ui::PianoRollComponent::rows * ui::PianoRollComponent::rowHeight);
+
+    int opened = -1;
+    Tick location = -1;
+    int stepEdits = 0;
+    rack.onOpenPiano = [&](int channel, Tick tick)
+    {
+        opened = channel;
+        location = tick;
+        editor.piano.setChannelIndex(channel);
+        editor.piano.reveal(tick);
+    };
+    rack.onEdit = [&] { ++stepEdits; };
+    const auto click = [&](juce::Point<int> viewportPoint)
+    {
+        const auto point = rack.getLocalPoint(&rackView, viewportPoint).toFloat();
+        auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto time = juce::Time::getCurrentTime();
+        rack.mouseDown({ source, point, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                         &rack, &rack, time, point, time, 1, false });
+    };
+
+    click({ 170, 105 });
+    CHECK(opened == 1);
+    CHECK(location == 2 * ticksPerBar + ticksPerStep);
+    CHECK(rack.getSelectedChannelIndex() == 1);
+    CHECK(editor.view.getViewPositionX() > 0);
+    const int noteY = (127 - 92) * ui::PianoRollComponent::rowHeight;
+    CHECK(editor.view.getViewPositionY() <= noteY);
+    CHECK(editor.view.getViewPositionY() + editor.view.getViewHeight() > noteY);
+    CHECK(stepEdits == 0);
+    CHECK_FALSE(editor.pattern.getChannels()[1].steps[33]);
+
+    click({ 170, 135 });
+    CHECK(stepEdits == 1);
+    CHECK(editor.pattern.getChannels()[1].steps[33]);
+
+    auto* preview = dynamic_cast<juce::Button*>(rack.getChildComponent(0));
+    REQUIRE(preview != nullptr);
+    CHECK(preview->getTitle() == "Open Piano Roll for Synth");
+    preview->onClick();
+    CHECK(opened == 0);
+    CHECK(location == 0);
+    CHECK(stepEdits == 1);
+    rackView.setViewedComponent(nullptr, false);
 }

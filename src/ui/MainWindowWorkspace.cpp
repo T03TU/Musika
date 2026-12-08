@@ -1,0 +1,241 @@
+#include "MainWindow.h"
+#include <algorithm>
+#include <numeric>
+
+namespace musika::ui
+{
+namespace
+{
+void place(juce::Rectangle<int>& row, juce::Component& control, int width)
+{
+    control.setBounds(row.removeFromLeft(width).reduced(3, 3));
+}
+
+void panelToggle(juce::TextButton& button, bool expanded, const juce::String& name)
+{
+    button.setToggleState(expanded, juce::dontSendNotification);
+    button.setTooltip((expanded ? "Collapse " : "Expand ") + name);
+    button.setTitle(button.getTooltip());
+}
+}
+
+MainContentComponent::PaneToolbar::PaneToolbar()
+{
+    setViewedComponent(&strip, false);
+    setScrollBarsShown(false, true);
+    setScrollBarThickness(6);
+}
+
+MainContentComponent::PaneToolbar::~PaneToolbar()
+{
+    setViewedComponent(nullptr, false);
+}
+
+void MainContentComponent::PaneToolbar::setItems(std::initializer_list<Item> controls)
+{
+    items.assign(controls);
+    for (const auto& [control, width] : items)
+        strip.addAndMakeVisible(*control);
+}
+
+void MainContentComponent::PaneToolbar::resized()
+{
+    const int toolsWidth = std::accumulate(items.begin(), items.end(), 0,
+        [](int width, const Item& item) { return width + item.second; });
+    strip.setSize(std::max(toolsWidth, getWidth()), 30);
+    juce::Viewport::resized();
+    auto row = strip.getLocalBounds();
+    for (const auto& [control, width] : items)
+        place(row, *control, width);
+}
+
+void MainContentComponent::setupWorkspace()
+{
+    const auto addPane = [this](Pane pane, std::initializer_list<PaneToolbar::Item> tools,
+                                std::initializer_list<juce::Component*> children, auto layout)
+    {
+        auto& body = editorsWorkspace.content(pane);
+        auto& toolbar = paneTools[static_cast<std::size_t>(pane)];
+        toolbar.setItems(tools);
+        body.setWantsKeyboardFocus(true);
+        body.addAndMakeVisible(toolbar);
+        for (auto* child : children)
+            body.addAndMakeVisible(*child);
+        editorsWorkspace.setContentLayout(pane, [&toolbar, layout](juce::Rectangle<int> area)
+        {
+            toolbar.setBounds(area.removeFromTop(std::min(36, area.getHeight())));
+            layout(area);
+        });
+    };
+
+    addPane(Pane::rack, { { &addInstrumentButton, 113 }, { &moveSequenceButton, 125 } }, { &rackView },
+        [this](juce::Rectangle<int> area)
+        {
+            rackView.setBounds(area);
+            rack.setSize(std::max(rack.contentWidth(), rackView.getMaximumVisibleWidth()),
+                         std::max(rack.contentHeight(), rackView.getMaximumVisibleHeight()));
+        });
+    addPane(Pane::piano, { { &drawNotes, 53 }, { &selectNotes, 56 }, { &splitNotes, 51 }, { &chordPicker, 111 },
+                         { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &velocityPanel, 72 }, { &notePanPanel, 72 },
+                         { &duplicateNotes, 78 }, { &deleteNotes, 60 }, { &addPianoInstrument, 113 },
+                         { &movePianoSequence, 125 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
+        [this](juce::Rectangle<int> area)
+        {
+            const bool canPan = selectedChannel < 0
+                || project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind != engine::ProcessorKind::vst3;
+            const bool panLane = canPan && activeNoteControl == PianoRollComponent::NoteControl::pan;
+            panelToggle(velocityPanel, noteControlsExpanded && !panLane, "the velocity lane");
+            panelToggle(notePanPanel, noteControlsExpanded && panLane, "the note pan lane");
+            notePanPanel.setEnabled(canPan);
+            if (!canPan)
+                notePanPanel.setTooltip("Use the Channel panel to pan a VST3 instrument.");
+            piano.setNoteControl(panLane ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity);
+            pianoRuler.setBounds(area.removeFromTop(std::min(23, area.getHeight())));
+            const int laneHeight = noteControlsExpanded ? std::clamp(area.getHeight() - 85, 0, 61) : 0;
+            noteLane.setVisible(laneHeight > 0);
+            noteLane.setBounds(area.removeFromBottom(laneHeight));
+            pianoView.setBounds(area);
+            piano.setSize(std::max(PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
+                                   pianoView.getMaximumVisibleWidth()), PianoRollComponent::rows * PianoRollComponent::rowHeight);
+            noteLane.repaint();
+        });
+    addPane(Pane::playlist, { { &playlistSnap, 73 }, { &playlistZoom, 73 }, { &addLane, 72 } }, { &playlistView },
+        [this](juce::Rectangle<int> area)
+        {
+            playlistView.setBounds(area);
+            playlist.fit(playlistView.getMaximumVisibleWidth(), playlistView.getMaximumVisibleHeight());
+        });
+    addPane(Pane::mixer, { { &addInsert, 85 } }, { &mixerView }, [this](juce::Rectangle<int> area)
+    {
+        mixerView.setBounds(area);
+        mixer.setSize(std::max(mixer.contentWidth(), mixerView.getMaximumVisibleWidth()),
+                      std::max(172, mixerView.getMaximumVisibleHeight()));
+    });
+
+    editorsWorkspace.onLayoutChanged = [this]
+    {
+        resized();
+        updateWorkspaceNavigation();
+        saveWorkspaceSettings();
+    };
+    editorsWorkspace.onFocusChanged = [this] { updateWorkspaceNavigation(); };
+}
+
+void MainContentComponent::resized()
+{
+    constexpr int gap = 10;
+    const bool inspectChannel = editorsWorkspace.isOpen(Pane::rack) || editorsWorkspace.isOpen(Pane::piano);
+    const bool showInspector = inspectChannel && channelExpanded;
+    auto space = getLocalBounds();
+    auto transport = space.removeFromTop(56).reduced(11, 9);
+    transport.removeFromLeft(120);
+    place(transport, fileButton, 58);
+    settingsButton.setBounds(transport.removeFromRight(81).reduced(3, 3));
+    audioButton.setBounds(transport.removeFromRight(110).reduced(3, 3));
+    auto controls = transport.removeFromRight(430);
+    place(controls, playButton, 80);
+    place(controls, stopButton, 57);
+    place(controls, modeButton, 106);
+    place(controls, bpm, 107);
+    place(controls, position, 80);
+    projectTitle.setBounds(transport.reduced(7, 0));
+
+    navigationBounds = space.removeFromTop(43);
+    auto navigation = navigationBounds.reduced(11, 5);
+    constexpr std::array tabWidths { 116, 105, 95, 78 };
+    for (std::size_t i = 0; i < editors.size(); ++i)
+        place(navigation, editors[i], tabWidths[i]);
+    place(navigation, workspaceButton, 100);
+    panelToggle(libraryPanel, libraryExpanded, "the sample library");
+    panelToggle(channelPanel, showInspector, "channel controls");
+    libraryPanel.setBounds(navigation.removeFromRight(80).reduced(3, 3));
+    channelPanel.setVisible(inspectChannel);
+    channelPanel.setBounds(navigation.removeFromRight(86).reduced(3, 3));
+
+    footerBounds = space.removeFromBottom(28);
+    auto footer = footerBounds.reduced(12, 2);
+    outputStatus.setBounds(footer.removeFromRight(110));
+    if (exporting)
+        cancelExport.setBounds(footer.removeFromRight(121).reduced(3, 1));
+    status.setBounds(footer);
+
+    space.reduce(12, gap);
+    sidebarBounds = {};
+    browser.setVisible(libraryExpanded);
+    if (libraryExpanded)
+    {
+        sidebarBounds = space.removeFromLeft(getWidth() < 1040 ? 194 : 224);
+        browser.setBounds(sidebarBounds.reduced(8));
+        space.removeFromLeft(gap);
+    }
+
+    headerBounds = space.removeFromTop(35);
+    auto header = headerBounds.reduced(6, 0);
+    place(header, patternPicker, 134);
+    place(header, newPattern, 66);
+    place(header, duplicate, 78);
+    place(header, rename, 66);
+    place(header, bars, 77);
+    space.removeFromTop(gap);
+
+    inspectorBounds = {};
+    if (showInspector)
+    {
+        inspectorBounds = space.removeFromRight(170);
+        space.removeFromRight(gap);
+        auto inspector = inspectorBounds.reduced(10, 7);
+        const auto stack = [&inspector](juce::Component& control, int height)
+        {
+            control.setBounds(inspector.removeFromTop(height).reduced(0, 2));
+        };
+        stack(inspectorTitle, 32);
+        stack(channelPicker, 33);
+        stack(mute, 29);
+        stack(gain, 33);
+        stack(pan, 33);
+        stack(routingTitle, 23);
+        stack(routing, 33);
+        inspector.removeFromTop(5);
+        stack(relink, 32);
+        stack(sampleStatus, 25);
+    }
+    for (auto* control : std::initializer_list<juce::Component*> {
+         &inspectorTitle, &channelPicker, &mute, &gain, &pan, &routingTitle, &routing, &relink, &sampleStatus })
+        control->setVisible(showInspector);
+
+    if (editorsWorkspace.getBounds() == space)
+        editorsWorkspace.resized();
+    else
+        editorsWorkspace.setBounds(space);
+    repaint();
+}
+
+void MainContentComponent::updateWorkspaceNavigation()
+{
+    for (const auto pane : Workspace::panes)
+    {
+        auto& button = editors[static_cast<std::size_t>(pane)];
+        button.setToggleState(editorsWorkspace.active() == pane, juce::dontSendNotification);
+        button.setTooltip(juce::String(editorsWorkspace.isOpen(pane) ? "Focus " : "Open ") + Workspace::name(pane));
+    }
+}
+
+void MainContentComponent::showEditor(Pane pane)
+{
+    editorsWorkspace.show(pane);
+    if (pane == Pane::piano && piano.isShowing())
+        piano.grabKeyboardFocus();
+    else if (editorsWorkspace.content(pane).isShowing())
+        editorsWorkspace.content(pane).grabKeyboardFocus();
+}
+
+void MainContentComponent::openChannelPiano(int channel, engine::Tick tick)
+{
+    if (!juce::isPositiveAndBelow(channel, static_cast<int>(project.channels.size())) || piano.isEditing())
+        return;
+    if (channel != selectedChannel)
+        selectChannel(channel);
+    showEditor(Pane::piano);
+    piano.reveal(tick);
+}
+}

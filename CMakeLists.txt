@@ -97,6 +97,9 @@ target_sources(Musika PRIVATE
     src/ui/MainWindowMedia.cpp
     src/ui/MainWindowPlugins.cpp
     src/ui/MainWindowSettings.cpp
+    src/ui/MainWindowWorkspace.cpp
+    src/ui/Workspace.cpp
+    src/ui/Workspace.h
     src/ui/WorkspaceTheme.h
     src/ui/WorkspaceShortcuts.h
     src/ui/MainWindow.h
@@ -132,7 +135,10 @@ add_executable(MusikaTests
     tests/ProductionWorkflowTests.cpp
     tests/EffectTests.cpp
     tests/PianoRollComponentTests.cpp
+    tests/WorkspaceTests.cpp
+    src/ui/ChannelRackComponent.cpp
     src/ui/PianoRollComponent.cpp
+    src/ui/Workspace.cpp
 )
 
 target_link_libraries(MusikaTests PRIVATE

@@ -32,7 +32,7 @@ void MainContentComponent::importSample(const juce::File& file)
             safe->channelPicker.addItem(name, index + 1);
             safe->selectChannel(index);
             safe->publishEdit();
-            safe->showEditor(0);
+            safe->showEditor(Pane::rack);
             safe->rackView.setViewPosition(0, std::max(0, safe->rack.getHeight() - safe->rackView.getHeight()));
             safe->setStatus("Added " + file.getFileName());
         };

@@ -134,3 +134,59 @@ TEST_CASE("Simultaneous Piano Roll notes can pan independently")
     CHECK(audio.getSample(0, 0) == Approx(0.25f));
     CHECK(audio.getSample(1, 0) == Approx(0.125f));
 }
+
+TEST_CASE("Moving a sequence changes its instrument in Pattern and linked Song playback")
+{
+    auto project = oneShot();
+    project.addChannel("Destination", {}, project.channels.front().sample);
+    project.channels[0].mix = { 1.0f, -1.0f, false };
+    project.channels[1].mix = { 1.0f, 1.0f, false };
+    auto& pattern = project.patterns.front().data;
+    auto& source = pattern.getChannels()[0];
+    auto& destination = pattern.getChannels()[1];
+    const MidiNoteEvent moved { 60, 0, ticksPerStep, 0.5f };
+    const MidiNoteEvent existing { 60, 4 * ticksPerStep, ticksPerStep, 0.75f };
+    source.notes = { moved };
+    destination.notes = { existing };
+    source.steps[2] = source.steps[3] = true;
+    destination.steps[3] = destination.steps[5] = true;
+    project.clips = { { 1, 0, ticksPerBar, 1 } };
+
+    REQUIRE(pattern.moveChannelSequence(0, 1) == Pattern::MoveResult::moved);
+    CHECK_FALSE(source.hasSequence());
+    CHECK(source.name == "Pulse");
+    CHECK(destination.name == "Destination");
+    CHECK(destination.notes == std::vector<MidiNoteEvent> { existing, moved });
+    CHECK(destination.steps[2]);
+    CHECK(destination.steps[3]);
+    CHECK(destination.steps[5]);
+    CHECK(project.clips.front().patternId == 1);
+
+    for (const bool songMode : { false, true })
+    {
+        Sequencer sequencer;
+        sequencer.publish(project, 1);
+        sequencer.setSongMode(songMode);
+        sequencer.togglePlay();
+        const int offset = songMode ? 200 : 0;
+        const auto audio = render(sequencer, offset + 64);
+        CHECK(audio.getMagnitude(0, 0, offset + 64) == 0.0f);
+        CHECK(audio.getSample(1, offset) == Approx(0.125f));
+        CHECK(audio.getSample(1, offset + 25) == Approx(0.25f));
+        CHECK(audio.getSample(1, offset + 50) == Approx(0.1875f));
+    }
+}
+
+TEST_CASE("Moving a sequence past the destination note limit preserves both rows")
+{
+    Pattern pattern;
+    pattern.addChannel("Source");
+    pattern.addChannel("Destination");
+    pattern.toggleStep(0, 1);
+    pattern.addNote(0, { 60, 1, ticksPerStep });
+    pattern.getChannels()[1].notes.resize(maxNotesPerChannel);
+    const Pattern original = pattern;
+
+    CHECK(pattern.moveChannelSequence(0, 1) == Pattern::MoveResult::noteLimit);
+    CHECK(pattern == original);
+}

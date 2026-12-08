@@ -3,6 +3,11 @@
 
 namespace musika::engine
 {
+bool ChannelData::hasSequence() const noexcept
+{
+    return !notes.empty() || std::any_of(steps.begin(), steps.end(), [](bool step) { return step; });
+}
+
 Pattern::Pattern(juce::String patternName) : name(std::move(patternName)) {}
 
 bool Pattern::setBars(int newBars) noexcept
@@ -51,5 +56,26 @@ void Pattern::removeNoteAt(int channelIndex, int noteNumber, Tick tick)
         {
             return note.noteNumber == noteNumber && tick >= note.start && tick < note.start + note.duration;
         });
+}
+
+Pattern::MoveResult Pattern::moveChannelSequence(int from, int to)
+{
+    const auto count = static_cast<int>(channels.size());
+    if (from == to || !juce::isPositiveAndBelow(from, count) || !juce::isPositiveAndBelow(to, count))
+        return MoveResult::invalidChannel;
+
+    auto& source = channels[static_cast<std::size_t>(from)];
+    auto& destination = channels[static_cast<std::size_t>(to)];
+    if (!source.hasSequence())
+        return MoveResult::noSequence;
+    if (destination.notes.size() + source.notes.size() > maxNotesPerChannel)
+        return MoveResult::noteLimit;
+
+    destination.notes.insert(destination.notes.end(), source.notes.begin(), source.notes.end());
+    for (std::size_t i = 0; i < source.steps.size(); ++i)
+        destination.steps[i] = destination.steps[i] || source.steps[i];
+    source.notes.clear();
+    source.steps.fill(false);
+    return MoveResult::moved;
 }
 }

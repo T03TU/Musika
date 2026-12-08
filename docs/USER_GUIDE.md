@@ -1,6 +1,8 @@
 # Musika user guide
 
-Use the tabs below the transport to switch editors. The default shortcuts are **F5** for Playlist, **F6** for Channel Rack, **F7** for Piano Roll, and **F9** for Mixer. Use **Library**, **Channel**, and **Mixer dock** to collapse or expand the panels available in each editor. In Piano Roll, **Velocity** and **Note pan** switch between the note lanes. Click the active lane's button to collapse it.
+Use the buttons below the transport to open or focus an editor. The default shortcuts are **F5** for Playlist, **F6** for Channel Rack, **F7** for Piano Roll, and **F9** for Mixer. Drag a pane by its title bar and release it on a highlighted edge to dock it. Release it elsewhere to float it inside the workspace. Drag a divider or a floating pane's lower-right grip to resize. The pane menu also offers docking, floating, and closing. Use **Workspace > Reset layout** to restore the Playlist and docked Mixer.
+
+Use **Library** and **Channel** to collapse or expand the side panels. In Piano Roll, **Velocity** and **Note pan** switch between the note lanes. Click the active lane's button to collapse it. Scroll a pane's toolbar horizontally if its controls extend beyond the window.
 
 Open **Settings** in the transport to choose Slate, Midnight, or Warm Studio. Enter a hex accent colour and click **Apply**, or click **Use preset** to restore the theme's accent. To rebind a command, select its shortcut button and press the new combination. **Esc** cancels capture. **Restore defaults** resets the shortcuts. Musika remembers the theme, shortcuts, and panel states between sessions.
 
@@ -13,6 +15,7 @@ Open **Settings** in the transport to choose Slate, Midnight, or Warm Studio. En
 ## Write patterns
 
 1. Choose a pattern and set its length with the bars menu. The Rack shows 16 sixteenth-note steps per bar. Click a step to toggle it.
+   Click a channel's note preview above its steps to open the Piano Roll at that time for the same instrument. The preview shows pitches, starts, and lengths as you edit.
 2. In **Pattern mode**, press **Play** to loop the selected pattern. **Pause** holds the playhead and **Stop** returns it to the beginning.
 3. Open **Piano Roll** and select a channel. In an empty project, drawing a note creates a **Basic Synth** channel. Samplers play their original pitch at C4. Use **Draw** to insert notes or drag their right edges to resize them. Middle-drag or Alt-drag to pan the grid. Use snap and zoom for detailed edits.
 4. Use **New Pattern**, **Duplicate**, and **Rename** to build variations. Pattern instances in the Playlist follow their source. Right-click a pattern instance and use **Make Unique** to give that instance an independent copy.
@@ -47,7 +50,7 @@ Drag a knob or type a value in its readout. The change is audible during playbac
 1. Click an empty part of a Playlist lane to place the active pattern. Drag a clip to move it in time or between lanes. To layer clips on one lane, place them separately and drag one over the other. Use **+ Lane** to add a lane and double-click a lane name to rename it.
 2. Drop audio from the Library or Explorer onto the Playlist. Drag a clip's left or right edge below the top fade area to trim. Drag inward from either top corner to fade and Alt-drag to slip the source within a trimmed clip. Right-click to split at the cursor, duplicate, delete, or change the mixer destination. Audio keeps its playback speed when you change the tempo.
 3. Use **Song mode** for arrangement playback. Click the Playlist ruler to seek to the grid position. Playback ends at the last clip boundary.
-4. Route a sampler using **Mixer destination** in the Channel panel. Use **+ Insert** in the docked or full Mixer to add buses. Use **Mixer dock** to give the Playlist more room. Each new insert sends to Master by default. Use **Sends** to change route gains. Enter 0% to remove a send. For a submix, send each source insert to the submix insert and remove its direct Master send.
+4. Route a sampler using **Mixer destination** in the Channel panel. Use **+ Insert** in the Mixer to add buses. Resize or close the Mixer pane to give the Playlist more room. Each new insert sends to Master by default. Use **Sends** to change route gains. Enter 0% to remove a send. For a submix, send each source insert to the submix insert and remove its direct Master send.
 5. Check the Master meter when mixing. If peak levels exceed 0 dBFS, lower the relevant channel, insert, or Master fader.
 
 ## Save, relink, and export
