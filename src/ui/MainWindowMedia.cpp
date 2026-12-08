@@ -89,7 +89,7 @@ void MainContentComponent::importAudio(const juce::File& file, int lane, Tick st
 
         auto& clips = safe->project.clips;
         clips.push_back({ nextId(clips), lane, start, 0, assetId, 0, frames });
-        safe->playlist.fit(safe->playlistView.getMaximumVisibleWidth(), safe->playlistView.getMaximumVisibleHeight());
+        safe->playlist.fit();
         safe->publishEdit();
         safe->setStatus("Added " + file.getFileName() + " to the Playlist.");
     };

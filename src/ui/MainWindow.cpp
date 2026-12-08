@@ -1,4 +1,6 @@
 #include "MainWindow.h"
+#include "ChordPresets.h"
+#include "ViewportLayout.h"
 #include <MusikaBranding.h>
 #include <algorithm>
 #include <cmath>
@@ -23,16 +25,77 @@ void configureSlider(juce::Slider& slider, const juce::String& name, double low,
 }
 }
 
+void MainContentComponent::NoteToolButton::paintButton(juce::Graphics& g, bool hovered, bool pressed)
+{
+    getLookAndFeel().drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), hovered, pressed);
+    const auto& palette = workspace::colours(*this);
+    g.setColour(getToggleState() ? palette.accent : palette.text);
+    const auto icon = juce::Rectangle<float>(18.0f, 18.0f).withCentre(getLocalBounds().toFloat().getCentre());
+    const auto x = icon.getX(), y = icon.getY();
+    switch (tool)
+    {
+        case PianoRollComponent::Tool::draw:
+        {
+            juce::Path pencil;
+            pencil.startNewSubPath(x + 2, y + 16);
+            pencil.lineTo(x + 3, y + 11);
+            pencil.lineTo(x + 12, y + 2);
+            pencil.lineTo(x + 16, y + 6);
+            pencil.lineTo(x + 7, y + 15);
+            pencil.closeSubPath();
+            g.strokePath(pencil, juce::PathStrokeType(1.5f));
+            g.drawLine(x + 10, y + 4, x + 14, y + 8, 1.5f);
+            break;
+        }
+        case PianoRollComponent::Tool::select:
+        {
+            juce::Path box, dashed;
+            box.addRectangle(icon.reduced(2.0f));
+            constexpr float dashes[] { 3.0f, 2.0f };
+            juce::PathStrokeType(1.5f).createDashedStroke(dashed, box, dashes, 2);
+            g.fillPath(dashed);
+            break;
+        }
+        case PianoRollComponent::Tool::split:
+            g.drawEllipse(x + 1, y + 11, 5.5f, 5.5f, 1.5f);
+            g.drawEllipse(x + 11.5f, y + 11, 5.5f, 5.5f, 1.5f);
+            g.drawLine(x + 5.5f, y + 12, x + 14, y + 1.5f, 1.5f);
+            g.drawLine(x + 12.5f, y + 12, x + 4, y + 1.5f, 1.5f);
+            break;
+    }
+}
+
 MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     : audioEngine(engine), browser(directoryManager, engine.getDeviceManager()), rack(workingPattern),
-      piano(workingPattern, pianoView), mixer(project, engine.getSequencer()), playlist(project)
+      piano(workingPattern, pianoView), mixer(project, engine.getSequencer()), playlist(project, playlistView)
 {
     fileButton.setTooltip("New, open, save, and export projects");
     playButton.setComponentID("primary");
+    outputVolume.setTitle("Output volume");
+    outputVolume.setTooltip("Output volume for playback and sample previews. Double-click to reset.");
+    outputVolume.setSliderStyle(juce::Slider::RotaryVerticalDrag);
+    outputVolume.setTextBoxStyle(juce::Slider::TextBoxRight, false, 38, 24);
+    outputVolume.setRange(0.0, 100.0, 1.0);
+    outputVolume.setTextValueSuffix("%");
+    outputVolume.setDoubleClickReturnValue(true, 100.0);
+    outputVolume.setValue(100.0, juce::dontSendNotification);
 
     setLookAndFeel(&theme);
     loadWorkspaceSettings();
     applyWorkspaceTheme();
+    updateOutputVolume();
+    outputVolume.onValueChange = [this]
+    {
+        updateOutputVolume();
+        if (!draggingOutputVolume)
+            saveWorkspaceSettings();
+    };
+    outputVolume.onDragStart = [this] { draggingOutputVolume = true; };
+    outputVolume.onDragEnd = [this]
+    {
+        draggingOutputVolume = false;
+        saveWorkspaceSettings();
+    };
 
     rackView.setViewedComponent(&rack, false);
     pianoView.setViewedComponent(&piano, false);
@@ -44,6 +107,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         noteLane.repaint();
     };
     playlistView.setViewedComponent(&playlist, false);
+    playlistView.onScroll = [this] { playlist.repaint(); };
     mixerView.setViewedComponent(&mixer, false);
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
@@ -53,7 +117,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         &bars, &snap, &zoom, &addLane, &addInsert, &cancelExport, &mixerDock, &workspaceTitle, &inspectorTitle,
         &dockTitle, &outputStatus, &addInstrumentButton, &settingsButton, &libraryPanel, &channelPanel,
         &pianoRuler, &drawNotes, &selectNotes, &splitNotes, &duplicateNotes, &deleteNotes, &velocityPanel,
-        &noteSelection, &routingTitle, &notePanPanel })
+        &noteSelection, &routingTitle, &notePanPanel, &outputVolume, &maximiseEditor, &chordPicker })
         addAndMakeVisible(*component);
 
     const juce::StringArray names { "Channel Rack", "Piano Roll", "Playlist", "Mixer" };
@@ -68,6 +132,11 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 
     newPattern.setButtonText("+ Pattern");
     settingsButton.onClick = [this] { showWorkspaceSettings(); };
+    maximiseEditor.onClick = [this]
+    {
+        editorMaximised = !editorMaximised;
+        resized();
+    };
     libraryPanel.onClick = [this] { togglePanel(libraryExpanded); };
     channelPanel.onClick = [this] { togglePanel(channelExpanded); };
     mixerDock.onClick = [this] { togglePanel(mixerDockEnabled); };
@@ -118,7 +187,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
                 return;
             }
         project.bpm = next;
-        playlist.fit(playlistView.getMaximumVisibleWidth(), playlistView.getMaximumVisibleHeight());
+        playlist.fit();
         publishEdit(!controlDragging);
     };
     gain.onValueChange = pan.onValueChange = mute.onClick = [this] { updateChannelMix(); };
@@ -172,9 +241,22 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     selectNotes.onClick = [setTool] { setTool(PianoRollComponent::Tool::select); };
     splitNotes.onClick = [setTool] { setTool(PianoRollComponent::Tool::split); };
     drawNotes.setToggleState(true, juce::dontSendNotification);
+    drawNotes.setTitle("Draw");
+    selectNotes.setTitle("Select");
+    splitNotes.setTitle("Split");
     drawNotes.setTooltip("Draw notes. Drag notes to move them or drag a right edge to resize.");
-    selectNotes.setTooltip("Drag a box around notes. Shift-click to add or remove individual notes.");
-    splitNotes.setTooltip("Click a note to split it at the snapped position.");
+    selectNotes.setTooltip("Select notes. Drag a box or Shift-click individual notes.");
+    splitNotes.setTooltip("Split notes. Click inside a note or a selected group.");
+    chordPicker.setTitle("Chord preset");
+    chordPicker.setTooltip("Choose a chord, then click its root pitch and starting time in the grid.");
+    for (const auto& preset : chords::presets)
+        chordPicker.addItem(preset.name, chordPicker.getNumItems() + 1);
+    chordPicker.setSelectedItemIndex(0, juce::dontSendNotification);
+    chordPicker.onChange = [this, setTool]
+    {
+        piano.setChordPreset(chordPicker.getSelectedItemIndex());
+        setTool(PianoRollComponent::Tool::draw);
+    };
     duplicateNotes.onClick = [this] { piano.duplicateSelected(); piano.grabKeyboardFocus(); };
     deleteNotes.onClick = [this] { piano.deleteSelected(); piano.grabKeyboardFocus(); };
     piano.onSelectionChanged = [this] { updatePianoControls(); };
@@ -199,8 +281,13 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
     playlist.onSeek = [this](double beat)
     {
-        if (!sequencer().isSongMode()) sequencer().setSongMode(true);
-        sequencer().seek(beat);
+        sequencer().seek(beat, true);
+        updateTransport();
+    };
+    piano.onSeek = rack.onSeek = [this](double beat)
+    {
+        sequencer().seek(beat, false);
+        updateTransport();
     };
     for (int i = 1; i <= maxPatternBars; ++i)
         bars.addItem(juce::String(i) + (i == 1 ? " bar" : " bars"), i);
@@ -281,6 +368,8 @@ MainContentComponent::~MainContentComponent()
         mediaWorker.join();
     pianoView.onScroll = {};
     pianoView.setViewedComponent(nullptr, false);
+    playlistView.onScroll = {};
+    playlistView.setViewedComponent(nullptr, false);
     setLookAndFeel(nullptr);
 }
 
@@ -330,9 +419,11 @@ void MainContentComponent::resized()
 {
     constexpr int gap = 10;
     const bool inspectChannel = editor == 0 || editor == 1;
-    const bool showInspector = inspectChannel && channelExpanded;
+    const bool showInspector = inspectChannel && channelExpanded && !editorMaximised;
     const bool inPiano = editor == 1;
-    const bool showDock = editor == 2 && mixerDockEnabled;
+    const bool showDock = editor == 2 && mixerDockEnabled && !editorMaximised;
+    const bool showLibrary = libraryExpanded && !editorMaximised;
+    const bool showNoteLane = inPiano && noteControlsExpanded && !editorMaximised;
     const auto place = [](juce::Rectangle<int>& row, juce::Component& control, int width)
     {
         control.setBounds(row.removeFromLeft(width).reduced(3, 3));
@@ -355,12 +446,13 @@ void MainContentComponent::resized()
     place(transport, fileButton, 58);
     settingsButton.setBounds(transport.removeFromRight(81).reduced(3, 3));
     audioButton.setBounds(transport.removeFromRight(110).reduced(3, 3));
-    auto controls = transport.removeFromRight(430);
-    place(controls, playButton, 80);
-    place(controls, stopButton, 57);
-    place(controls, modeButton, 106);
-    place(controls, bpm, 107);
-    place(controls, position, 80);
+    auto controls = transport.removeFromRight(460);
+    place(controls, playButton, 77);
+    place(controls, stopButton, 50);
+    outputVolume.setBounds(controls.removeFromLeft(78));
+    place(controls, modeButton, 98);
+    place(controls, bpm, 96);
+    place(controls, position, 61);
     projectTitle.setBounds(transport.reduced(7, 0));
 
     navigationBounds = space.removeFromTop(43);
@@ -368,14 +460,18 @@ void MainContentComponent::resized()
     constexpr std::array tabWidths { 116, 105, 95, 78 };
     for (std::size_t i = 0; i < editors.size(); ++i)
         place(navigation, editors[i], tabWidths[i]);
-    panelToggle(libraryPanel, true, libraryExpanded, "the sample library");
-    panelToggle(channelPanel, inspectChannel, showInspector, "channel controls");
-    panelToggle(mixerDock, editor == 2, showDock, "the mixer dock");
+    maximiseEditor.setBounds(navigation.removeFromRight(91).reduced(3, 3));
+    maximiseEditor.setButtonText(editorMaximised ? "Restore" : "Maximise");
+    maximiseEditor.setToggleState(editorMaximised, juce::dontSendNotification);
+    maximiseEditor.setTooltip(editorMaximised ? "Restore the workspace panels" : "Maximise the active editor");
+    panelToggle(libraryPanel, !editorMaximised, showLibrary, "the sample library");
+    panelToggle(channelPanel, inspectChannel && !editorMaximised, showInspector, "channel controls");
+    panelToggle(mixerDock, editor == 2 && !editorMaximised, showDock, "the mixer dock");
     const bool canPanNotes = selectedChannel < 0
         || project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind != ProcessorKind::vst3;
     const bool panLane = canPanNotes && activeNoteControl == PianoRollComponent::NoteControl::pan;
-    panelToggle(velocityPanel, inPiano, inPiano && noteControlsExpanded && !panLane, "the velocity lane");
-    panelToggle(notePanPanel, inPiano, inPiano && noteControlsExpanded && panLane, "the note pan lane");
+    panelToggle(velocityPanel, inPiano && !editorMaximised, showNoteLane && !panLane, "the velocity lane");
+    panelToggle(notePanPanel, inPiano && !editorMaximised, showNoteLane && panLane, "the note pan lane");
     notePanPanel.setEnabled(canPanNotes);
     if (!canPanNotes)
         notePanPanel.setTooltip("Use the Channel panel to pan a VST3 instrument.");
@@ -399,8 +495,8 @@ void MainContentComponent::resized()
 
     space.reduce(12, gap);
     sidebarBounds = {};
-    browser.setVisible(libraryExpanded);
-    if (libraryExpanded)
+    browser.setVisible(showLibrary);
+    if (showLibrary)
     {
         sidebarBounds = space.removeFromLeft(getWidth() < 1040 ? 194 : 224);
         browser.setBounds(sidebarBounds.reduced(8));
@@ -476,9 +572,9 @@ void MainContentComponent::resized()
     for (auto* control : std::initializer_list<juce::Component*> { &patternPicker, &newPattern, &duplicate, &rename, &bars })
         control->setVisible(editor != 3);
     for (auto* control : std::initializer_list<juce::Component*> {
-         &pianoRuler, &drawNotes, &selectNotes, &splitNotes, &duplicateNotes, &deleteNotes, &noteSelection })
+         &pianoRuler, &drawNotes, &selectNotes, &splitNotes, &chordPicker, &duplicateNotes, &deleteNotes, &noteSelection })
         control->setVisible(inPiano);
-    noteLane.setVisible(inPiano && noteControlsExpanded);
+    noteLane.setVisible(showNoteLane);
     piano.setNoteControl(panLane ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity);
     noteLane.repaint();
 
@@ -488,24 +584,23 @@ void MainContentComponent::resized()
     playlistView.setBounds(space);
     auto pianoArea = space;
     auto toolsRow = pianoArea.removeFromTop(34).reduced(4, 0);
-    place(toolsRow, drawNotes, 56);
-    place(toolsRow, selectNotes, 60);
-    place(toolsRow, splitNotes, 54);
+    place(toolsRow, drawNotes, 36);
+    place(toolsRow, selectNotes, 36);
+    place(toolsRow, splitNotes, 36);
+    place(toolsRow, chordPicker, 156);
     toolsRow.removeFromLeft(7);
     place(toolsRow, duplicateNotes, 83);
     place(toolsRow, deleteNotes, 62);
     noteSelection.setBounds(toolsRow.reduced(3, 2));
     pianoRuler.setBounds(pianoArea.removeFromTop(23));
-    if (noteControlsExpanded)
+    if (showNoteLane)
         noteLane.setBounds(pianoArea.removeFromBottom(61));
     pianoView.setBounds(pianoArea);
-    rack.setSize(std::max(rack.contentWidth(), rackView.getMaximumVisibleWidth()),
-                 std::max(rack.contentHeight(), rackView.getMaximumVisibleHeight()));
-    piano.setSize(std::max(PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
-                           pianoView.getMaximumVisibleWidth()), PianoRollComponent::rows * PianoRollComponent::rowHeight);
-    playlist.fit(playlistView.getMaximumVisibleWidth(), playlistView.getMaximumVisibleHeight());
-    mixer.setSize(std::max(mixer.contentWidth(), mixerView.getMaximumVisibleWidth()),
-                  std::max(172, mixerView.getMaximumVisibleHeight()));
+    fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
+    fillViewport(piano, pianoView, PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
+                 PianoRollComponent::rows * PianoRollComponent::rowHeight);
+    playlist.fit();
+    fillViewport(mixer, mixerView, mixer.contentWidth(), 172);
     repaint();
 }
 
@@ -582,6 +677,24 @@ void MainContentComponent::timerCallback()
         pluginWindow.reset();
         editingPlugin.reset();
     }
+    updateTransport();
+    const bool hasOutput = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr;
+    outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
+    const auto& palette = theme.colours();
+    outputStatus.setColour(juce::Label::textColourId, hasOutput ? palette.signal : palette.accent);
+    if (mixerView.isVisible())
+        mixer.repaint();
+
+    const auto underruns = sequencer().underrunCount();
+    if (!exporting && underruns != lastUnderruns)
+        setStatus("Audio streaming fell behind. Playback continued.");
+    lastUnderruns = underruns;
+    if (exporting && !mediaWorker.get_stop_token().stop_requested())
+        setStatus("Exporting WAV... " + juce::String(exportProgress.load() * 100.0f, 0) + "%");
+}
+
+void MainContentComponent::updateTransport()
+{
     const bool playing = sequencer().isPlaying();
     const bool song = sequencer().isSongMode();
     const double beat = sequencer().position();
@@ -592,27 +705,22 @@ void MainContentComponent::timerCallback()
                      + juce::String(static_cast<int>(beat) % 4 + 1), juce::dontSendNotification);
     playlist.playhead = song ? beat : -1.0;
     rack.playhead = piano.playhead = song ? -1.0 : beat;
-    const bool hasOutput = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr;
-    outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
-    const auto& palette = theme.colours();
-    outputStatus.setColour(juce::Label::textColourId, hasOutput ? palette.signal : palette.accent);
     if (editor == 0)
         rack.repaint();
     else if (editor == 1)
     {
         piano.repaint();
+        pianoRuler.repaint();
     }
     else if (editor == 2)
         playlist.repaint();
-    if (mixerView.isVisible())
-        mixer.repaint();
+}
 
-    const auto underruns = sequencer().underrunCount();
-    if (!exporting && underruns != lastUnderruns)
-        setStatus("Audio streaming fell behind. Playback continued.");
-    lastUnderruns = underruns;
-    if (exporting && !mediaWorker.get_stop_token().stop_requested())
-        setStatus("Exporting WAV... " + juce::String(exportProgress.load() * 100.0f, 0) + "%");
+void MainContentComponent::updateOutputVolume()
+{
+    const auto level = static_cast<float>(outputVolume.getValue() / 100.0);
+    sequencer().setOutputGain(level);
+    browser.setOutputGain(level);
 }
 
 void MainContentComponent::setStatus(const juce::String& message)
@@ -881,6 +989,15 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
             return inPiano;
         case Shortcut::splitNotes:
             if (inPiano) piano.splitSelected();
+            return inPiano;
+        case Shortcut::cutNotes:
+            if (inPiano) piano.cutSelected();
+            return inPiano;
+        case Shortcut::copyNotes:
+            if (inPiano) piano.copySelected();
+            return inPiano;
+        case Shortcut::pasteNotes:
+            if (inPiano) piano.pasteNotes();
             return inPiano;
         case Shortcut::count: break;
     }

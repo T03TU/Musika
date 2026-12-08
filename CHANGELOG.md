@@ -5,6 +5,9 @@
 - Added a three-band equalizer and live insert panels for EQ, low-pass filtering, compression, reverb, and delay, with draggable graphs, gain reduction metering, and saved effect settings.
 - Added workspace tabs, collapsible panels, theme presets, a custom accent colour, and rebindable shortcuts.
 - Added Piano Roll multi-selection, group move, duplicate and delete, note splitting, group velocity editing, per-note panning for sampler and Basic Synth channels, and grid panning with a fixed keyboard and bar ruler.
+- Added editor maximise and restore, a transport output volume knob, and draggable playheads in the Playlist, Piano Roll, and Channel Rack.
+- Added Piano Roll cut, copy, and paste between channels and patterns, tool icons with hover labels, and splitting across selected notes at a shared point.
+- Added chord presets with complete voicings and spelled chord tones, including sevenths, extended chords, and altered dominants.
 
 ## 0.3.0
 

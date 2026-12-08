@@ -11,9 +11,10 @@ class PlaylistComponent : public juce::Component,
                           public juce::FileDragAndDropTarget
 {
 public:
-    explicit PlaylistComponent(engine::Project& state);
+    PlaylistComponent(engine::Project& state, juce::Viewport& viewport);
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
 
@@ -21,7 +22,7 @@ public:
     void itemDropped(const SourceDetails&) override;
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&, int x, int y) override;
-    void fit(int viewportWidth, int viewportHeight);
+    void fit();
     void clearSelection() noexcept;
     bool deleteSelection();
     void addLane();
@@ -47,14 +48,16 @@ private:
     int laneAt(int y) const noexcept;
     juce::Rectangle<float> bounds(const engine::Clip&) const;
     engine::Clip* clipById(int);
+    void seekFromRuler(int x);
     void showClipMenu(int id, engine::Tick at);
     void renameLane(int lane);
     void eraseSelected();
     void commit();
 
     engine::Project& project;
+    juce::Viewport& view;
     int selected {};
-    int viewWidth {}, viewHeight {};
+    bool seeking {};
     std::optional<engine::Clip> original, preview;
     Gesture gesture {};
 };

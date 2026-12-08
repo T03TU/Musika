@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../engine/Pattern.h"
 #include <optional>
+#include <span>
 
 namespace musika::ui
 {
@@ -14,8 +15,12 @@ public:
     explicit PianoRollComponent(engine::Pattern& pattern, juce::Viewport& viewport);
     void setChannelIndex(int channelIndex);
     void setTool(Tool next);
+    void setChordPreset(int index);
     void selectAll();
     void clearSelection();
+    void copySelected();
+    void cutSelected();
+    void pasteNotes(std::optional<engine::Tick> at = {});
     void deleteSelected();
     void duplicateSelected();
     void splitSelected();
@@ -27,6 +32,7 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void paintRuler(juce::Graphics&, int height) const;
+    void seekFromRuler(int x);
     void paintNoteControls(juce::Graphics&, int height);
     void changeNoteControl(juce::Point<int> position, int height, bool start);
     void finishNoteControl();
@@ -34,6 +40,7 @@ public:
 
     std::function<void()> onEdit, onFirstNote, onSelectionChanged;
     std::function<void(const juce::String&)> onStatus;
+    std::function<void(double)> onSeek;
     double playhead { -1.0 };
     engine::Tick snap { engine::ticksPerStep };
     int pixelsPerBeat { 115 };
@@ -51,6 +58,9 @@ private:
     float controlY(const engine::MidiNoteEvent&, int height) const noexcept;
     juce::Rectangle<float> noteBounds(const engine::MidiNoteEvent&) const noexcept;
     void setSelection(std::vector<int> indices);
+    bool copySelection();
+    bool appendNotes(std::span<const engine::MidiNoteEvent> additions);
+    void drawNotesAt(int pitch, engine::Tick tick);
     void eraseNotes(const std::vector<int>& indices);
     void splitNotes(const std::vector<int>& indices, std::optional<engine::Tick> cut);
     void commit();
@@ -58,10 +68,12 @@ private:
     engine::Pattern& currentPattern;
     juce::Viewport& view;
     int activeChannel { -1 };
+    int chordPreset {};
     Tool tool { Tool::draw };
     NoteControl noteControl { NoteControl::velocity };
     Gesture gesture {};
     std::vector<int> selected, marqueeBase;
+    std::vector<engine::MidiNoteEvent> noteClipboard;
     std::vector<std::pair<int, engine::MidiNoteEvent>> originals;
     juce::Rectangle<int> marquee;
     juce::Point<int> panStart, panPointerStart;
@@ -100,9 +112,29 @@ private:
 class PianoRuler : public juce::Component
 {
 public:
-    explicit PianoRuler(PianoRollComponent& editor) : piano(editor) {}
+    explicit PianoRuler(PianoRollComponent& editor) : piano(editor)
+    {
+        setTitle("Piano Roll timeline");
+    }
     void paint(juce::Graphics& g) override { piano.paintRuler(g, getHeight()); }
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        setMouseCursor(e.x >= PianoRollComponent::keyWidth ? juce::MouseCursor::LeftRightResizeCursor
+                                                          : juce::MouseCursor::NormalCursor);
+    }
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        seeking = e.mods.isLeftButtonDown() && e.x >= PianoRollComponent::keyWidth;
+        if (seeking)
+        {
+            piano.grabKeyboardFocus();
+            piano.seekFromRuler(e.x);
+        }
+    }
+    void mouseDrag(const juce::MouseEvent& e) override { if (seeking) piano.seekFromRuler(e.x); }
+    void mouseUp(const juce::MouseEvent&) override { seeking = false; }
 private:
     PianoRollComponent& piano;
+    bool seeking {};
 };
 }

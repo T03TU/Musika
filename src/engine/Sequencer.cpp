@@ -177,11 +177,24 @@ void Sequencer::stop() noexcept
 
 void Sequencer::seek(double position) noexcept
 {
+    seek(position, isSongMode());
+}
+
+void Sequencer::seek(double position, bool song) noexcept
+{
     if (!std::isfinite(position))
         return;
-    seekBeat.store(std::max(0.0, position));
-    command.fetch_add(resetIncrement);
-    displayBeat.store(std::max(0.0, position));
+    const auto target = std::max(0.0, position);
+    seekBeat.store(target);
+    auto previous = command.load();
+    while (!command.compare_exchange_weak(previous, ((previous & ~songBit) + resetIncrement) | (song ? songBit : 0u))) {}
+    displayBeat.store(target);
+}
+
+void Sequencer::setOutputGain(float gain) noexcept
+{
+    if (std::isfinite(gain))
+        outputGain.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void Sequencer::setSongMode(bool song) noexcept
@@ -287,20 +300,26 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     }
     lastCommand = requested;
 
-    if (previousSampleRate != 0.0 && previousSampleRate != sampleRate)
+    if (previousSampleRate != sampleRate)
+    {
         for (std::size_t i = 0; i < activeVoices; ++i)
             voices[i].increment *= previousSampleRate / sampleRate;
+        smoothedOutputGain.reset(sampleRate, 0.01);
+        smoothedOutputGain.setCurrentAndTargetValue(outputGain.load(std::memory_order_relaxed));
+    }
     previousSampleRate = sampleRate;
+    smoothedOutputGain.setTargetValue(outputGain.load(std::memory_order_relaxed));
 
     const bool song = (requested & songBit) != 0;
     const double end = current == nullptr ? 0.0 : song ? current->songEnd : current->patternEnd;
     const double step = current == nullptr ? 0.0 : current->bpm / (60.0 * sampleRate);
     bool playing = current != nullptr && end > 0.0 && (requested & playingBit) != 0;
-    if (beat > end && current != nullptr)
+    if (!song && beat > end && current != nullptr)
     {
         beat = end;
         beatRemainder = 0.0;
     }
+    const bool beyondSongEnd = song && beat > 0.0 && beat >= end;
 
     if (wasPlaying && !playing)
         panicMidi = true;
@@ -544,15 +563,18 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
         }
 
-        for (int channel = 0; channel < outputChannels; ++channel)
-            if (output[channel] != nullptr)
-                for (int frame = 0; frame < count; ++frame)
+        for (int frame = 0; frame < count; ++frame)
+        {
+            const auto gain = smoothedOutputGain.getNextValue();
+            const auto left = frame < activeFrames ? clipMix->left[0][frame] * gain : 0.0f;
+            const auto right = frame < activeFrames ? clipMix->right[0][frame] * gain : 0.0f;
+            for (int channel = 0; channel < outputChannels; ++channel)
+                if (output[channel] != nullptr)
                 {
-                    const auto left = frame < activeFrames ? clipMix->left[0][frame] : 0.0f;
-                    const auto right = frame < activeFrames ? clipMix->right[0][frame] : 0.0f;
                     const auto value = outputChannels == 1 ? (left + right) * 0.5f : channel % 2 == 0 ? left : right;
                     output[channel][offset + frame] = std::isfinite(value) ? std::clamp(value, -1.0f, 1.0f) : 0.0f;
                 }
+        }
     }
 
     if (song && (requested & playingBit) != 0 && (end <= 0.0 || beat + epsilon >= end))
@@ -560,9 +582,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         auto expected = requested;
         if (command.compare_exchange_strong(expected, requested & ~playingBit))
         {
-            beat = 0.0;
+            if (!beyondSongEnd)
+                beat = 0.0;
             beatRemainder = 0.0;
-            previousFrameBeat = -1.0;
+            previousFrameBeat = beat - 2.0 * epsilon;
             activeVoices = 0;
             nextVoice = 0;
             panicMidi = true;

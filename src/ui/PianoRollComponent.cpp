@@ -1,6 +1,8 @@
 #include "PianoRollComponent.h"
+#include "ChordPresets.h"
 #include "WorkspaceTheme.h"
 #include <algorithm>
+#include <numeric>
 
 namespace musika::ui
 {
@@ -28,6 +30,12 @@ void PianoRollComponent::setTool(Tool next)
 {
     tool = next;
     setMouseCursor(tool == Tool::draw ? juce::MouseCursor::NormalCursor : juce::MouseCursor::CrosshairCursor);
+}
+
+void PianoRollComponent::setChordPreset(int index)
+{
+    if (juce::isPositiveAndBelow(index, static_cast<int>(chords::presets.size())))
+        chordPreset = index;
 }
 
 std::vector<MidiNoteEvent>* PianoRollComponent::notes()
@@ -66,6 +74,127 @@ void PianoRollComponent::selectAll()
             indices.push_back(i);
         setSelection(std::move(indices));
     }
+}
+
+bool PianoRollComponent::copySelection()
+{
+    const auto* list = notes();
+    if (list == nullptr || selected.empty() || isEditing())
+        return false;
+
+    noteClipboard.clear();
+    noteClipboard.reserve(selected.size());
+    for (const auto index : selected)
+        noteClipboard.push_back((*list)[static_cast<std::size_t>(index)]);
+
+    const auto first = std::min_element(noteClipboard.begin(), noteClipboard.end(),
+                                       [](const auto& a, const auto& b) { return a.start < b.start; })->start;
+    for (auto& note : noteClipboard)
+        note.start -= first;
+    return true;
+}
+
+void PianoRollComponent::copySelected()
+{
+    if (copySelection() && onStatus)
+        onStatus("Copied notes. Press Paste to place them at the pointer or playhead.");
+}
+
+void PianoRollComponent::cutSelected()
+{
+    if (copySelection())
+    {
+        eraseNotes(selected);
+        if (onStatus)
+            onStatus("Cut notes. Press Paste to place them at the pointer or playhead.");
+    }
+}
+
+void PianoRollComponent::pasteNotes(std::optional<Tick> at)
+{
+    if (noteClipboard.empty() || isEditing())
+        return;
+
+    const auto visible = view.getViewArea().withTrimmedLeft(keyWidth);
+    const auto pointer = getMouseXYRelative();
+    const auto destination = at.value_or(isShowing() && visible.contains(pointer) ? tickAt(pointer.x)
+                                          : playhead >= 0.0 ? toTicks(playhead) : tickAt(visible.getX()));
+    const auto start = std::clamp(destination, 0, currentPattern.length() - 1) / snap * snap;
+    auto additions = noteClipboard;
+    for (auto& note : additions)
+        note.start += start;
+    if (appendNotes(additions))
+        commit();
+}
+
+bool PianoRollComponent::appendNotes(std::span<const MidiNoteEvent> additions)
+{
+    if (std::any_of(additions.begin(), additions.end(), [this](const auto& note)
+        { return note.start + note.duration > currentPattern.length(); }))
+    {
+        if (onStatus)
+            onStatus("Extend the pattern to fit all the notes, or choose an earlier position.");
+        return false;
+    }
+
+    auto* list = notes();
+    if (list == nullptr && onFirstNote)
+    {
+        onFirstNote();
+        list = notes();
+    }
+    if (list == nullptr)
+        return false;
+    if (list->size() + additions.size() > maxNotesPerChannel)
+    {
+        if (onStatus)
+            onStatus("The channel has reached its note limit.");
+        return false;
+    }
+
+    std::vector<int> indices(additions.size());
+    std::iota(indices.begin(), indices.end(), static_cast<int>(list->size()));
+    list->insert(list->end(), additions.begin(), additions.end());
+    setSelection(std::move(indices));
+    return true;
+}
+
+void PianoRollComponent::drawNotesAt(int pitch, Tick tick)
+{
+    const auto& preset = chords::presets[static_cast<std::size_t>(chordPreset)];
+    const auto start = tick / snap * snap;
+    const auto duration = std::min(std::max(snap, ticksPerStep), currentPattern.length() - start);
+    std::array<MidiNoteEvent, chords::presets.front().upperTones.size() + 1> additions {
+        MidiNoteEvent { pitch, start, duration, 0.8f }
+    };
+    std::size_t count = 1;
+    juce::StringArray toneNames { chords::spellTone(pitch, { 1, 0 }) };
+    for (const auto tone : preset.upperTones)
+    {
+        if (tone.degree == 0)
+            break;
+        if (pitch + tone.semitones >= rows)
+        {
+            if (onStatus)
+                onStatus("Choose a lower root so the whole chord fits.");
+            return;
+        }
+        additions[count++] = { pitch + tone.semitones, start, duration, 0.8f };
+        toneNames.add(chords::spellTone(pitch, tone));
+    }
+
+    if (!appendNotes(std::span(additions).first(count)))
+        return;
+
+    if (chordPreset != 0 && onStatus)
+        onStatus(toneNames[0] + " " + preset.name + " (" + toneNames.joinIntoString(", ") + ")");
+    const auto& list = *notes();
+    for (const auto index : selected)
+        originals.emplace_back(index, list[static_cast<std::size_t>(index)]);
+    // Adding the first instrument can reset the editor's gesture state.
+    grabTick = tick;
+    gesture = Gesture::resize;
+    changed = true;
 }
 
 float PianoRollComponent::xAt(Tick tick) const noexcept
@@ -203,6 +332,27 @@ void PianoRollComponent::paintRuler(juce::Graphics& g, int height) const
     g.drawVerticalLine(keyWidth - 1, 0.0f, static_cast<float>(height));
     g.setColour(palette.muted);
     g.drawText("Pitch", 8, 0, keyWidth - 8, height, juce::Justification::centredLeft);
+    if (playhead >= 0.0)
+    {
+        const auto x = static_cast<int>(xAt(toTicks(playhead))) - offset;
+        if (x >= keyWidth && x < width)
+        {
+            g.setColour(palette.signal);
+            g.drawVerticalLine(x, 0.0f, static_cast<float>(height));
+            juce::Path marker;
+            marker.addTriangle(x - 5.0f, 0.0f, x + 5.0f, 0.0f, static_cast<float>(x), 8.0f);
+            g.fillPath(marker);
+        }
+    }
+}
+
+void PianoRollComponent::seekFromRuler(int x)
+{
+    if (onSeek)
+    {
+        const auto gridX = std::clamp(x, keyWidth, std::max(keyWidth, view.getViewWidth() - 1));
+        onSeek(toBeats(std::clamp(tickAt(gridX + view.getViewPositionX()), 0, currentPattern.length() - 1)));
+    }
 }
 
 void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
@@ -248,7 +398,12 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
     if (tool == Tool::split && !additive)
     {
         if (hit >= 0)
-            splitNotes({ hit }, snapNearest(tick));
+        {
+            const auto& note = (*list)[static_cast<std::size_t>(hit)];
+            const auto snapped = snapNearest(tick);
+            const auto cut = snapped > note.start && snapped < note.start + note.duration ? snapped : tick;
+            splitNotes(isSelected(hit) ? selected : std::vector<int> { hit }, cut);
+        }
         return;
     }
 
@@ -290,22 +445,7 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    if (list == nullptr && onFirstNote)
-    {
-        onFirstNote();
-        list = notes();
-    }
-    if (list == nullptr || list->size() >= maxNotesPerChannel)
-        return;
-
-    const auto start = tick / snap * snap;
-    const auto duration = std::min(std::max(snap, ticksPerStep), currentPattern.length() - start);
-    list->push_back({ pitch, start, duration, 0.8f });
-    const int index = static_cast<int>(list->size()) - 1;
-    setSelection({ index });
-    originals.emplace_back(index, list->back());
-    gesture = Gesture::resize;
-    changed = true;
+    drawNotesAt(pitch, tick);
 }
 
 void PianoRollComponent::mouseDrag(const juce::MouseEvent& e)
@@ -338,12 +478,14 @@ void PianoRollComponent::mouseDrag(const juce::MouseEvent& e)
 
     if (gesture == Gesture::resize)
     {
-        const auto& [index, original] = originals.front();
-        auto& note = (*list)[static_cast<std::size_t>(index)];
-        const auto end = original.start + original.duration + snapNearest(tickAt(e.x) - grabTick);
-        const auto duration = std::clamp(end - note.start, 1, currentPattern.length() - note.start);
-        changed |= note.duration != duration;
-        note.duration = duration;
+        const auto delta = snapNearest(tickAt(e.x) - grabTick);
+        for (const auto& [index, original] : originals)
+        {
+            auto& note = (*list)[static_cast<std::size_t>(index)];
+            const auto duration = std::clamp(original.duration + delta, 1, currentPattern.length() - note.start);
+            changed |= note.duration != duration;
+            note.duration = duration;
+        }
     }
     else if (gesture == Gesture::move)
     {

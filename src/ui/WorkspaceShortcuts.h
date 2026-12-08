@@ -8,7 +8,7 @@ namespace musika::ui
 enum class Shortcut
 {
     playlist, rack, piano, mixer, play, save, undo, redo, redoAlternate,
-    selectNotes, deleteSelection, duplicateNotes, splitNotes, count
+    selectNotes, deleteSelection, duplicateNotes, splitNotes, cutNotes, copyNotes, pasteNotes, count
 };
 
 struct ShortcutDefinition
@@ -31,7 +31,10 @@ inline const std::array<ShortcutDefinition, static_cast<std::size_t>(Shortcut::c
     { "Select all notes", "selectNotes", juce::KeyPress('A', juce::ModifierKeys::commandModifier, 0) },
     { "Delete selection", "deleteSelection", juce::KeyPress(juce::KeyPress::deleteKey) },
     { "Duplicate notes", "duplicateNotes", juce::KeyPress('D', juce::ModifierKeys::commandModifier, 0) },
-    { "Split note in half", "splitNotes", juce::KeyPress('S') }
+    { "Split note in half", "splitNotes", juce::KeyPress('S') },
+    { "Cut notes", "cutNotes", juce::KeyPress('X', juce::ModifierKeys::commandModifier, 0) },
+    { "Copy notes", "copyNotes", juce::KeyPress('C', juce::ModifierKeys::commandModifier, 0) },
+    { "Paste notes", "pasteNotes", juce::KeyPress('V', juce::ModifierKeys::commandModifier, 0) }
 }};
 
 using ShortcutKeys = std::array<juce::KeyPress, shortcutDefinitions.size()>;
