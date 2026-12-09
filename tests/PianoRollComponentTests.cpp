@@ -1,6 +1,7 @@
 #include "ui/PianoRollComponent.h"
 #include "ui/ChordPresets.h"
 #include "ui/ChannelRackComponent.h"
+#include "engine/Sequencer.h"
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -348,11 +349,14 @@ TEST_CASE("Piano Roll draws chord presets at the snapped root and preserves exis
     CHECK(editor.edits == 3);
 }
 
-TEST_CASE("Channel Rack paints the Piano Roll note timing separately from step triggers")
+TEST_CASE("Channel Rack steps are C5 notes and a layered row shows only its note preview")
 {
     PianoFixture editor;
-    ui::ChannelRackComponent rack { editor.pattern };
+    Project project;
+    project.addChannel("Synth", {}, {});
+    ui::ChannelRackComponent rack { editor.pattern, project };
     rack.setSize(rack.contentWidth(), rack.contentHeight());
+    const auto timeline = rack.getWidth() - 16 - editor.pattern.stepCount() * 30;
     const auto render = [&]
     {
         juce::Image image(juce::Image::ARGB, rack.getWidth(), rack.getHeight(), true);
@@ -360,20 +364,42 @@ TEST_CASE("Channel Rack paints the Piano Roll note timing separately from step t
         rack.paint(graphics);
         return image;
     };
-
+    const auto clickStep = [&]
+    {
+        const juce::Point<float> point(static_cast<float>(timeline + 10), 56.0f);
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto time = juce::Time::getCurrentTime();
+        rack.mouseDown({ source, point, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                         &rack, &rack, time, point, time, 1, false });
+    };
+    const auto& row = editor.pattern.getChannels().front();
     const auto empty = render();
+    clickStep();
+    REQUIRE(row.notes == std::vector<MidiNoteEvent> { { 72, 0, ticksPerStep, 1.0f } });
+    CHECK_FALSE(row.steps[0]);
+    const auto steps = render();
+    CHECK(steps.getPixelAt(timeline + 10, 56) != empty.getPixelAt(timeline + 10, 56));
+    clickStep();
+    REQUIRE(row.notes.empty());
+    clickStep();
+
     editor.piano.snap = ticksPerBeat / 8;
-    const auto point = editor.at(ticksPerBeat / 8, 60);
+    const auto point = editor.at(ticksPerBeat / 8, 76);
     editor.piano.mouseDown(editor.event(point, point, juce::ModifierKeys::leftButtonModifier));
     editor.piano.mouseUp(editor.event(point, point, 0));
 
+    REQUIRE(row.notes.size() == 2);
+    CHECK_FALSE(row.rackSteps());
+    rack.refreshRows();
     const auto preview = render();
-    CHECK(preview.getPixelAt(150, 52) == empty.getPixelAt(150, 52));
-    CHECK(preview.getPixelAt(165, 52) != empty.getPixelAt(165, 52));
-    CHECK(preview.getPixelAt(183, 52) != empty.getPixelAt(183, 52));
-    CHECK(preview.getPixelAt(188, 52) == empty.getPixelAt(188, 52));
-    CHECK(preview.getPixelAt(165, 74) == empty.getPixelAt(165, 74));
-    CHECK_FALSE(editor.pattern.getChannels().front().steps[0]);
+    CHECK(preview.getPixelAt(timeline + 10, 56) != steps.getPixelAt(timeline + 10, 56));
+    CHECK(preview.getPixelAt(timeline + 20, 44) == preview.getPixelAt(timeline + 10, 79));
+    CHECK(preview.getPixelAt(timeline + 20, 44) != preview.getPixelAt(timeline + 10, 44));
+
+    // Delete the layered note from the Piano Roll and get the step row back.
+    editor.piano.deleteSelected();
+    REQUIRE(row.notes == std::vector<MidiNoteEvent> { { 72, 0, ticksPerStep, 1.0f } });
+    CHECK(row.rackSteps().has_value());
 }
 
 TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled pattern time")
@@ -382,7 +408,10 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
     editor.pattern.addChannel("Destination");
     REQUIRE(editor.pattern.setBars(4));
     editor.pattern.addNote(1, { 92, 2 * ticksPerBar, ticksPerBeat });
-    ui::ChannelRackComponent rack { editor.pattern };
+    Project project;
+    project.addChannel("Synth", {}, {});
+    project.addChannel("Destination", {}, {});
+    ui::ChannelRackComponent rack { editor.pattern, project };
     juce::Viewport rackView;
     rackView.setSize(370, 220);
     rackView.setViewedComponent(&rack, false);
@@ -401,7 +430,7 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
         editor.piano.setChannelIndex(channel);
         editor.piano.reveal(tick);
     };
-    rack.onEdit = [&] { ++stepEdits; };
+    rack.onEdit = [&](int) { ++stepEdits; };
     const auto click = [&](juce::Point<int> viewportPoint)
     {
         const auto point = rack.getLocalPoint(&rackView, viewportPoint).toFloat();
@@ -411,7 +440,8 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
                          &rack, &rack, time, point, time, 1, false });
     };
 
-    click({ 170, 105 });
+    const int step33 = rack.getWidth() - 16 - editor.pattern.stepCount() * 30 + 33 * 30 - rackView.getViewPositionX();
+    click({ step33, 105 });
     CHECK(opened == 1);
     CHECK(location == 2 * ticksPerBar + ticksPerStep);
     CHECK(rack.getSelectedChannelIndex() == 1);
@@ -420,18 +450,91 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
     CHECK(editor.view.getViewPositionY() <= noteY);
     CHECK(editor.view.getViewPositionY() + editor.view.getViewHeight() > noteY);
     CHECK(stepEdits == 0);
-    CHECK_FALSE(editor.pattern.getChannels()[1].steps[33]);
+    CHECK(editor.pattern.getChannels()[1].notes.size() == 1);
 
-    click({ 170, 135 });
+    click({ step33, 135 });
+    CHECK(stepEdits == 0);
+    CHECK(editor.pattern.getChannels()[1].notes.size() == 1);
+
+    click({ step33, 56 });
     CHECK(stepEdits == 1);
-    CHECK(editor.pattern.getChannels()[1].steps[33]);
+    REQUIRE(editor.pattern.getChannels()[0].notes.size() == 1);
+    CHECK(editor.pattern.getChannels()[0].notes[0].start == 33 * ticksPerStep);
 
-    auto* preview = dynamic_cast<juce::Button*>(rack.getChildComponent(0));
+    juce::Button* preview = nullptr;
+    for (auto* child : rack.getChildren())
+        if (child->getTitle() == "Open Piano Roll for Synth")
+            preview = dynamic_cast<juce::Button*>(child);
     REQUIRE(preview != nullptr);
-    CHECK(preview->getTitle() == "Open Piano Roll for Synth");
     preview->onClick();
     CHECK(opened == 0);
-    CHECK(location == 0);
+    CHECK(location == 33 * ticksPerStep);
     CHECK(stepEdits == 1);
     rackView.setViewedComponent(nullptr, false);
+}
+
+TEST_CASE("Rack row mute and rotary pan publish live channel mix changes")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    Project project;
+    project.bpm = 120;
+    auto pulse = std::make_shared<Sample>();
+    pulse->audio.setSize(1, 1);
+    pulse->audio.setSample(0, 0, 0.5f);
+    pulse->sampleRate = 100.0;
+    project.addChannel("Sample", {}, pulse);
+    project.addChannel("Other channel", {}, {});
+    auto& pattern = project.patterns.front().data;
+    REQUIRE(pattern.toggleRackStep(0, 0));
+    ui::ChannelRackComponent rack { pattern, project };
+    rack.setSize(rack.contentWidth(), rack.contentHeight());
+
+    juce::ToggleButton* audible = nullptr;
+    juce::Slider* pan = nullptr;
+    for (auto* child : rack.getChildren())
+    {
+        if (child->getTitle() == "Enable Sample")
+            audible = dynamic_cast<juce::ToggleButton*>(child);
+        if (child->getTitle() == "Sample pan")
+            pan = dynamic_cast<juce::Slider*>(child);
+    }
+    REQUIRE(audible != nullptr);
+    REQUIRE(pan != nullptr);
+    CHECK(audible->getToggleState());
+    CHECK(audible->getRight() <= pan->getX() + 1);
+    CHECK(pan->getTextBoxPosition() == juce::Slider::NoTextBox);
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    std::vector<bool> commits;
+    rack.onMixEdit = [&](int channel, bool commit)
+    {
+        CHECK(channel == 0);
+        commits.push_back(commit);
+        sequencer.publish(project, 1);
+    };
+    const auto levels = [&]
+    {
+        juce::AudioBuffer<float> output(2, 1);
+        sequencer.seek(0.0);
+        sequencer.render(output.getArrayOfWritePointers(), 2, 1, 100.0);
+        return std::array { output.getSample(0, 0), output.getSample(1, 0) };
+    };
+
+    REQUIRE(levels() == std::array { 0.4f, 0.4f });
+    audible->setToggleState(false, juce::sendNotificationSync);
+    CHECK(project.channels[0].mix.muted);
+    CHECK(levels() == std::array { 0.0f, 0.0f });
+    audible->setToggleState(true, juce::sendNotificationSync);
+    pan->onDragStart();
+    pan->setValue(-1.0, juce::sendNotificationSync);
+    CHECK(rack.isEditingMix());
+    CHECK(levels() == std::array { 0.4f, 0.0f });
+    pan->setValue(1.0, juce::sendNotificationSync);
+    pan->onDragEnd();
+    CHECK_FALSE(rack.isEditingMix());
+    CHECK(levels() == std::array { 0.0f, 0.4f });
+    CHECK(commits == std::vector<bool> { true, true, false, false, true });
+    CHECK(project.channels[1].mix == MixSettings { 0.8f });
 }

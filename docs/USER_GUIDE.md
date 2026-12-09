@@ -18,11 +18,12 @@ The **Output volume** knob beside **Stop** adjusts what you hear from playback a
 
 ## Write patterns
 
-1. Choose a pattern and set its length with the bars menu. The Rack shows 16 sixteenth-note steps per bar. Click a step to toggle it.
-   Click a channel's note preview above its steps to open the Piano Roll at that time for the same instrument. The preview shows pitches, starts, and lengths as you edit.
+1. Choose a pattern and set its length with the bars menu. The Rack shows 16 sixteenth-note steps per bar. Click a step to add or remove a C5 note in the Piano Roll. Click the keyboard icon to open that channel's Piano Roll. When the row contains a sequence the step grid cannot represent, such as layered or off-grid notes, a single preview shows the notes' pitches, starts, and lengths. Click the preview to open the Piano Roll at that time.
 2. In **Pattern mode**, press **Play** to loop the selected pattern. **Pause** holds the playhead and **Stop** returns it to the beginning. Drag the playhead on the Piano Roll ruler or along the beat numbers in the Channel Rack to choose a new playback position.
 3. Open **Piano Roll** and select a channel. In an empty project, drawing a note creates a **Basic Synth** channel. Samplers play their original pitch at C4. Use **Draw** to insert notes or drag their right edges to resize them. Middle-drag or Alt-drag to pan the grid. Use snap and zoom for detailed edits.
 4. Use **New Pattern**, **Duplicate**, and **Rename** to build variations. Pattern instances in the Playlist follow their source. Right-click a pattern instance and use **Make Unique** to give that instance an independent copy.
+
+Use the checkbox at the far left of a Rack row to enable or mute the channel. Drag the adjacent pan knob to change its stereo position, or double-click to centre it. Both controls use the same settings as the Channel panel.
 
 ### Edit notes in the Piano Roll
 

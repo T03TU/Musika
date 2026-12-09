@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Musika VERSION 0.3.0 LANGUAGES CXX)
+project(Musika VERSION 0.3.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,8 +86,17 @@ juce_add_gui_app(Musika
     PRODUCT_NAME "Musika"
     COMPANY_NAME "MusikaAudio"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/musika.png"
-    VERSION "0.3.0"
+    VERSION "${PROJECT_VERSION}"
 )
+
+target_compile_definitions(Musika PRIVATE MUSIKA_VERSION="${PROJECT_VERSION}")
+
+if(TARGET Musika_rc_lib)
+    # Refresh Windows version metadata when JUCE's generated app info changes.
+    get_target_property(musika_generated_dir Musika JUCE_GENERATED_SOURCES_DIRECTORY)
+    get_target_property(musika_info_file Musika JUCE_INFO_FILE)
+    add_custom_command(OUTPUT "${musika_generated_dir}/Musika_resources.rc" APPEND DEPENDS "${musika_info_file}")
+endif()
 
 target_sources(Musika PRIVATE
     src/Main.cpp

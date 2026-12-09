@@ -20,7 +20,7 @@ void appendEvents(std::vector<PlaybackEvent>& events, const Pattern& pattern, do
         const auto& channel = channels[index];
         for (int step = 0; step < pattern.stepCount(); ++step)
             if (channel.steps[static_cast<std::size_t>(step)])
-                events.push_back({ start + toBeats(step * ticksPerStep), index });
+                events.push_back({ start + toBeats(step * ticksPerStep), index, legacyStepPitch });
 
         for (const auto& note : channel.notes)
             events.push_back({ start + toBeats(note.start), index, note.noteNumber,
