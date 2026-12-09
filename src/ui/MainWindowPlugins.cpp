@@ -102,6 +102,8 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
     workingPattern.addChannel(name);
     channelPicker.addItem(name, index + 1);
     selectChannel(index);
+    if (rack.getFilter() == ChannelRackComponent::Filter::audio)
+        setRackFilter(ChannelRackComponent::Filter::all);
     if (commit)
     {
         publishEdit();

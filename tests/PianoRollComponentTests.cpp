@@ -1,6 +1,7 @@
 #include "ui/PianoRollComponent.h"
 #include "ui/ChordPresets.h"
 #include "ui/ChannelRackComponent.h"
+#include "engine/ProjectHistory.h"
 #include "engine/Sequencer.h"
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,6 +9,15 @@ namespace
 {
 using namespace musika;
 using namespace musika::engine;
+
+juce::MouseEvent rackEvent(ui::ChannelRackComponent& rack, juce::Point<int> point, juce::Point<int> down,
+                           int buttons, bool dragging = false)
+{
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto time = juce::Time::getCurrentTime();
+    return { source, point.toFloat(), juce::ModifierKeys(buttons), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+             &rack, &rack, time, down.toFloat(), time, 1, dragging };
+}
 
 class PianoFixture
 {
@@ -366,11 +376,9 @@ TEST_CASE("Channel Rack steps are C5 notes and a layered row shows only its note
     };
     const auto clickStep = [&]
     {
-        const juce::Point<float> point(static_cast<float>(timeline + 10), 56.0f);
-        const auto source = juce::Desktop::getInstance().getMainMouseSource();
-        const auto time = juce::Time::getCurrentTime();
-        rack.mouseDown({ source, point, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                         &rack, &rack, time, point, time, 1, false });
+        const juce::Point<int> point(timeline + 10, 56);
+        rack.mouseDown(rackEvent(rack, point, point, juce::ModifierKeys::leftButtonModifier));
+        rack.mouseUp(rackEvent(rack, point, point, 0));
     };
     const auto& row = editor.pattern.getChannels().front();
     const auto empty = render();
@@ -433,11 +441,9 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
     rack.onEdit = [&](int) { ++stepEdits; };
     const auto click = [&](juce::Point<int> viewportPoint)
     {
-        const auto point = rack.getLocalPoint(&rackView, viewportPoint).toFloat();
-        auto source = juce::Desktop::getInstance().getMainMouseSource();
-        const auto time = juce::Time::getCurrentTime();
-        rack.mouseDown({ source, point, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                         &rack, &rack, time, point, time, 1, false });
+        const auto point = rack.getLocalPoint(&rackView, viewportPoint);
+        rack.mouseDown(rackEvent(rack, point, point, juce::ModifierKeys::leftButtonModifier));
+        rack.mouseUp(rackEvent(rack, point, point, 0));
     };
 
     const int step33 = rack.getWidth() - 16 - editor.pattern.stepCount() * 30 + 33 * 30 - rackView.getViewPositionX();
@@ -473,7 +479,7 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
     rackView.setViewedComponent(nullptr, false);
 }
 
-TEST_CASE("Rack row mute and rotary pan publish live channel mix changes")
+TEST_CASE("Rack row enable, pan, gain, and routing publish shared channel mix changes")
 {
     juce::ScopedJuceInitialiser_GUI gui;
     Project project;
@@ -491,15 +497,23 @@ TEST_CASE("Rack row mute and rotary pan publish live channel mix changes")
 
     juce::ToggleButton* audible = nullptr;
     juce::Slider* pan = nullptr;
+    juce::Slider* gain = nullptr;
+    juce::ComboBox* destination = nullptr;
     for (auto* child : rack.getChildren())
     {
         if (child->getTitle() == "Enable Sample")
             audible = dynamic_cast<juce::ToggleButton*>(child);
         if (child->getTitle() == "Sample pan")
             pan = dynamic_cast<juce::Slider*>(child);
+        if (child->getTitle() == "Sample gain")
+            gain = dynamic_cast<juce::Slider*>(child);
+        if (child->getTitle() == "Sample mixer destination")
+            destination = dynamic_cast<juce::ComboBox*>(child);
     }
     REQUIRE(audible != nullptr);
     REQUIRE(pan != nullptr);
+    REQUIRE(gain != nullptr);
+    REQUIRE(destination != nullptr);
     CHECK(audible->getToggleState());
     CHECK(audible->getRight() <= pan->getX() + 1);
     CHECK(pan->getTextBoxPosition() == juce::Slider::NoTextBox);
@@ -535,6 +549,132 @@ TEST_CASE("Rack row mute and rotary pan publish live channel mix changes")
     pan->onDragEnd();
     CHECK_FALSE(rack.isEditingMix());
     CHECK(levels() == std::array { 0.0f, 0.4f });
-    CHECK(commits == std::vector<bool> { true, true, false, false, true });
+    gain->onDragStart();
+    gain->setValue(0.4, juce::sendNotificationSync);
+    CHECK(levels() == std::array { 0.0f, 0.2f });
+    gain->onDragEnd();
+    destination->setSelectedId(2, juce::sendNotificationSync);
+    CHECK(project.channels[0].destination == 1);
+    CHECK(levels() == std::array { 0.0f, 0.2f });
+    CHECK(sequencer.meter(1) > 0.0f);
+    CHECK(commits == std::vector<bool> { true, true, false, false, true, false, true, true });
     CHECK(project.channels[1].mix == MixSettings { 0.8f });
+}
+
+TEST_CASE("Rack filters preserve instrument identity and choose the matching file import")
+{
+    using Filter = ui::ChannelRackComponent::Filter;
+    juce::ScopedJuceInitialiser_GUI gui;
+    Project project;
+    project.addChannel("Sampler", {}, {});
+    project.addChannel("Synth", {}, {});
+    const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("audio.wav");
+    project.assets.push_back({ 12, file, 48000, 48000, {}, true });
+    auto& pattern = project.patterns.front().data;
+    ui::ChannelRackComponent rack { pattern, project };
+    rack.setSize(rack.contentWidth(), rack.contentHeight());
+    REQUIRE(rack.audioRowY(12) > rack.instrumentRowY(1));
+    rack.selectChannel(1);
+
+    int samplerImports = 0, audioImports = 0;
+    rack.onImport = [&](const juce::File& imported) { CHECK(imported == file); ++samplerImports; };
+    rack.onImportAudio = [&](const juce::File& imported) { CHECK(imported == file); ++audioImports; };
+    rack.filesDropped({ file.getFullPathName() }, 0, 0);
+    rack.setFilter(Filter::audio);
+    const int audioRow = rack.audioRowY(12);
+    REQUIRE(audioRow == 36);
+    CHECK(rack.instrumentRowY(1) == -1);
+    rack.itemDropped({ "musika-file:" + file.getFullPathName(), nullptr, { 20, audioRow + 20 } });
+    CHECK(rack.getSelectedChannelIndex() == 1);
+
+    rack.setFilter(Filter::instruments);
+    CHECK(rack.audioRowY(12) == -1);
+    rack.filesDropped({ file.getFullPathName() }, 0, 0);
+    int edited = -1;
+    rack.onEdit = [&](int channel) { edited = channel; };
+    const juce::Point<int> step(rack.getWidth() - 16 - pattern.stepCount() * 30 + 10, rack.instrumentRowY(1) + 20);
+    rack.mouseDown(rackEvent(rack, step, step, juce::ModifierKeys::leftButtonModifier));
+    rack.mouseUp(rackEvent(rack, step, step, 0));
+    CHECK(edited == 1);
+    CHECK_FALSE(pattern.getChannels()[0].hasSequence());
+    CHECK(pattern.getChannels()[1].hasSequence());
+    CHECK(samplerImports == 2);
+    CHECK(audioImports == 1);
+}
+
+TEST_CASE("A scrolled Rack stroke and a step parameter drag each commit one edit")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    Project project;
+    project.addChannel("Sampler", {}, {});
+    project.addChannel("Other", {}, {});
+    auto working = project.patterns.front().data;
+    REQUIRE(working.setBars(2));
+    auto& row = working.getChannels().front();
+    row.steps[21] = true;
+    project.patterns.front().data = working;
+    ProjectHistory history;
+    history.reset(project);
+    ui::ChannelRackComponent rack { working, project };
+    juce::Viewport view;
+    view.setSize(400, 225);
+    view.setViewedComponent(&rack, false);
+    rack.setStepParameters(true, ui::ChannelRackComponent::StepParameter::pan);
+    rack.setSize(rack.contentWidth(), rack.contentHeight());
+    view.setViewPosition(790, 0);
+    int commits = 0;
+    rack.onEdit = [&](int channel)
+    {
+        CHECK(channel == 0);
+        project.patterns.front().data = working;
+        REQUIRE(history.commit(project));
+        ++commits;
+    };
+
+    const auto position = [&](int step, int y)
+    {
+        const auto x = rack.getWidth() - 16 - working.stepCount() * 30 + step * 30 + 10;
+        REQUIRE(view.getLocalPoint(&rack, juce::Point<int>(x, y)).x >= 0);
+        REQUIRE(view.getLocalPoint(&rack, juce::Point<int>(x, y)).x < view.getViewWidth());
+        return juce::Point<int>(x, y);
+    };
+    const auto left = juce::ModifierKeys::leftButtonModifier;
+    const auto right = juce::ModifierKeys::rightButtonModifier;
+    const auto first = position(19, rack.instrumentRowY(0) + 20);
+    const auto last = position(22, first.y);
+    rack.mouseDown(rackEvent(rack, first, first, left));
+    rack.mouseDrag(rackEvent(rack, last, first, left, true));
+    CHECK(row.notes.empty());
+    rack.mouseUp(rackEvent(rack, last, first, 0, true));
+    REQUIRE(row.notes.size() == 3);
+    CHECK(row.steps[21]);
+    CHECK_FALSE(working.getChannels()[1].hasSequence());
+    CHECK(commits == 1);
+
+    const auto laneEnd = rack.instrumentRowY(1);
+    const auto down = position(19, laneEnd - 36), drag = position(19, laneEnd - 9);
+    rack.mouseDown(rackEvent(rack, down, down, left));
+    rack.mouseDrag(rackEvent(rack, drag, down, left, true));
+    rack.mouseUp(rackEvent(rack, drag, down, 0, true));
+    CHECK(row.notes.front().pan == 1.0f);
+    CHECK(commits == 2);
+    REQUIRE(history.restore(project, false));
+    CHECK(project.patterns.front().data.getChannels().front().notes.front().pan == 0.0f);
+    REQUIRE(history.restore(project, false));
+    CHECK(project.patterns.front().data.getChannels().front().notes.empty());
+
+    rack.mouseDown(rackEvent(rack, first, first, right));
+    rack.mouseDrag(rackEvent(rack, last, first, right, true));
+    rack.setFilter(ui::ChannelRackComponent::Filter::audio);
+    rack.mouseUp(rackEvent(rack, last, first, 0, true));
+    CHECK(commits == 2);
+    CHECK(row.steps[21]);
+    CHECK(row.notes.size() == 3);
+    rack.setFilter(ui::ChannelRackComponent::Filter::all);
+    rack.mouseDown(rackEvent(rack, first, first, right));
+    rack.mouseDrag(rackEvent(rack, last, first, right, true));
+    rack.mouseUp(rackEvent(rack, last, first, 0, true));
+    CHECK(commits == 3);
+    CHECK_FALSE(row.hasSequence());
+    view.setViewedComponent(nullptr, false);
 }

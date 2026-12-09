@@ -84,6 +84,7 @@ struct AudioAsset
     double sampleRate {};
     juce::int64 frames {};
     std::shared_ptr<StreamSource> stream;
+    bool keepInRack {};
     bool operator==(const AudioAsset&) const = default;
 };
 
@@ -165,6 +166,32 @@ struct Project
     {
         const auto found = std::find_if(assets.begin(), assets.end(), [id](const auto& item) { return item.id == id; });
         return found == assets.end() ? nullptr : &*found;
+    }
+
+    bool usesAudioSource(int id) const noexcept
+    {
+        return std::any_of(clips.begin(), clips.end(), [id](const auto& clip) { return clip.assetId == id; });
+    }
+
+    bool canPlaceAudio(const AudioAsset& asset, int lane, Tick start) const noexcept
+    {
+        return juce::isPositiveAndBelow(lane, lanes.size()) && start >= 0 && clips.size() < maxClips
+            && asset.sampleRate > 0 && asset.frames > 0
+            && toBeats(start) + static_cast<double>(asset.frames) / asset.sampleRate * bpm / 60.0 <= toBeats(timelineLimit);
+    }
+
+    bool placeAudio(int assetId, int lane, Tick start)
+    {
+        const auto* asset = findAsset(assetId);
+        if (asset == nullptr || !canPlaceAudio(*asset, lane, start))
+            return false;
+        clips.push_back({ nextId(clips), lane, start, 0, assetId, 0, asset->frames });
+        return true;
+    }
+
+    bool removeUnusedAudioSource(int id)
+    {
+        return !usesAudioSource(id) && std::erase_if(assets, [id](const auto& asset) { return asset.id == id; }) != 0;
     }
 
     bool splitAudioClip(int id, Tick at)

@@ -75,7 +75,13 @@ private:
     void importSample(const juce::File& file);
     void relinkSample();
     void relinkAudio(int assetId);
-    void importAudio(const juce::File&, int lane, engine::Tick start);
+    struct AudioPlacement { int lane; engine::Tick start; };
+    void chooseRackAudio();
+    void importAudio(const juce::File&, std::optional<AudioPlacement> = {});
+    void placeRackAudio(int assetId, int lane, engine::Tick start);
+    void refreshRack();
+    void setRackFilter(ChannelRackComponent::Filter);
+    void revealRackRow(int y);
     void changePatternLength();
     void refreshChannel();
     void refreshPatterns();
@@ -142,6 +148,8 @@ private:
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, cancelExport { "Cancel export" };
     juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
                      addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
+    juce::TextButton addRackAudio { "Add audio" }, stepParameters { "Step parameters" };
+    juce::ComboBox rackFilter, stepParameter;
     juce::TextButton settingsButton { "Settings" }, maximiseEditor { "Maximise" };
     juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, workspaceButton { "Workspace" };
     class NoteToolButton : public juce::TextButton

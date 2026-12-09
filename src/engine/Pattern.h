@@ -38,6 +38,9 @@ struct ChannelData
     std::vector<MidiNoteEvent> notes;
     bool hasSequence() const noexcept;
     std::optional<StepGrid> rackSteps() const noexcept;
+    bool setRackStep(int index, bool active);
+    bool fillRackSteps(int stepCount, int interval);
+    bool rotateRackSteps(int stepCount, int direction);
     bool operator==(const ChannelData&) const = default;
 };
 

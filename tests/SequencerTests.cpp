@@ -3,6 +3,32 @@
 #include "engine/Sequencer.h"
 
 using namespace musika::engine;
+
+TEST_CASE("Rack fill and rotate carry step attributes and preserve legacy triggers")
+{
+    Project project;
+    project.addChannel("Sampler", {}, {});
+    auto& pattern = project.patterns.front().data;
+    REQUIRE(pattern.setBars(2));
+    auto& row = pattern.getChannels().front();
+    row.steps[31] = true;
+    row.notes.push_back({ rackStepPitch, 16 * ticksPerStep, ticksPerStep, 0.35f, -0.7f });
+    REQUIRE(row.fillRackSteps(pattern.stepCount(), 8));
+    CHECK_FALSE(row.fillRackSteps(pattern.stepCount(), 8));
+    REQUIRE(row.notes.size() == 4);
+    const auto filled = row;
+    REQUIRE(row.rotateRackSteps(pattern.stepCount(), 1));
+    CHECK(row.steps[0]);
+    CHECK_FALSE(row.steps[31]);
+    CHECK(row.notes.front() == MidiNoteEvent { rackStepPitch, 17 * ticksPerStep, ticksPerStep, 0.35f, -0.7f });
+    REQUIRE(row.rotateRackSteps(pattern.stepCount(), -1));
+    CHECK(row == filled);
+    pattern.addNote(0, { 63, 3 * ticksPerStep, ticksPerStep });
+    const auto preview = row;
+    CHECK_FALSE(row.fillRackSteps(pattern.stepCount(), 2));
+    CHECK_FALSE(row.rotateRackSteps(pattern.stepCount(), 1));
+    CHECK(row == preview);
+}
 using Catch::Approx;
 
 namespace

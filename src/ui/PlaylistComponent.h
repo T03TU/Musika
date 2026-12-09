@@ -34,6 +34,7 @@ public:
     std::function<void()> onEdit;
     std::function<void(double)> onSeek;
     std::function<void(const juce::File&, int, engine::Tick)> onImport;
+    std::function<void(int, int, engine::Tick)> onPlaceAudio;
     std::function<void(int)> onRelink;
     std::function<void(const juce::String&)> onStatus;
 
@@ -46,6 +47,7 @@ private:
     float xAt(double beat) const noexcept;
     engine::Tick tickAt(int x, bool nearest = false) const noexcept;
     int laneAt(int y) const noexcept;
+    bool isAudioDropPosition(int x, int y) const noexcept;
     juce::Rectangle<float> bounds(const engine::Clip&) const;
     engine::Clip* clipById(int);
     void seekFromRuler(int x);

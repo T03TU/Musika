@@ -214,7 +214,10 @@ bool readArrangement(const juce::var& root, const juce::File& parent, Project& p
             const auto frames = integer(asset.getProperty("frames", {}), 1, 2'000'000'000);
             if (id < 1 || !ids.insert(id).second || file == juce::File() || sampleRate < 0.0 || frames < 1)
                 return false;
-            project.assets.push_back({ id, file, sampleRate, frames, {} });
+            const auto keepInRack = version >= 5 ? asset.getProperty("keepInRack", false) : juce::var(false);
+            if (!keepInRack.isBool())
+                return false;
+            project.assets.push_back({ id, file, sampleRate, frames, {}, static_cast<bool>(keepInRack) });
         }
     }
 
@@ -334,8 +337,16 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     for (const auto& lane : state.lanes)
         lanes.add(lane);
     for (const auto& asset : state.assets)
-        assets.add(object({ { "id", asset.id }, { "file", relativePath(asset.file, parent) },
-                            { "sampleRate", asset.sampleRate }, { "frames", asset.frames } }));
+    {
+        auto entry = object({ { "id", asset.id }, { "file", relativePath(asset.file, parent) },
+                              { "sampleRate", asset.sampleRate }, { "frames", asset.frames } });
+        if (asset.keepInRack)
+        {
+            entry.getDynamicObject()->setProperty("keepInRack", true);
+            version = 5;
+        }
+        assets.add(entry);
+    }
     for (const auto& clip : state.clips)
     {
         auto entry = object({ { "id", clip.id }, { "lane", clip.lane }, { "start", clip.start },
@@ -366,7 +377,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
         {
             effects.add(processorData(effect));
             if (effect.parameters)
-                version = 4;
+                version = std::max(version, 4);
         }
         if (!bus.effects.empty())
             version = std::max(version, 3);
@@ -391,7 +402,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 4);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 5);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
