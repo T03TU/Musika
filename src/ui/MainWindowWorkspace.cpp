@@ -69,7 +69,8 @@ void MainContentComponent::setupWorkspace()
         });
     };
 
-    addPane(Pane::rack, { { &addInstrumentButton, 113 }, { &moveSequenceButton, 125 } }, { &rackView },
+    addPane(Pane::rack, { { &rackFilter, 105 }, { &addInstrumentButton, 113 }, { &addRackAudio, 89 },
+                         { &moveSequenceButton, 125 }, { &stepParameters, 123 }, { &stepParameter, 84 } }, { &rackView },
         [this](juce::Rectangle<int> area)
         {
             rackView.setBounds(area);
@@ -113,6 +114,8 @@ void MainContentComponent::setupWorkspace()
 
     editorsWorkspace.onLayoutChanged = [this]
     {
+        if (!rackView.isShowing())
+            rack.cancelInteraction();
         resized();
         updateWorkspaceNavigation();
         saveWorkspaceSettings();
@@ -246,5 +249,36 @@ void MainContentComponent::openChannelPiano(int channel, engine::Tick tick)
         selectChannel(channel);
     showEditor(Pane::piano);
     piano.reveal(tick);
+}
+
+void MainContentComponent::refreshRack()
+{
+    using Parameter = ChannelRackComponent::StepParameter;
+    const bool instrumentsVisible = rack.getFilter() != ChannelRackComponent::Filter::audio;
+    const auto panId = static_cast<int>(Parameter::pan);
+    const bool canPan = rack.canEditStepPan();
+    stepParameter.setItemEnabled(panId, canPan);
+    if (!canPan && stepParameter.getSelectedId() == panId)
+        stepParameter.setSelectedId(static_cast<int>(Parameter::velocity), juce::dontSendNotification);
+    stepParameters.setEnabled(instrumentsVisible && selectedChannel >= 0);
+    stepParameter.setEnabled(stepParameters.isEnabled() && stepParameters.getToggleState());
+    rack.setStepParameters(stepParameters.getToggleState(), static_cast<Parameter>(stepParameter.getSelectedId()));
+    fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
+    rack.refreshRows();
+}
+
+void MainContentComponent::setRackFilter(ChannelRackComponent::Filter filter)
+{
+    rack.setFilter(filter);
+    rackFilter.setSelectedId(static_cast<int>(filter), juce::dontSendNotification);
+    refreshRack();
+    updateMoveSequenceControl();
+    rackView.setViewPosition(0, 0);
+}
+
+void MainContentComponent::revealRackRow(int y)
+{
+    if (y >= 0)
+        rackView.setViewPosition(0, y);
 }
 }

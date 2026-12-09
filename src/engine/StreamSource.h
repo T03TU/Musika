@@ -41,7 +41,7 @@ private:
     bool load(Page&) noexcept;
 
     std::unique_ptr<juce::AudioFormatReader> reader;
-    const bool realtime;
+    std::shared_ptr<juce::TimeSliceThread> mediaWorker;
     std::array<Page, 12> pages;
     std::array<std::atomic<float>, waveformBins> waveform {};
     juce::AudioBuffer<float> overviewBuffer { 2, pageFrames };

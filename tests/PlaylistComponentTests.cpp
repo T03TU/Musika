@@ -54,3 +54,38 @@ TEST_CASE("Fitting workspace content uses all space left by necessary scrollbars
     CHECK_FALSE(view.getVerticalScrollBar().isVisible());
     CHECK(content.getLocalBounds() == view.getLocalBounds());
 }
+
+TEST_CASE("Playlist accepts a Rack source ID at the snapped position after scrolling")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    engine::Project project;
+    project.assets.push_back({ 7, {}, 48000, 96000, {}, true });
+    juce::Viewport view;
+    ui::PlaylistComponent playlist(project, view);
+    view.setSize(500, 220);
+    view.setViewedComponent(&playlist, false);
+    playlist.fit();
+    view.setViewPosition(145, 80);
+    int edits = 0;
+    playlist.onPlaceAudio = [&](int id, int lane, engine::Tick tick)
+    {
+        REQUIRE(project.placeAudio(id, lane, tick));
+        ++edits;
+    };
+    const juce::DragAndDropTarget::SourceDetails valid { "musika-audio-source:7", nullptr, { 450, 170 } };
+    REQUIRE(playlist.isInterestedInDragSource(valid));
+    playlist.itemDropped({ valid.description, nullptr, { 450, 90 } });
+    playlist.itemDropped(valid);
+    playlist.itemDropped({ valid.description, nullptr, { 560, 170 } });
+    CHECK(edits == 2);
+    REQUIRE(project.clips.size() == 2);
+    CHECK(project.clips[0].assetId == 7);
+    CHECK(project.clips[0].lane == 2);
+    CHECK(project.clips[0].start == 3 * engine::ticksPerBar);
+    CHECK(project.clips[1].assetId == 7);
+    CHECK(project.clips[1].start == 4 * engine::ticksPerBar);
+    CHECK(project.assets.size() == 1);
+    CHECK_FALSE(project.removeUnusedAudioSource(7));
+    CHECK_FALSE(project.placeAudio(7, 2, engine::timelineLimit - engine::ticksPerStep));
+    view.setViewedComponent(nullptr, false);
+}

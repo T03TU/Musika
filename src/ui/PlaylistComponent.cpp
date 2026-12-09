@@ -511,13 +511,21 @@ void PlaylistComponent::commit()
 
 bool PlaylistComponent::isInterestedInDragSource(const SourceDetails& details)
 {
-    return details.description.toString().startsWith("musika-file:");
+    const auto description = details.description.toString();
+    return description.startsWith("musika-file:") || description.startsWith("musika-audio-source:");
 }
 
 void PlaylistComponent::itemDropped(const SourceDetails& details)
 {
-    filesDropped({ details.description.toString().fromFirstOccurrenceOf("musika-file:", false, false) },
-                   details.localPosition.x, details.localPosition.y);
+    const auto description = details.description.toString();
+    const auto [x, y] = details.localPosition;
+    if (description.startsWith("musika-audio-source:"))
+    {
+        if (onPlaceAudio && isAudioDropPosition(x, y))
+            onPlaceAudio(description.fromFirstOccurrenceOf(":", false, false).getIntValue(), laneAt(y), tickAt(x));
+    }
+    else if (description.startsWith("musika-file:"))
+        filesDropped({ description.fromFirstOccurrenceOf("musika-file:", false, false) }, x, y);
 }
 
 bool PlaylistComponent::isInterestedInFileDrag(const juce::StringArray& files)
@@ -527,9 +535,13 @@ bool PlaylistComponent::isInterestedInFileDrag(const juce::StringArray& files)
 
 void PlaylistComponent::filesDropped(const juce::StringArray& files, int x, int y)
 {
-    const auto lane = laneAt(y);
-    if (onImport && files.size() == 1 && x >= headerWidth && y >= view.getViewPositionY() + rulerHeight
-        && juce::isPositiveAndBelow(lane, project.lanes.size()))
-        onImport(juce::File(files[0]), lane, tickAt(x));
+    if (onImport && files.size() == 1 && isAudioDropPosition(x, y))
+        onImport(juce::File(files[0]), laneAt(y), tickAt(x));
+}
+
+bool PlaylistComponent::isAudioDropPosition(int x, int y) const noexcept
+{
+    return x >= headerWidth && y >= view.getViewPositionY() + rulerHeight
+        && juce::isPositiveAndBelow(laneAt(y), project.lanes.size());
 }
 }

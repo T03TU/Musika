@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added All, Instruments, and Audio filters to the Channel Rack. Add streamed audio sources before arranging them, drag them into the Playlist as reusable clips, and relink missing source files from the Rack. Projects use schema v5 when they contain audio sources kept in the Rack.
+- Added step painting and erasing, fill and rotation commands, and an inline step velocity and pan editor. The Rack and Piano Roll share the same note values.
+- Added channel gain and mixer routing to instrument rows in the Rack. The controls stay in sync with the Channel panel.
+- Fixed an intermittent shutdown hang after opening streamed audio.
+
 ## 0.3.2
 
 - Channel Rack steps create editable C5 notes in the Piano Roll. Rows switch from step buttons to a single clickable note preview when the sequence needs the Piano Roll. Click the preview to open that channel at the chosen time.

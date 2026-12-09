@@ -33,17 +33,36 @@ void MainContentComponent::importSample(const juce::File& file)
             safe->selectChannel(index);
             safe->publishEdit();
             safe->showEditor(Pane::rack);
-            safe->rackView.setViewPosition(0, std::max(0, safe->rack.getHeight() - safe->rackView.getHeight()));
+            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio)
+                safe->setRackFilter(ChannelRackComponent::Filter::all);
+            safe->revealRackRow(safe->rack.instrumentRowY(index));
             safe->setStatus("Added " + file.getFileName());
         };
     });
 }
 
-void MainContentComponent::importAudio(const juce::File& file, int lane, Tick start)
+void MainContentComponent::chooseRackAudio()
 {
-    const auto place = [safe = SafePointer(this), lane, start, file, epoch = projectEpoch](std::shared_ptr<StreamSource> stream)
+    if (chooser != nullptr || mediaBusy)
+        return;
+    chooser = std::make_unique<juce::FileChooser>("Add audio source", projectFolder());
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = SafePointer(this), epoch = projectEpoch](const juce::FileChooser& dialog)
+        {
+            if (!safe)
+                return;
+            const auto file = dialog.getResult();
+            safe->chooser.reset();
+            if (file != juce::File() && safe->projectEpoch == epoch)
+                safe->importAudio(file);
+        });
+}
+
+void MainContentComponent::importAudio(const juce::File& file, std::optional<AudioPlacement> placement)
+{
+    const auto add = [safe = SafePointer(this), placement, file, epoch = projectEpoch](std::shared_ptr<StreamSource> stream)
     {
-        if (!safe || safe->projectEpoch != epoch || !juce::isPositiveAndBelow(lane, safe->project.lanes.size()))
+        if (!safe || safe->projectEpoch != epoch)
             return;
         if (!stream)
         {
@@ -51,58 +70,78 @@ void MainContentComponent::importAudio(const juce::File& file, int lane, Tick st
             return;
         }
 
-        auto& assets = safe->project.assets;
+        auto& project = safe->project;
+        auto& assets = project.assets;
         const auto found = std::find_if(assets.begin(), assets.end(), [&file](const auto& asset) { return asset.file == file; });
-        const auto frames = found == assets.end() ? stream->length() : found->frames;
-        const auto rate = found == assets.end() ? stream->sampleRate() : found->sampleRate;
-        if (safe->project.clips.size() >= maxClips || static_cast<double>(frames) / rate
-            * safe->project.bpm / 60.0 + toBeats(start) > toBeats(timelineLimit))
+        const bool existing = found != assets.end();
+        if (!existing && assets.size() >= maxAudioAssets)
+        {
+            safe->setStatus("This project already has 256 audio sources.");
+            return;
+        }
+
+        auto asset = existing ? *found : AudioAsset { nextId(assets), file, stream->sampleRate(), stream->length(), stream };
+        if (!asset.stream || asset.stream->failed())
+        {
+            if (stream->sampleRate() != asset.sampleRate || stream->length() < asset.frames)
+            {
+                safe->setStatus("The project references a different version of that file. Relink it first.");
+                return;
+            }
+            asset.stream = std::move(stream);
+        }
+        if (placement && !project.canPlaceAudio(asset, placement->lane, placement->start))
         {
             safe->setStatus("This clip would exceed the Playlist limits.");
             return;
         }
 
-        int assetId;
-        if (found != assets.end())
-        {
-            assetId = found->id;
-            if (found->stream == nullptr || found->stream->failed())
-            {
-                if (stream->sampleRate() != rate || stream->length() < frames)
-                {
-                    safe->setStatus("Existing clips reference a different version of that file. Relink them first.");
-                    return;
-                }
-                found->stream = std::move(stream);
-            }
-        }
+        asset.keepInRack = asset.keepInRack || !placement;
+        const auto assetId = asset.id;
+        if (existing)
+            *found = std::move(asset);
+        else
+            assets.push_back(std::move(asset));
+
+        if (placement)
+            safe->placeRackAudio(assetId, placement->lane, placement->start);
         else
         {
-            if (assets.size() >= maxAudioAssets)
-            {
-                safe->setStatus("This project already has 256 Playlist audio sources.");
-                return;
-            }
-            assetId = nextId(assets);
-            assets.push_back({ assetId, file, rate, frames, std::move(stream) });
+            safe->publishEdit();
+            safe->showEditor(Pane::rack);
+            if (safe->rack.getFilter() == ChannelRackComponent::Filter::instruments)
+                safe->setRackFilter(ChannelRackComponent::Filter::all);
+            safe->revealRackRow(safe->rack.audioRowY(assetId));
+            safe->setStatus("Added " + file.getFileName() + " to the Channel Rack.");
         }
-
-        auto& clips = safe->project.clips;
-        clips.push_back({ nextId(clips), lane, start, 0, assetId, 0, frames });
-        safe->playlist.fit();
-        safe->publishEdit();
-        safe->setStatus("Added " + file.getFileName() + " to the Playlist.");
     };
 
     const auto found = std::find_if(project.assets.begin(), project.assets.end(), [&file](const auto& asset) { return asset.file == file; });
     if (found != project.assets.end() && found->stream && !found->stream->failed())
-        place(found->stream);
+        add(found->stream);
     else
-        runMediaWork([place, file](std::stop_token) -> Action
+        runMediaWork([add, file](std::stop_token) -> Action
         {
             auto stream = StreamSource::open(file);
-            return [place, stream = std::move(stream)] { place(stream); };
+            return [add, stream = std::move(stream)] { add(stream); };
         });
+}
+
+void MainContentComponent::placeRackAudio(int assetId, int lane, Tick start)
+{
+    const auto* asset = project.findAsset(assetId);
+    if (asset == nullptr)
+        return;
+    if (!project.placeAudio(assetId, lane, start))
+    {
+        setStatus("This clip would exceed the Playlist limits.");
+        return;
+    }
+    const auto name = asset->file.getFileName();
+    playlist.fit();
+    publishEdit();
+    playlist.repaint();
+    setStatus("Added " + name + " to the Playlist.");
 }
 
 void MainContentComponent::relinkSample()
@@ -154,7 +193,7 @@ void MainContentComponent::relinkAudio(int id)
     if (asset == nullptr || chooser != nullptr || mediaBusy)
         return;
     const auto folder = asset->file.getParentDirectory();
-    chooser = std::make_unique<juce::FileChooser>("Locate Playlist audio", folder.isDirectory() ? folder : projectFolder());
+    chooser = std::make_unique<juce::FileChooser>("Locate audio source", folder.isDirectory() ? folder : projectFolder());
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [safe = SafePointer(this), id, epoch = projectEpoch](const juce::FileChooser& dialog)
         {

@@ -1,19 +1,28 @@
 #include "StreamSource.h"
 #include <cmath>
 #include <limits>
+#include <mutex>
 
 namespace musika::engine
 {
 namespace
 {
-juce::TimeSliceThread& mediaThread()
+std::shared_ptr<juce::TimeSliceThread> acquireMediaWorker()
 {
     struct Worker : juce::TimeSliceThread
     {
         Worker() : TimeSliceThread("Musika disk streaming") { startThread(); }
         ~Worker() override { stopThread(-1); }
     };
-    static Worker worker;
+    static std::mutex lock;
+    static std::weak_ptr<juce::TimeSliceThread> sharedWorker;
+    const std::lock_guard guard(lock);
+    auto worker = sharedWorker.lock();
+    if (!worker)
+    {
+        worker = std::make_shared<Worker>();
+        sharedWorker = worker;
+    }
     return worker;
 }
 }
@@ -31,16 +40,16 @@ std::shared_ptr<StreamSource> StreamSource::open(const juce::File& file, bool re
 }
 
 StreamSource::StreamSource(std::unique_ptr<juce::AudioFormatReader> decoder, bool useWorker)
-    : reader(std::move(decoder)), realtime(useWorker)
+    : reader(std::move(decoder)), mediaWorker(useWorker ? acquireMediaWorker() : nullptr)
 {
-    if (realtime)
-        mediaThread().addTimeSliceClient(this);
+    if (mediaWorker)
+        mediaWorker->addTimeSliceClient(this);
 }
 
 StreamSource::~StreamSource()
 {
-    if (realtime)
-        mediaThread().removeTimeSliceClient(this);
+    if (mediaWorker)
+        mediaWorker->removeTimeSliceClient(this);
 }
 
 bool StreamSource::load(Page& page) noexcept
@@ -127,7 +136,7 @@ void StreamSource::request(juce::int64 start) noexcept
     available->state.store(reading);
     available->start = start;
     available->lastUse = ++useCounter;
-    if (realtime)
+    if (mediaWorker)
         available->state.store(requested);
     else
         available->state.store(load(*available) ? ready : empty);
@@ -159,7 +168,7 @@ bool StreamSource::mix(float* left, float* right, int count, double position, do
         if (page == nullptr)
         {
             request(start);
-            if (!realtime)
+            if (!mediaWorker)
                 page = acquire(start);
         }
         if (page == nullptr)

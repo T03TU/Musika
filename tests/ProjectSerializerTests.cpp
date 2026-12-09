@@ -2,6 +2,7 @@
 #include "storage/ProjectSerializer.h"
 #include "engine/Sequencer.h"
 #include "engine/StreamSource.h"
+#include "engine/ProjectHistory.h"
 
 using namespace musika::engine;
 using musika::storage::ProjectSerializer;
@@ -83,6 +84,44 @@ TEST_CASE("Unsupported and malformed manifests leave the open project intact")
         CHECK(ProjectSerializer::loadProject(target.getFile(), current).failed());
         CHECK(current.bpm == 90);
     }
+}
+
+TEST_CASE("A Rack audio source survives save and reopen before its first Playlist placement")
+{
+    const juce::TemporaryFile target(".musika");
+    const juce::TemporaryFile media(".wav");
+    const unsigned char wav[] = {
+        'R', 'I', 'F', 'F', 38, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0,
+        128, 62, 0, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 2, 0, 0, 0, 0, 64
+    };
+    REQUIRE(media.getFile().replaceWithData(wav, sizeof(wav)));
+    Project original;
+    original.assets.push_back({ 3, media.getFile(), 8000, 1, {}, true });
+    auto& effect = original.buses.front().effects.emplace_back();
+    effect.kind = ProcessorKind::equalizer;
+    effect.name = "EQ";
+    effect.parameters = defaultEffectParameters(effect.kind);
+    REQUIRE(ProjectSerializer::saveProject(target.getFile(), original).wasOk());
+    CHECK(static_cast<int>(juce::JSON::parse(target.getFile()).getProperty("schemaVersion", {})) == 5);
+
+    Project reopened;
+    REQUIRE(ProjectSerializer::loadProject(target.getFile(), reopened).wasOk());
+    CHECK(reopened.clips.empty());
+    REQUIRE(reopened.assets.size() == 1);
+    CHECK(reopened.assets.front().keepInRack);
+    CHECK(reopened.assets.front().stream != nullptr);
+    CHECK(reopened.buses.front().effects == original.buses.front().effects);
+    ProjectHistory history;
+    history.reset(reopened);
+    REQUIRE(reopened.placeAudio(3, 2, ticksPerBar));
+    REQUIRE(history.commit(reopened));
+    CHECK_FALSE(reopened.removeUnusedAudioSource(3));
+    REQUIRE(history.restore(reopened, false));
+    CHECK(reopened.clips.empty());
+    CHECK(reopened.findAsset(3) != nullptr);
+    REQUIRE(history.restore(reopened, true));
+    CHECK(reopened.clips.front().assetId == 3);
 }
 
 TEST_CASE("Saved sample references restore audible playback and survive a missing file")

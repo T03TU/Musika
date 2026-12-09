@@ -196,6 +196,22 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     patternPicker.setTitle("Active pattern");
     channelPicker.setTitle("Selected channel");
     routing.setTitle("Mixer destination");
+    rackFilter.setTitle("Channel Rack filter");
+    rackFilter.addItem("All", static_cast<int>(ChannelRackComponent::Filter::all));
+    rackFilter.addItem("Instruments", static_cast<int>(ChannelRackComponent::Filter::instruments));
+    rackFilter.addItem("Audio", static_cast<int>(ChannelRackComponent::Filter::audio));
+    rackFilter.setSelectedId(static_cast<int>(rack.getFilter()), juce::dontSendNotification);
+    rackFilter.onChange = [this] { setRackFilter(static_cast<ChannelRackComponent::Filter>(rackFilter.getSelectedId())); };
+    addRackAudio.onClick = [this] { chooseRackAudio(); };
+    addRackAudio.setTooltip("Add a reusable audio source for the Playlist");
+    stepParameters.setClickingTogglesState(true);
+    stepParameters.setTooltip("Edit the selected instrument's step velocity or pan");
+    stepParameters.onClick = [this] { refreshRack(); };
+    stepParameter.setTitle("Step parameter");
+    stepParameter.addItem("Velocity", static_cast<int>(ChannelRackComponent::StepParameter::velocity));
+    stepParameter.addItem("Pan", static_cast<int>(ChannelRackComponent::StepParameter::pan));
+    stepParameter.setSelectedId(static_cast<int>(ChannelRackComponent::StepParameter::velocity), juce::dontSendNotification);
+    stepParameter.onChange = [this] { refreshRack(); };
     patternPicker.onChange = [this]
     {
         selectPattern(patternPicker.getSelectedItemIndex());
@@ -279,7 +295,10 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         if (channel == selectedChannel)
             piano.clearSelection();
         publishEdit();
+        piano.repaint();
+        noteLane.repaint();
     };
+    rack.canEditSequence = [this] { return !piano.isEditing() && !controlDragging && !rack.isEditingMix(); };
     rack.onMixEdit = [this](int channel, bool commit)
     {
         if (channel == selectedChannel)
@@ -299,8 +318,15 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     mixer.onEdit = [this](bool commit) { publishEdit(commit); };
     mixer.onStatus = playlist.onStatus = [this](const juce::String& message) { setStatus(message); };
     rack.onImport = browser.onAddSample = [this](const juce::File& file) { importSample(file); };
-    playlist.onImport = [this](const juce::File& file, int lane, Tick tick) { importAudio(file, lane, tick); };
-    playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
+    rack.onImportAudio = [this](const juce::File& file) { importAudio(file); };
+    rack.onRemoveAudio = [this](int id)
+    {
+        if (project.removeUnusedAudioSource(id))
+            publishEdit();
+    };
+    playlist.onImport = [this](const juce::File& file, int lane, Tick tick) { importAudio(file, AudioPlacement { lane, tick }); };
+    playlist.onPlaceAudio = [this](int id, int lane, Tick tick) { placeRackAudio(id, lane, tick); };
+    rack.onRelinkAudio = playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
     playlist.onSeek = [this](double beat)
     {
         sequencer().seek(beat, true);
@@ -548,6 +574,7 @@ void MainContentComponent::selectPattern(int index)
 {
     if (!juce::isPositiveAndBelow(index, static_cast<int>(project.patterns.size())))
         return;
+    rack.cancelInteraction();
     activePattern = index;
     const auto& pattern = project.patterns[static_cast<std::size_t>(index)];
     workingPattern = pattern.data;
@@ -617,7 +644,7 @@ void MainContentComponent::selectChannel(int index)
 {
     selectedChannel = juce::isPositiveAndBelow(index, static_cast<int>(project.channels.size())) ? index : -1;
     rack.selectChannel(selectedChannel);
-    rack.refreshRows();
+    refreshRack();
     piano.setChannelIndex(selectedChannel);
     editorsWorkspace.setCaption(Pane::piano, selectedChannel < 0 ? juce::String("Piano Roll")
         : "Piano Roll - " + project.channels[static_cast<std::size_t>(selectedChannel)].name);
@@ -634,7 +661,7 @@ void MainContentComponent::updateMoveSequenceControl()
     const bool enabled = channels.size() > 1
         && juce::isPositiveAndBelow(selectedChannel, static_cast<int>(channels.size()))
         && channels[static_cast<std::size_t>(selectedChannel)].hasSequence();
-    moveSequenceButton.setEnabled(enabled);
+    moveSequenceButton.setEnabled(enabled && rack.getFilter() != ChannelRackComponent::Filter::audio);
     movePianoSequence.setEnabled(enabled);
 }
 
@@ -731,6 +758,7 @@ void MainContentComponent::changePatternLength()
                                   : "Remove steps or notes beyond the new pattern end first.");
         return;
     }
+    rack.cancelInteraction();
     publishEdit();
     resized();
 }
@@ -767,13 +795,13 @@ void MainContentComponent::publishEdit(bool commit)
     {
         std::erase_if(project.assets, [this](const auto& asset)
         {
-            return std::none_of(project.clips.begin(), project.clips.end(), [&](const auto& clip) { return clip.assetId == asset.id; });
+            return !asset.keepInRack && !project.usesAudioSource(asset.id);
         });
         history.commit(project);
     }
     sequencer().publish(project, pattern.id);
     updateMoveSequenceControl();
-    rack.refreshRows();
+    refreshRack();
     updateTitle();
 }
 
@@ -888,6 +916,9 @@ void MainContentComponent::refreshProject(int patternId, int channelId)
 void MainContentComponent::replaceProject(engine::Project next, const juce::File& file)
 {
     sequencer().stop();
+    rack.cancelInteraction();
+    rack.setFilter(ChannelRackComponent::Filter::all);
+    rackFilter.setSelectedId(static_cast<int>(rack.getFilter()), juce::dontSendNotification);
     browser.stopPreview();
     effectWindow.reset();
     pluginWindow.reset();
