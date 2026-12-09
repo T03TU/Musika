@@ -16,7 +16,8 @@ struct ChannelRackComponent::PreviewButton : juce::Button
     {
         if (!e.mods.isLeftButtonDown())
             return;
-        clickedTick = owner.tickAt(getX() + e.x);
+        if (timeline)
+            clickedTick = owner.tickAt(getX() + e.x);
         Button::mouseDown(e);
     }
 
@@ -28,9 +29,21 @@ struct ChannelRackComponent::PreviewButton : juce::Button
 
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
+        const auto& palette = workspace::colours(*this);
+        if (!timeline)
+        {
+            // The compact button opens the editor from a step row.
+            const auto keys = juce::Rectangle<float>(16.0f, 12.0f).withCentre(getLocalBounds().toFloat().getCentre());
+            g.setColour(over || down ? palette.accent : palette.muted);
+            g.drawRoundedRectangle(keys, 2.0f, 1.25f);
+            g.drawVerticalLine(static_cast<int>(keys.getX() + 5.0f), keys.getY(), keys.getBottom());
+            g.drawVerticalLine(static_cast<int>(keys.getX() + 10.0f), keys.getY(), keys.getBottom());
+            g.fillRect(keys.getX() + 4.0f, keys.getY(), 3.0f, 6.0f);
+            g.fillRect(keys.getX() + 9.0f, keys.getY(), 3.0f, 6.0f);
+        }
         if (over || down || hasKeyboardFocus(false))
         {
-            g.setColour(workspace::colours(*this).accent);
+            g.setColour(palette.accent);
             g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 4.0f, 1.0f);
         }
     }
@@ -38,10 +51,58 @@ struct ChannelRackComponent::PreviewButton : juce::Button
     ChannelRackComponent& owner;
     int channel;
     std::optional<engine::Tick> clickedTick;
+    bool timeline {};
 };
 
-ChannelRackComponent::ChannelRackComponent(musika::engine::Pattern& pattern)
-    : currentPattern(pattern)
+struct ChannelRackComponent::RowControls
+{
+    RowControls(ChannelRackComponent& owner, int channel) : preview(owner, channel)
+    {
+        audible.setTooltip("Enable or mute this channel.");
+        pan.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+        pan.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+        pan.setRange(-1.0, 1.0, 0.01);
+        pan.setDoubleClickReturnValue(true, 0.0);
+        pan.setTooltip("Channel pan. Drag left or right to pan. Double-click to centre.");
+        owner.addAndMakeVisible(audible);
+        owner.addAndMakeVisible(pan);
+        owner.addAndMakeVisible(preview);
+
+        audible.onClick = [&owner, channel, this]
+        {
+            owner.project.channels[static_cast<std::size_t>(channel)].mix.muted = !audible.getToggleState();
+            if (owner.onMixEdit)
+                owner.onMixEdit(channel, true);
+        };
+        pan.onDragStart = [this] { dragging = true; };
+        pan.onValueChange = [&owner, channel, this]
+        {
+            auto& value = owner.project.channels[static_cast<std::size_t>(channel)].mix.pan;
+            const auto next = static_cast<float>(pan.getValue());
+            if (value != next)
+            {
+                value = next;
+                changed = dragging;
+                if (owner.onMixEdit)
+                    owner.onMixEdit(channel, !dragging);
+            }
+        };
+        pan.onDragEnd = [&owner, channel, this]
+        {
+            dragging = false;
+            if (std::exchange(changed, false) && owner.onMixEdit)
+                owner.onMixEdit(channel, true);
+        };
+    }
+
+    juce::ToggleButton audible;
+    juce::Slider pan;
+    PreviewButton preview;
+    bool dragging {}, changed {};
+};
+
+ChannelRackComponent::ChannelRackComponent(engine::Pattern& pattern, engine::Project& state)
+    : currentPattern(pattern), project(state)
 {
 }
 
@@ -59,10 +120,15 @@ void ChannelRackComponent::openPiano(int channel, std::optional<engine::Tick> ti
 {
     if (!onOpenPiano || !juce::isPositiveAndBelow(channel, static_cast<int>(currentPattern.getChannels().size())))
         return;
-    const auto& notes = currentPattern.getChannels()[static_cast<std::size_t>(channel)].notes;
+    const auto& row = currentPattern.getChannels()[static_cast<std::size_t>(channel)];
+    const auto& notes = row.notes;
     const auto earliest = std::min_element(notes.begin(), notes.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+    const auto& grid = row.steps;
+    const auto legacy = std::find(grid.begin(), grid.end(), true);
+    const auto legacyStart = static_cast<engine::Tick>(legacy - grid.begin()) * engine::ticksPerStep;
+    const auto first = std::min(earliest == notes.end() ? currentPattern.length() : earliest->start, legacyStart);
     selectChannel(channel);
-    onOpenPiano(channel, tick.value_or(earliest == notes.end() ? 0 : earliest->start));
+    onOpenPiano(channel, tick.value_or(first < currentPattern.length() ? first : 0));
 }
 
 void ChannelRackComponent::resized() { refreshRows(); }
@@ -70,25 +136,39 @@ void ChannelRackComponent::resized() { refreshRows(); }
 void ChannelRackComponent::refreshRows()
 {
     const auto& rows = currentPattern.getChannels();
-    if (previews.size() > rows.size())
-        previews.resize(rows.size());
-    while (previews.size() < rows.size())
+    const auto count = std::min(rows.size(), project.channels.size());
+    if (controls.size() > count)
+        controls.resize(count);
+    while (controls.size() < count)
+        controls.push_back(std::make_unique<RowControls>(*this, static_cast<int>(controls.size())));
+    for (std::size_t i = 0; i < count; ++i)
     {
-        auto preview = std::make_unique<PreviewButton>(*this, static_cast<int>(previews.size()));
-        addAndMakeVisible(*preview);
-        previews.push_back(std::move(preview));
+        auto& row = *controls[i];
+        const auto& name = rows[i].name;
+        const auto& mix = project.channels[i].mix;
+        const int y = 36 + static_cast<int>(i) * rowHeight;
+        row.audible.setTitle("Enable " + name);
+        row.audible.setToggleState(!mix.muted, juce::dontSendNotification);
+        row.audible.setBounds(13, y + 14, 25, 24);
+        row.pan.setTitle(name + " pan");
+        row.pan.setValue(mix.pan, juce::dontSendNotification);
+        row.pan.setBounds(37, y + 7, 36, 38);
+        const auto previewName = "Open Piano Roll for " + name;
+        row.preview.setTitle(previewName);
+        row.preview.setTooltip(previewName);
+        row.preview.timeline = !rows[i].rackSteps();
+        if (row.preview.timeline)
+            row.preview.setBounds(labelWidth, y + previewTop, timelineWidth(), previewHeight);
+        else
+            row.preview.setBounds(labelWidth - openButtonWidth - 3, y + 8, openButtonWidth, 36);
+        row.preview.repaint();
     }
-    for (std::size_t i = 0; i < previews.size(); ++i)
-    {
-        auto& preview = *previews[i];
-        const auto name = "Open Piano Roll for " + rows[i].name;
-        if (preview.getTitle() != name)
-        {
-            preview.setTitle(name);
-            preview.setTooltip(name);
-        }
-        preview.setBounds(labelWidth, 36 + static_cast<int>(i) * rowHeight + previewTop, timelineWidth(), previewHeight);
-    }
+    repaint();
+}
+
+bool ChannelRackComponent::isEditingMix() const noexcept
+{
+    return std::any_of(controls.begin(), controls.end(), [](const auto& row) { return row->dragging; });
 }
 
 void ChannelRackComponent::paint(juce::Graphics& g)
@@ -103,7 +183,7 @@ void ChannelRackComponent::paint(juce::Graphics& g)
     const float tickWidth = stepWidth / engine::ticksPerStep;
 
     g.setColour(palette.muted);
-    g.drawText("Channel", 16, 0, labelWidth - 20, 30, juce::Justification::centredLeft);
+    g.drawText("Channel", nameX, 0, labelWidth - nameX, 30, juce::Justification::centredLeft);
     for (int beat = 0; beat < currentPattern.getBars() * 4; ++beat)
         g.drawText(juce::String(beat + 1), labelWidth + static_cast<int>(beat * 4 * stepWidth), 0,
                    static_cast<int>(stepWidth * 4), 30, juce::Justification::centred);
@@ -127,17 +207,31 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         if (y + rowHeight <= visible.getY() || y >= visible.getBottom())
             continue;
         const auto& channel = channels[static_cast<size_t>(ch)];
+        const auto grid = channel.rackSteps();
 
-        // Channel label
         g.setColour(ch == selectedChannel ? palette.audio.withAlpha(0.28f) : palette.panel);
-        g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 8), static_cast<float>(rowHeight - 6), 4.0f);
+        g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 11), static_cast<float>(rowHeight - 6), 4.0f);
 
         g.setColour(palette.text);
         g.setFont(13.0f);
-        g.drawText(channel.name, 16, y, labelWidth - 20, rowHeight - 6, juce::Justification::centredLeft);
+        const int nameWidth = labelWidth - nameX - (grid ? openButtonWidth + 6 : 9);
+        g.drawFittedText(channel.name, { nameX, y, nameWidth, rowHeight - 6 }, juce::Justification::centredLeft, 1);
 
-        const juce::Rectangle<float> preview(static_cast<float>(labelWidth), static_cast<float>(y + previewTop),
-                                               static_cast<float>(stepAreaWidth), static_cast<float>(previewHeight));
+        if (grid)
+        {
+            for (int step = 0; step < currentPattern.stepCount(); ++step)
+            {
+                const float x = labelWidth + step * stepWidth + 2.0f;
+                const bool active = (*grid)[static_cast<std::size_t>(step)];
+                const bool isBeatGroup = (step / 4) % 2 == 0;
+                g.setColour(active ? palette.accent : isBeatGroup ? palette.raised : palette.panel);
+                g.fillRoundedRectangle(x, static_cast<float>(y + stepButtonTop), stepWidth - 4.0f,
+                                       static_cast<float>(stepButtonHeight), 3.0f);
+            }
+            continue;
+        }
+
+        const auto preview = juce::Rectangle<int>(labelWidth, y + previewTop, stepAreaWidth, previewHeight).toFloat();
         g.setColour(palette.raised);
         g.fillRoundedRectangle(preview, 4.0f);
         g.setColour(ch == selectedChannel ? palette.audio.withAlpha(0.55f) : palette.line);
@@ -147,38 +241,33 @@ void ChannelRackComponent::paint(juce::Graphics& g)
             const float x = labelWidth + bar * engine::ticksPerBar * tickWidth;
             g.drawVerticalLine(static_cast<int>(x), preview.getY() + 2.0f, preview.getBottom() - 2.0f);
         }
-        if (!channel.notes.empty())
+        const auto [lowest, highest] = std::minmax_element(channel.notes.begin(), channel.notes.end(),
+            [](const auto& a, const auto& b) { return a.noteNumber < b.noteNumber; });
+        int lowPitch = lowest->noteNumber;
+        int highPitch = highest->noteNumber;
+        const bool hasLegacySteps = std::any_of(channel.steps.begin(), channel.steps.end(), [](bool active) { return active; });
+        if (hasLegacySteps)
         {
-            const auto [lowest, highest] = std::minmax_element(channel.notes.begin(), channel.notes.end(),
-                [](const auto& a, const auto& b) { return a.noteNumber < b.noteNumber; });
-            const int pitchRange = highest->noteNumber - lowest->noteNumber;
-            g.setColour(palette.audio);
-            for (const auto& note : channel.notes)
-            {
-                const float x = labelWidth + note.start * tickWidth;
-                const float end = std::min(static_cast<float>(labelWidth + stepAreaWidth),
-                                           x + std::max(2.0f, note.duration * tickWidth));
-                const float pitchOffset = pitchRange == 0 ? 10.0f
-                    : 19.0f * (highest->noteNumber - note.noteNumber) / pitchRange;
-                if (end > visible.getX() && x < visible.getRight())
-                    g.fillRoundedRectangle(x, preview.getY() + 2.0f + pitchOffset, end - x, 3.0f, 1.0f);
-            }
+            lowPitch = std::min(lowPitch, engine::legacyStepPitch);
+            highPitch = std::max(highPitch, engine::legacyStepPitch);
         }
-
-        for (int s = 0; s < currentPattern.stepCount(); ++s)
+        const int pitchRange = highPitch - lowPitch;
+        const auto trace = [&](int pitch, engine::Tick start, engine::Tick duration)
         {
-            const float x = static_cast<float>(labelWidth) + static_cast<float>(s) * stepWidth + 2.0f;
-            const bool active = channel.steps[static_cast<size_t>(s)];
-            const bool isBeatGroup = (s / 4) % 2 == 0;
-
-            if (active)
-                g.setColour(palette.accent);
-            else
-                g.setColour(isBeatGroup ? palette.raised : palette.panel);
-
-            g.fillRoundedRectangle(x, static_cast<float>(y + stepButtonTop), stepWidth - 4.0f,
-                                   static_cast<float>(stepButtonBottom - stepButtonTop), 3.0f);
-        }
+            const float x = labelWidth + start * tickWidth;
+            const float end = std::min(preview.getRight(), x + std::max(2.0f, duration * tickWidth));
+            const float pitchOffset = pitchRange == 0 ? (previewHeight - 11.0f) * 0.5f
+                : (previewHeight - 11.0f) * (highPitch - pitch) / pitchRange;
+            if (end > visible.getX() && x < visible.getRight())
+                g.fillRoundedRectangle(x, preview.getY() + 4.0f + pitchOffset, end - x, 3.0f, 1.0f);
+        };
+        g.setColour(palette.audio);
+        for (const auto& note : channel.notes)
+            trace(note.noteNumber, note.start, note.duration);
+        if (hasLegacySteps)
+            for (int step = 0; step < currentPattern.stepCount(); ++step)
+                if (channel.steps[static_cast<std::size_t>(step)])
+                    trace(engine::legacyStepPitch, step * engine::ticksPerStep, engine::ticksPerStep);
     }
 }
 
@@ -207,23 +296,22 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
+    if (e.x >= labelWidth + timelineWidth())
+        return;
+
     const int rowY = (e.y - 36) % rowHeight;
-    if (rowY >= previewTop && rowY < previewTop + previewHeight && e.x < labelWidth + timelineWidth())
+    const auto tick = tickAt(e.x);
+    if (!channels[static_cast<std::size_t>(ch)].rackSteps())
     {
-        openPiano(ch, tickAt(e.x));
+        if (rowY >= previewTop && rowY < previewTop + previewHeight)
+            openPiano(ch, tick);
         return;
     }
-    if (rowY < stepButtonTop || rowY >= stepButtonBottom)
-        return;
 
-    const int stepAreaWidth = timelineWidth();
-    const float stepWidth = static_cast<float>(stepAreaWidth) / static_cast<float>(currentPattern.stepCount());
-    const int step = static_cast<int>((static_cast<float>(e.x - labelWidth)) / stepWidth);
-
-    if (step >= 0 && step < currentPattern.stepCount())
+    if (rowY >= stepButtonTop && rowY < stepButtonTop + stepButtonHeight
+        && currentPattern.toggleRackStep(ch, tick / engine::ticksPerStep))
     {
-        currentPattern.toggleStep(ch, step);
-        if (onEdit) onEdit();
+        if (onEdit) onEdit(ch);
         repaint();
     }
 }

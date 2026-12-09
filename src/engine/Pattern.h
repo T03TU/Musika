@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace musika::engine
@@ -13,6 +14,8 @@ inline constexpr Tick ticksPerBar = 4 * ticksPerBeat;
 inline constexpr Tick ticksPerStep = ticksPerBeat / 4;
 inline constexpr int maxPatternBars = 16;
 inline constexpr int maxNotesPerChannel = 16384;
+inline constexpr int rackStepPitch = 72;
+inline constexpr int legacyStepPitch = 60;
 
 inline double toBeats(Tick ticks) noexcept { return static_cast<double>(ticks) / ticksPerBeat; }
 inline Tick toTicks(double beats) noexcept { return static_cast<Tick>(std::lround(beats * ticksPerBeat)); }
@@ -29,10 +32,12 @@ struct MidiNoteEvent
 
 struct ChannelData
 {
+    using StepGrid = std::array<bool, maxPatternBars * 16>;
     juce::String name { "Channel" };
-    std::array<bool, maxPatternBars * 16> steps {};
+    StepGrid steps {};
     std::vector<MidiNoteEvent> notes;
     bool hasSequence() const noexcept;
+    std::optional<StepGrid> rackSteps() const noexcept;
     bool operator==(const ChannelData&) const = default;
 };
 
@@ -54,6 +59,7 @@ public:
     std::vector<ChannelData>& getChannels() noexcept { return channels; }
     const std::vector<ChannelData>& getChannels() const noexcept { return channels; }
     void toggleStep(int channelIndex, int stepIndex);
+    bool toggleRackStep(int channelIndex, int stepIndex);
     void addNote(int channelIndex, const MidiNoteEvent& note);
     void removeNoteAt(int channelIndex, int noteNumber, Tick tick);
     MoveResult moveChannelSequence(int from, int to);

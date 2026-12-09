@@ -36,7 +36,7 @@ void PianoRollComponent::reveal(Tick tick)
     if (x < left + keyWidth || x >= left + width - 6)
         left = x - keyWidth - std::max(0, width - keyWidth) / 3;
 
-    int pitch = 60;
+    int pitch = rackStepPitch;
     if (const auto* list = notes(); list && !list->empty())
     {
         const auto distance = [tick](const MidiNoteEvent& note)

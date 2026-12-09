@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- Channel Rack steps create editable C5 notes in the Piano Roll. Rows switch from step buttons to a single clickable note preview when the sequence needs the Piano Roll. Click the preview to open that channel at the chosen time.
+- Added an enable checkbox and a compact pan knob to every Channel Rack row. Both controls update the shared channel settings during playback and support undo, redo, and project save.
+- Existing projects with legacy step triggers retain their original playback.
+
 ## 0.3.1
 
 - Added dockable Channel Rack, Piano Roll, Playlist, and Mixer panes. Drag a pane to float it inside Musika or snap it into a split. Resize panes, close and reopen them, and restore the default layout from the Workspace menu. Musika remembers the layout between sessions.

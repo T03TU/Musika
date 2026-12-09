@@ -65,7 +65,7 @@ void MainContentComponent::NoteToolButton::paintButton(juce::Graphics& g, bool h
 }
 
 MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
-    : audioEngine(engine), browser(directoryManager, engine.getDeviceManager()), rack(workingPattern),
+    : audioEngine(engine), browser(directoryManager, engine.getDeviceManager()), rack(workingPattern, project),
       piano(workingPattern, pianoView), mixer(project, engine.getSequencer()), playlist(project, playlistView)
 {
     fileButton.setTooltip("New, open, save, and export projects");
@@ -274,7 +274,19 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 
     rack.onChannelSelected = [this](int channel) { selectChannel(channel); };
     rack.onOpenPiano = [this](int channel, Tick tick) { openChannelPiano(channel, tick); };
-    rack.onEdit = piano.onEdit = [this] { publishEdit(); };
+    rack.onEdit = [this](int channel)
+    {
+        if (channel == selectedChannel)
+            piano.clearSelection();
+        publishEdit();
+    };
+    rack.onMixEdit = [this](int channel, bool commit)
+    {
+        if (channel == selectedChannel)
+            refreshChannel();
+        publishEdit(commit);
+    };
+    piano.onEdit = [this] { publishEdit(); };
     piano.onFirstNote = [this]
     {
         ProcessorSlot slot;
@@ -761,7 +773,7 @@ void MainContentComponent::publishEdit(bool commit)
     }
     sequencer().publish(project, pattern.id);
     updateMoveSequenceControl();
-    rack.repaint();
+    rack.refreshRows();
     updateTitle();
 }
 
@@ -774,7 +786,7 @@ void MainContentComponent::updateTitle()
 
 void MainContentComponent::undo(bool redo)
 {
-    if (controlDragging || (effectWindow && effectWindow->isEditing()))
+    if (controlDragging || rack.isEditingMix() || (effectWindow && effectWindow->isEditing()))
         return;
     capturePluginState();
     if (!history.canUndo(redo))
@@ -890,7 +902,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     rackView.setViewPosition(0, 0);
     playlistView.setViewPosition(0, 0);
     mixerView.setViewPosition(0, 0);
-    pianoView.setViewPosition(0, (127 - 60) * PianoRollComponent::rowHeight - 75);
+    pianoView.setViewPosition(0, (127 - rackStepPitch) * PianoRollComponent::rowHeight - 75);
     updateTitle();
 
     const auto missingSamples = std::count_if(project.channels.begin(), project.channels.end(),

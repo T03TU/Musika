@@ -8,6 +8,20 @@ bool ChannelData::hasSequence() const noexcept
     return !notes.empty() || std::any_of(steps.begin(), steps.end(), [](bool step) { return step; });
 }
 
+std::optional<ChannelData::StepGrid> ChannelData::rackSteps() const noexcept
+{
+    auto grid = steps;
+    for (const auto& note : notes)
+    {
+        const int index = note.start / ticksPerStep;
+        if (note.noteNumber != rackStepPitch || note.duration != ticksPerStep || note.start % ticksPerStep != 0
+            || !juce::isPositiveAndBelow(index, static_cast<int>(grid.size())) || grid[static_cast<std::size_t>(index)])
+            return std::nullopt;
+        grid[static_cast<std::size_t>(index)] = true;
+    }
+    return grid;
+}
+
 Pattern::Pattern(juce::String patternName) : name(std::move(patternName)) {}
 
 bool Pattern::setBars(int newBars) noexcept
@@ -40,6 +54,30 @@ void Pattern::toggleStep(int channelIndex, int stepIndex)
         auto& step = channels[static_cast<std::size_t>(channelIndex)].steps[static_cast<std::size_t>(stepIndex)];
         step = !step;
     }
+}
+
+bool Pattern::toggleRackStep(int channelIndex, int stepIndex)
+{
+    if (!juce::isPositiveAndBelow(channelIndex, static_cast<int>(channels.size()))
+        || !juce::isPositiveAndBelow(stepIndex, stepCount()))
+        return false;
+
+    auto& row = channels[static_cast<std::size_t>(channelIndex)];
+    const auto grid = row.rackSteps();
+    if (!grid)
+        return false;
+
+    const auto index = static_cast<std::size_t>(stepIndex);
+    const auto start = stepIndex * ticksPerStep;
+    if (!(*grid)[index])
+        row.notes.push_back({ rackStepPitch, start, ticksPerStep, 1.0f });
+    else if (row.steps[index])
+        row.steps[index] = false;
+    else
+    {
+        std::erase_if(row.notes, [start](const auto& note) { return note.start == start; });
+    }
+    return true;
 }
 
 void Pattern::addNote(int channelIndex, const MidiNoteEvent& note)
