@@ -121,7 +121,8 @@ void HostedProcessor::note(int pitch, float velocity, int frame)
 }
 
 void HostedProcessor::process(float* left, float* right, int frames, double rate, double bpm,
-                              double beat, bool playing, const engine::ProcessorSlot& slot, bool instrument) noexcept
+                              double beat, bool playing, const engine::ProcessorSlot& slot, bool instrument,
+                              DetectorInput detector) noexcept
 {
     const juce::ScopedTryLock lock(configuration);
     if (!lock.isLocked() || preparedRate != rate || frames <= 0)
@@ -166,6 +167,6 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
     }
 
     if (builtIn)
-        builtIn->process(left, right, frames, bpm, slot);
+        builtIn->process(left, right, frames, bpm, slot, detector);
 }
 }

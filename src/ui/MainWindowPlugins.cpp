@@ -198,41 +198,44 @@ void MainContentComponent::capturePluginState()
         publishEdit();
 }
 
-void MainContentComponent::showEffects(int bus, juce::Component& anchor)
+void MainContentComponent::showEffects(int bus, int selectedSlot, juce::Component& anchor)
 {
     if (!validBus(project, bus))
         return;
     const auto& effects = project.buses[static_cast<std::size_t>(bus)].effects;
-    const auto descriptions = pluginManager.getEffects();
     juce::PopupMenu menu;
-    for (std::size_t i = 0; i < effects.size(); ++i)
+    std::vector<juce::PluginDescription> descriptions;
+    if (selectedSlot >= 0)
     {
+        const auto i = static_cast<std::size_t>(selectedSlot);
+        if (i >= effects.size())
+            return;
         const auto& slot = effects[i];
         const auto base = 100 + static_cast<int>(i) * 10;
-        juce::PopupMenu options;
+        menu.addSectionHeader(slot.name);
         if (slot.kind == ProcessorKind::vst3)
-            options.addItem(base, "Open plugin");
-        options.addItem(base + 1, slot.kind == ProcessorKind::vst3 ? "Wet mix" : "Open controls");
-        options.addItem(base + 2, slot.bypass ? "Enable" : "Bypass");
-        options.addItem(base + 3, "Move up", i > 0);
-        options.addItem(base + 4, "Move down", i + 1 < effects.size());
-        options.addItem(base + 5, "Remove");
-        const auto suffix = slot.bypass ? " (bypassed)" : !slot.runtime ? " (unavailable)" : "";
-        menu.addSubMenu(juce::String(static_cast<int>(i + 1)) + ". " + slot.name + suffix, options);
+            menu.addItem(base, "Open plugin");
+        menu.addItem(base + 1, slot.kind == ProcessorKind::vst3 ? "Wet mix" : "Open controls");
+        menu.addItem(base + 3, "Move up", i > 0);
+        menu.addItem(base + 4, "Move down", i + 1 < effects.size());
+        menu.addItem(base + 5, "Remove effect");
     }
-    if (!effects.empty())
-        menu.addSeparator();
-    const auto canAdd = effects.size() < maxEffects;
-    juce::PopupMenu builtIn;
-    for (std::size_t i = 0; i < effectNames.size(); ++i)
-        builtIn.addItem(10 + static_cast<int>(i), effectNames[i]);
-    menu.addSubMenu("Add built-in effect", builtIn, canAdd);
-    juce::PopupMenu vst;
-    for (std::size_t i = 0; i < descriptions.size(); ++i)
-        vst.addItem(1000 + static_cast<int>(i), descriptions[i].name);
-    if (descriptions.empty())
-        vst.addItem(3, "No VST3 effects found", false);
-    menu.addSubMenu("Add VST3 effect", vst, canAdd);
+    else
+    {
+        if (effects.size() >= maxEffects)
+            return;
+        descriptions = pluginManager.getEffects();
+        juce::PopupMenu builtIn;
+        for (std::size_t i = 0; i < effectNames.size(); ++i)
+            builtIn.addItem(10 + static_cast<int>(i), effectNames[i]);
+        menu.addSubMenu("Built-in effects", builtIn);
+        juce::PopupMenu vst;
+        for (std::size_t i = 0; i < descriptions.size(); ++i)
+            vst.addItem(1000 + static_cast<int>(i), descriptions[i].name);
+        if (descriptions.empty())
+            vst.addItem(3, "No VST3 effects found", false);
+        menu.addSubMenu("VST3 effects", vst);
+    }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
         [safe = SafePointer(this), bus, descriptions, epoch = projectEpoch](int id)
         {
@@ -265,7 +268,7 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
                 if (slot.runtime->plugin())
                     slot.state = slot.runtime->saveState();
                 effectsNow.push_back(std::move(slot));
-                safe->mixer.refresh();
+                safe->mixer.refreshEffects();
                 safe->publishEdit();
                 if (effectsNow.back().kind != ProcessorKind::vst3)
                     safe->showBuiltInEffect(bus, effectsNow.back());
@@ -289,7 +292,6 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
                     }
                     return;
                 case 1: safe->editEffect(bus, index); return;
-                case 2: slot.bypass = !slot.bypass; break;
                 case 3: if (index > 0) std::swap(slot, effectsNow[index - 1]); break;
                 case 4: if (index + 1 < effectsNow.size()) std::swap(slot, effectsNow[index + 1]); break;
                 case 5:
@@ -303,7 +305,7 @@ void MainContentComponent::showEffects(int bus, juce::Component& anchor)
                     break;
                 default: return;
             }
-            safe->mixer.refresh();
+            safe->mixer.refreshEffects();
             safe->publishEdit();
         });
 }
@@ -343,6 +345,7 @@ void MainContentComponent::editEffect(int bus, std::size_t index)
                 return;
             }
             slots[index].mix = mix;
+            safe->mixer.refreshEffects();
             safe->publishEdit();
         }), true);
 }
@@ -362,11 +365,12 @@ void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
                                         [&instance](const auto& item) { return item.runtime == instance; });
         return found == chain.end() ? nullptr : &*found;
     };
-    const auto read = [safe = SafePointer(this), locate]() -> std::optional<EffectEditor::State>
+    const auto read = [safe = SafePointer(this), locate, bus]() -> std::optional<EffectEditor::State>
     {
         if (const auto* effect = locate())
         {
-            const auto reduction = safe->sequencer().isPlaying() && !effect->bypass ? effect->runtime->gainReduction() : 0.0f;
+            const auto enabled = !effect->bypass && !safe->project.buses[static_cast<std::size_t>(bus)].bypassEffects;
+            const auto reduction = safe->sequencer().isPlaying() && enabled ? effect->runtime->gainReduction() : 0.0f;
             return EffectEditor::State { effect->parameters, effect->amount, effect->mix, reduction,
                                          effect->bypass, safe->deviceRate(), safe->project.bpm };
         }
@@ -382,6 +386,7 @@ void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
             effect->parameters = state.parameters;
             effect->mix = state.mix;
             effect->bypass = state.bypass;
+            safe->mixer.refreshEffects();
             safe->publishEdit(commit);
         }
     };
@@ -497,7 +502,7 @@ bool MainContentComponent::prepareExportProcessors(Project& offline, double rate
     }
     for (auto& bus : offline.buses)
         for (auto& effect : bus.effects)
-            if (effect.kind == ProcessorKind::vst3 && !effect.bypass && !loadProcessor(effect, true, rate))
+            if (effect.kind == ProcessorKind::vst3 && !bus.bypassEffects && !effect.bypass && !loadProcessor(effect, true, rate))
                 return false;
     return true;
 }

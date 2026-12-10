@@ -41,6 +41,19 @@ juce::AudioBuffer<float> render(Sequencer& sequencer, int frames, int rate)
     return audio;
 }
 
+void addMixerSignal(Project& project, int bus, float left, float right, int rate, int frames = 1024)
+{
+    auto sample = std::make_shared<Sample>();
+    sample->audio.setSize(2, frames);
+    std::fill_n(sample->audio.getWritePointer(0), frames, left);
+    std::fill_n(sample->audio.getWritePointer(1), frames, right);
+    sample->sampleRate = rate;
+    const auto row = project.addChannel("Mixer test signal", {}, sample);
+    project.channels.back().destination = bus;
+    project.channels.back().mix.gain = 1.0f;
+    project.patterns.front().data.getChannels()[static_cast<std::size_t>(row)].steps[0] = true;
+}
+
 void warmSource(StreamSource& stream, const Clip& clip, juce::int64 sourceStart)
 {
     float left {}, right {};
@@ -117,6 +130,128 @@ TEST_CASE("The mixer orders multiple sends and leaves headroom before Master")
     const auto audio = render(sequencer, 64, 100);
     CHECK(sequencer.meter(1) == Approx(2.25f));
     CHECK(audio.getSample(0, 13) == Approx(0.5625f));
+}
+
+TEST_CASE("Route only preserves detector sends and mixed audio and detector edges reject feedback")
+{
+    Project project;
+    REQUIRE(editRoute(project.buses, 1, 2, RouteEdit::sidechain) == RouteResult::changed);
+    REQUIRE(editRoute(project.buses, 1, 3, RouteEdit::route) == RouteResult::changed);
+    REQUIRE(editRoute(project.buses, 1, 4, RouteEdit::routeOnly) == RouteResult::changed);
+    const std::vector<Send> expected { { 2, 0.0f, true }, { 4, 1.0f } };
+    CHECK(project.buses[1].sends == expected);
+    ProcessorSlot compressor;
+    compressor.kind = ProcessorKind::compressor;
+    compressor.sidechainSource = 1;
+    project.buses[2].effects.push_back(compressor);
+    const auto before = project.buses;
+    CHECK(editRoute(project.buses, 2, 1, RouteEdit::route) == RouteResult::feedback);
+    CHECK(editRoute(project.buses, 4, 1, RouteEdit::sidechain) == RouteResult::feedback);
+    CHECK(project.buses == before);
+    CHECK(editRoute(project.buses, 0, 2, RouteEdit::route) == RouteResult::invalid);
+    REQUIRE(editRoute(project.buses, 1, 2, RouteEdit::route, 0.5f) == RouteResult::changed);
+    CHECK(project.buses[2].effects.front().sidechainSource == -1);
+}
+
+TEST_CASE("Solo follows audible routes and preserves same-block Compressor sidechains without key bleed")
+{
+    constexpr int rate = 48000;
+    Project project;
+    addMixerSignal(project, 1, 0.8f, 0.8f, rate);
+    addMixerSignal(project, 2, 0.2f, 0.2f, rate);
+    addMixerSignal(project, 3, 0.04f, 0.04f, rate);
+    addMixerSignal(project, 4, 0.07f, 0.07f, rate);
+    REQUIRE(editRoute(project.buses, 1, 2, RouteEdit::sidechain) == RouteResult::changed);
+    REQUIRE(editRoute(project.buses, 2, 3, RouteEdit::routeOnly) == RouteResult::changed);
+    REQUIRE(editRoute(project.buses, 4, 3, RouteEdit::routeOnly) == RouteResult::changed);
+    auto& compressor = project.buses[2].effects.emplace_back();
+    compressor.kind = ProcessorKind::compressor;
+    compressor.sidechainSource = 1;
+    compressor.parameters = defaultEffectParameters(compressor.kind);
+    (*compressor.parameters)[compressor::threshold] = -18.0f;
+    (*compressor.parameters)[compressor::attack] = 0.1f;
+
+    const auto listen = [&](SoloTracks solo)
+    {
+        juce::String error;
+        compressor.runtime = musika::plugins::HostedProcessor::create(compressor, nullptr, rate, false, error);
+        REQUIRE(compressor.runtime != nullptr);
+        Sequencer sequencer;
+        sequencer.publish(project, 1, solo);
+        sequencer.togglePlay();
+        return render(sequencer, 128, rate).getSample(0, 127);
+    };
+    SoloTracks solo;
+    solo.set(2);
+    const auto ducked = listen(solo);
+    CHECK(ducked > 0.0f);
+    CHECK(ducked < 0.08f);
+    CHECK(listen({}) == Approx(0.91f + ducked));
+    project.buses[1].muted = true;
+    CHECK(listen(solo) == Approx(0.2f));
+    solo.set(3);
+    CHECK(listen(solo) == Approx(0.31f));
+    solo.reset(3);
+    project.buses[1].muted = false;
+    project.buses[2].bypassEffects = true;
+    CHECK(listen(solo) == Approx(0.2f));
+    CHECK_FALSE(compressor.bypass);
+}
+
+TEST_CASE("Mixer stereo tools and post-fader meters operate independently of hardware volume")
+{
+    constexpr int rate = 48000;
+    Project project;
+    addMixerSignal(project, 1, 0.2f, 0.6f, rate);
+    auto& bus = project.buses[1];
+    bus.invertPolarity = true;
+    bus.swapStereo = true;
+    bus.stereoWidth = 1.5f;
+    bus.circularPan = true;
+    bus.gain = maxBusGain;
+    Sequencer sequencer;
+    sequencer.setOutputGain(0.5f);
+    sequencer.publish(project, 1);
+    sequencer.togglePlay();
+    const auto audio = render(sequencer, 1, rate);
+    const auto scale = maxBusGain / std::sqrt(2.0f);
+    const auto peaks = sequencer.stereoMeter(1);
+    CHECK(peaks.left == Approx(0.7f * scale));
+    CHECK(peaks.right == Approx(0.1f * scale));
+    CHECK(audio.getSample(0, 0) == Approx(-peaks.left * 0.5f));
+    CHECK(audio.getSample(1, 0) == Approx(-peaks.right * 0.5f));
+}
+
+TEST_CASE("WAV export uses the saved mix while the live mixer is soloed")
+{
+    constexpr int rate = 48000;
+    const juce::TemporaryFile source(".wav"), target(".wav");
+    writeStem(source.getFile(), 1024, rate);
+    auto stream = StreamSource::open(source.getFile(), false);
+    REQUIRE(stream != nullptr);
+    Project project;
+    project.assets.push_back({ 1, source.getFile(), rate, 1024, stream });
+    project.clips = { { 1, 0, 0, 0, 1, 0, 1024, 0, 0, 1 }, { 2, 1, 0, 0, 1, 0, 1024, 0, 0, 2 } };
+    project.buses[1].pan = -1.0f;
+    project.buses[2].pan = 1.0f;
+    SoloTracks solo;
+    solo.set(1);
+    Sequencer sequencer;
+    sequencer.publish(project, 1, solo);
+    sequencer.setSongMode(true);
+    sequencer.togglePlay();
+    const auto monitored = render(sequencer, 4, rate);
+    CHECK(monitored.getSample(0, 0) == Approx(0.25f));
+    CHECK(monitored.getSample(1, 0) == 0.0f);
+
+    REQUIRE(musika::storage::exportSong(project, target.getFile(), rate).wasOk());
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(target.getFile().createInputStream().release(), true));
+    REQUIRE(reader != nullptr);
+    juce::AudioBuffer<float> exported(2, 4);
+    REQUIRE(reader->read(&exported, 0, 4, 0, true, true));
+    CHECK(exported.getSample(0, 0) == Approx(0.25f));
+    CHECK(exported.getSample(1, 0) == Approx(0.25f));
 }
 
 TEST_CASE("Playlist audio streams a multi-minute stem with bounded pages and a tempo-independent source rate")

@@ -149,6 +149,33 @@ Biquad equalizerBand(const EffectParameters& p, int band, double rate) noexcept
     return { (1.0 + alpha * a) / a0, middle / a0, (1.0 - alpha * a) / a0, middle / a0, (1.0 - alpha / a) / a0 };
 }
 
+Biquad trackEqualizerBand(const EffectParameters& p, int band, double rate) noexcept
+{
+    const auto i = eq::frequency(band);
+    if (p[i + 1] == 0.0f)
+        return {};
+    if (band == 1)
+        return equalizerBand(p, band, rate);
+
+    const auto w = twoPi * frequencyForRate(p[i], rate) / rate;
+    const auto a = std::pow(10.0, p[i + 1] / 40.0);
+    const auto plus = a + 1.0;
+    const auto minus = a - 1.0;
+    const auto cosine = std::cos(w);
+    const auto beta = std::sqrt(a) * std::sin(w) / p[i + 2];
+    if (band == 0)
+    {
+        const auto a0 = plus + minus * cosine + beta;
+        return { a * (plus - minus * cosine + beta) / a0, 2.0 * a * (minus - plus * cosine) / a0,
+                 a * (plus - minus * cosine - beta) / a0, -2.0 * (minus + plus * cosine) / a0,
+                 (plus + minus * cosine - beta) / a0 };
+    }
+    const auto a0 = plus - minus * cosine + beta;
+    return { a * (plus + minus * cosine + beta) / a0, -2.0 * a * (minus + plus * cosine) / a0,
+             a * (plus + minus * cosine - beta) / a0, 2.0 * (minus - plus * cosine) / a0,
+             (plus - minus * cosine - beta) / a0 };
+}
+
 Biquad lowpassSection(const EffectParameters& p, double rate) noexcept
 {
     const auto w = twoPi * frequencyForRate(p[lowpass::cutoff], rate) / rate;

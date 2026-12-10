@@ -86,6 +86,36 @@ TEST_CASE("Unsupported and malformed manifests leave the open project intact")
     }
 }
 
+TEST_CASE("Schema v6 round-trips mixer processing and validates Compressor sources")
+{
+    const juce::TemporaryFile target(".musika");
+    Project before;
+    REQUIRE(editRoute(before.buses, 1, 2, RouteEdit::sidechain) == RouteResult::changed);
+    auto& bus = before.buses[2];
+    bus.bypassEffects = bus.invertPolarity = bus.swapStereo = bus.circularPan = true;
+    bus.stereoWidth = 1.75f;
+    bus.gain = maxBusGain;
+    bus.trackEQ = defaultEffectParameters(ProcessorKind::equalizer);
+    (*bus.trackEQ)[1] = 5.0f;
+    auto& slot = bus.effects.emplace_back();
+    slot.kind = ProcessorKind::compressor;
+    slot.name = "Compressor";
+    slot.sidechainSource = 1;
+    REQUIRE(ProjectSerializer::saveProject(target.getFile(), before).wasOk());
+    auto manifest = juce::JSON::parse(target.getFile());
+    CHECK(static_cast<int>(manifest.getProperty("schemaVersion", {})) == 6);
+    Project after;
+    REQUIRE(ProjectSerializer::loadProject(target.getFile(), after).wasOk());
+    CHECK(after == before);
+
+    auto buses = manifest.getProperty("buses", {});
+    auto effects = (*buses.getArray())[2].getProperty("effects", {});
+    (*effects.getArray())[0].getDynamicObject()->setProperty("sidechainSource", 3);
+    REQUIRE(target.getFile().replaceWithText(juce::JSON::toString(manifest)));
+    CHECK(ProjectSerializer::loadProject(target.getFile(), after).failed());
+    CHECK(after == before);
+}
+
 TEST_CASE("A Rack audio source survives save and reopen before its first Playlist placement")
 {
     const juce::TemporaryFile target(".musika");

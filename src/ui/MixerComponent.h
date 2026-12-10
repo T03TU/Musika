@@ -9,32 +9,41 @@ class MixerComponent : public juce::Component
 {
 public:
     MixerComponent(engine::Project& state, engine::Sequencer& source);
+    ~MixerComponent() override;
     void paint(juce::Graphics&) override;
     void resized() override;
     void refresh();
-    int contentWidth() const { return 20 + static_cast<int>(project.buses.size()) * stripWidth; }
+    void refreshEffects();
+    void refreshMeters();
+    void revealLastInsert();
+    void invalidateMenus(bool newProject);
+    void clearSolo();
+    bool isEditing() const { return dragging != nullptr; }
+    engine::SoloTracks soloTracks() const { return solo; }
     std::function<void(bool commit)> onEdit;
-    std::function<void(int, juce::Component&)> onEffects;
+    std::function<void()> onSoloChange;
+    std::function<void(int bus, int slot, juce::Component&)> onEffects;
     std::function<void(const juce::String&)> onStatus;
 
 private:
-    static constexpr int stripWidth = 136;
-    struct Strip
-    {
-        juce::Label name;
-        juce::Slider gain, pan;
-        juce::ToggleButton mute { "Mute" };
-        juce::TextButton sends { "Sends" };
-        juce::TextButton effects { "Effects" };
-        juce::Rectangle<int> card, meter;
-        bool dragging {}, changed {};
-    };
-
-    void addStrip(std::size_t index);
-    void showSends(int source);
+    struct Strip;
+    struct Inspector;
+    void select(int index);
+    void bindSlider(juce::Slider&, std::function<bool(float)>);
+    void showRoutes(int source, int destination, juce::Component& anchor);
+    void changeRoute(int source, int destination, engine::RouteEdit, float gain = 1.0f);
     void editSend(int source, int destination);
+    void toggleSolo(int index);
     engine::Project& project;
     engine::Sequencer& sequencer;
+    juce::Component stripContents;
+    juce::Viewport stripView;
+    std::unique_ptr<Inspector> inspector;
     std::vector<std::unique_ptr<Strip>> tracks;
+    engine::SoloTracks solo;
+    juce::Slider* dragging {};
+    bool dragChanged {}, narrowInspector {};
+    int selected {};
+    unsigned menuEpoch {};
 };
 }

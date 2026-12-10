@@ -24,7 +24,7 @@ public:
     void beginMidi(bool panic);
     void note(int pitch, float velocity, int frame);
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
-                 bool playing, const engine::ProcessorSlot&, bool instrument = false) noexcept;
+                 bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
 
 private:
     explicit HostedProcessor(engine::ProcessorKind kind)

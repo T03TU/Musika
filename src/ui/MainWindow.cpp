@@ -107,7 +107,6 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     };
     playlistView.setViewedComponent(&playlist, false);
     playlistView.onScroll = [this] { playlist.repaint(); };
-    mixerView.setViewedComponent(&mixer, false);
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
         &browser, &editorsWorkspace, &fileButton, &playButton, &stopButton, &modeButton,
@@ -313,9 +312,16 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         slot.name = "Basic Synth";
         addInstrument(std::move(slot), false);
     };
-    mixer.onEffects = [this](int bus, juce::Component& anchor) { showEffects(bus, anchor); };
+    mixer.onEffects = [this](int bus, int slot, juce::Component& anchor) { showEffects(bus, slot, anchor); };
     playlist.onEdit = [this] { refreshPatterns(); publishEdit(); };
     mixer.onEdit = [this](bool commit) { publishEdit(commit); };
+    mixer.onSoloChange = [this]
+    {
+        clearMixerSolo.setEnabled(mixer.soloTracks().any());
+        sequencer().publish(project, project.patterns[static_cast<std::size_t>(activePattern)].id, mixer.soloTracks(), projectEpoch);
+    };
+    clearMixerSolo.onClick = [this] { mixer.clearSolo(); };
+    clearMixerSolo.setEnabled(false);
     mixer.onStatus = playlist.onStatus = [this](const juce::String& message) { setStatus(message); };
     rack.onImport = browser.onAddSample = [this](const juce::File& file) { importSample(file); };
     rack.onImportAudio = [this](const juce::File& file) { importAudio(file); };
@@ -393,7 +399,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         refreshRouting();
         refreshChannel();
         resized();
-        mixerView.setViewPosition(mixer.getWidth() - mixerView.getMaximumVisibleWidth(), 0);
+        mixer.revealLastInsert();
         publishEdit();
     };
     cancelExport.onClick = [this] { mediaWorker.request_stop(); setStatus("Cancelling export..."); };
@@ -516,8 +522,8 @@ void MainContentComponent::timerCallback()
     outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
     const auto& palette = theme.colours();
     outputStatus.setColour(juce::Label::textColourId, hasOutput ? palette.signal : palette.accent);
-    if (mixerView.isShowing())
-        mixer.repaint();
+    if (mixer.isShowing())
+        mixer.refreshMeters();
 
     const auto underruns = sequencer().underrunCount();
     if (!exporting && underruns != lastUnderruns)
@@ -583,7 +589,7 @@ void MainContentComponent::selectPattern(int index)
     selectChannel(selectedChannel);
     rack.repaint();
     playlist.repaint();
-    sequencer().publish(project, pattern.id);
+    sequencer().publish(project, pattern.id, mixer.soloTracks(), projectEpoch);
     resized();
 }
 
@@ -799,7 +805,7 @@ void MainContentComponent::publishEdit(bool commit)
         });
         history.commit(project);
     }
-    sequencer().publish(project, pattern.id);
+    sequencer().publish(project, pattern.id, mixer.soloTracks(), projectEpoch);
     updateMoveSequenceControl();
     refreshRack();
     updateTitle();
@@ -814,7 +820,7 @@ void MainContentComponent::updateTitle()
 
 void MainContentComponent::undo(bool redo)
 {
-    if (controlDragging || rack.isEditingMix() || (effectWindow && effectWindow->isEditing()))
+    if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing()))
         return;
     capturePluginState();
     if (!history.canUndo(redo))
@@ -834,6 +840,7 @@ void MainContentComponent::undo(bool redo)
             if (effect.runtime)
                 effect.runtime->restoreState(effect.state);
     ++projectEpoch;
+    mixer.invalidateMenus(false);
     playlist.clearSelection();
     refreshProject(patternId, channelId);
     updateTitle();
@@ -909,6 +916,7 @@ void MainContentComponent::refreshProject(int patternId, int channelId)
     refreshRouting();
     refreshPatterns();
     mixer.refresh();
+    clearMixerSolo.setEnabled(mixer.soloTracks().any());
     selectPattern(activePattern);
     resized();
 }
@@ -927,12 +935,12 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     hydrateProcessors();
     projectFile = file;
     ++projectEpoch;
+    mixer.invalidateMenus(true);
     history.reset(project);
     playlist.clearSelection();
     refreshProject(0, 0);
     rackView.setViewPosition(0, 0);
     playlistView.setViewPosition(0, 0);
-    mixerView.setViewPosition(0, 0);
     pianoView.setViewPosition(0, (127 - rackStepPitch) * PianoRollComponent::rowHeight - 75);
     updateTitle();
 

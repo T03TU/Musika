@@ -2,9 +2,17 @@
 
 #include "Project.h"
 #include <atomic>
+#include <bitset>
 
 namespace musika::engine
 {
+using SoloTracks = std::bitset<maxBusCount>;
+
+struct StereoPeak
+{
+    float left {}, right {};
+};
+
 struct PlaybackEvent
 {
     double beat {};
@@ -41,7 +49,7 @@ struct PlaybackAudioClip
 
 struct PlaybackSnapshot
 {
-    PlaybackSnapshot(const Project& project, int activePatternId);
+    PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t mixerGeneration);
 
     double bpm;
     double patternEnd {};
@@ -54,6 +62,9 @@ struct PlaybackSnapshot
     std::vector<PlaybackChannel> channels;
     std::vector<Bus> buses;
     std::vector<int> busOrder;
+    std::array<std::vector<Send>, maxBusCount> audibleSends;
+    SoloTracks directInputs, activeBuses;
+    std::uint64_t mixerGeneration;
 };
 
 class Sequencer
@@ -61,7 +72,7 @@ class Sequencer
 public:
     Sequencer();
     ~Sequencer();
-    void publish(const Project& project, int activePatternId);
+    void publish(const Project& project, int activePatternId, SoloTracks solo = {}, std::uint64_t mixerGeneration = 0);
     void collectRetired();
     void togglePlay() noexcept;
     void stop() noexcept;
@@ -75,6 +86,7 @@ public:
     bool isSongMode() const noexcept { return (command.load() & songBit) != 0; }
     double position() const noexcept { return displayBeat.load(); }
     float meter(int bus) const noexcept;
+    StereoPeak stereoMeter(int bus) const noexcept;
     unsigned underrunCount() const noexcept { return underruns.load(std::memory_order_relaxed); }
 
 private:
@@ -107,7 +119,8 @@ private:
     std::atomic<float> outputGain { 1.0f };
     juce::SmoothedValue<float> smoothedOutputGain { 1.0f };
     std::atomic<unsigned> underruns {};
-    std::array<std::atomic<float>, maxBusCount> meters {};
+    struct Meter { std::atomic<float> left {}, right {}; };
+    std::array<Meter, maxBusCount> meters {};
     std::array<Voice, 128> voices {};
     std::unique_ptr<MixBlock> clipMix;
     std::size_t activeVoices {}, nextVoice {};

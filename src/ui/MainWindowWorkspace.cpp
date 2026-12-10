@@ -106,10 +106,9 @@ void MainContentComponent::setupWorkspace()
             playlistView.setBounds(area);
             playlist.fit();
         });
-    addPane(Pane::mixer, { { &addInsert, 85 } }, { &mixerView }, [this](juce::Rectangle<int> area)
+    addPane(Pane::mixer, { { &addInsert, 85 }, { &clearMixerSolo, 93 } }, { &mixer }, [this](juce::Rectangle<int> area)
     {
-        mixerView.setBounds(area);
-        fillViewport(mixer, mixerView, mixer.contentWidth(), 172);
+        mixer.setBounds(area);
     });
 
     editorsWorkspace.onLayoutChanged = [this]

@@ -81,13 +81,13 @@ void EffectDSP::prepare(double sampleRate, int maxBlockFrames)
     }
 }
 
-void EffectDSP::process(float* left, float* right, int frames, double bpm, const ProcessorSlot& slot) noexcept
+void EffectDSP::process(float* left, float* right, int frames, double bpm, const ProcessorSlot& slot, DetectorInput detector) noexcept
 {
     const juce::ScopedNoDenormals guard;
     if (!slot.parameters)
     {
         firstBlock = true;
-        processLegacy(left, right, frames, slot);
+        processLegacy(left, right, frames, slot, detector);
         return;
     }
 
@@ -96,7 +96,7 @@ void EffectDSP::process(float* left, float* right, int frames, double bpm, const
     {
         case ProcessorKind::equalizer:
         case ProcessorKind::filter: processFilter(left, right, frames, p, slot.mix); break;
-        case ProcessorKind::compressor: processCompressor(left, right, frames, p, slot.mix); break;
+        case ProcessorKind::compressor: processCompressor(left, right, frames, p, slot.mix, detector); break;
         case ProcessorKind::delay: processDelay(left, right, frames, p, slot.mix, bpm); break;
         case ProcessorKind::reverb: processReverb(left, right, frames, p, slot.mix); break;
         default: break;
@@ -155,7 +155,8 @@ void EffectDSP::processFilter(float* left, float* right, int frames, const Effec
     }
 }
 
-void EffectDSP::processCompressor(float* left, float* right, int frames, const EffectParameters& p, float mix) noexcept
+void EffectDSP::processCompressor(float* left, float* right, int frames, const EffectParameters& p, float mix,
+                                  DetectorInput detector) noexcept
 {
     const float attack = static_cast<float>(std::exp(-1000.0 / (rate * p[compressor::attack])));
     const float release = static_cast<float>(std::exp(-1000.0 / (rate * p[compressor::release])));
@@ -170,7 +171,7 @@ void EffectDSP::processCompressor(float* left, float* right, int frames, const E
     auto minimumGain = 1.0f;
     for (int i = 0; i < frames; ++i)
     {
-        const auto peak = std::max(std::abs(left[i]), std::abs(right[i]));
+        const auto peak = detector.peak(i, left[i], right[i]);
         const auto target = compressorGainDb(gainToDb(peak), p);
         gainDb = std::lerp(target, gainDb, target < gainDb ? attack : release);
         makeupGain = std::lerp(makeupGain, makeup, static_cast<float>(smoothing));
@@ -267,7 +268,7 @@ void EffectDSP::processReverb(float* left, float* right, int frames, const Effec
     }
 }
 
-void EffectDSP::processLegacy(float* left, float* right, int frames, const ProcessorSlot& slot) noexcept
+void EffectDSP::processLegacy(float* left, float* right, int frames, const ProcessorSlot& slot, DetectorInput detector) noexcept
 {
     const auto amount = slot.amount;
     const auto mix = slot.mix;
@@ -305,7 +306,7 @@ void EffectDSP::processLegacy(float* left, float* right, int frames, const Proce
         float maximum = 0.0f;
         for (int i = 0; i < frames; ++i)
         {
-            const auto peak = std::max(std::abs(left[i]), std::abs(right[i]));
+            const auto peak = detector.peak(i, left[i], right[i]);
             envelope = peak + (peak > envelope ? attack : release) * (envelope - peak);
             const auto gain = 1.0f + (legacyCompressorGain(envelope, amount) - 1.0f) * mix;
             left[i] *= gain;

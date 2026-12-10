@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace musika::engine
 {
@@ -46,8 +47,146 @@ struct Stereo
         right *= gain * (1.0f + std::min(0.0f, mix.pan));
     }
 
-    float peak() const noexcept { return std::max(std::abs(left), std::abs(right)); }
 };
+
+struct TrackEqualizer
+{
+    struct Section
+    {
+        Biquad coefficients;
+        std::array<double, 2> z1 {}, z2 {};
+
+        float process(float input, std::size_t channel) noexcept
+        {
+            const auto out = coefficients.b0 * input + z1[channel];
+            z1[channel] = coefficients.b1 * input - coefficients.a1 * out + z2[channel];
+            z2[channel] = coefficients.b2 * input - coefficients.a2 * out;
+            return static_cast<float>(out);
+        }
+    };
+
+    void process(float* left, float* right, int frames, const std::optional<EffectParameters>& settings, double rate) noexcept
+    {
+        if (parameters != settings || sampleRate != rate)
+        {
+            if (!settings || !parameters || sampleRate != rate)
+                sections = {};
+            parameters = settings;
+            sampleRate = rate;
+            if (settings)
+                for (int band = 0; band < 3; ++band)
+                {
+                    auto& section = sections[static_cast<std::size_t>(band)];
+                    if ((*settings)[eq::frequency(band) + 1] == 0.0f)
+                        section = {};
+                    else
+                        section.coefficients = trackEqualizerBand(*settings, band, rate);
+                }
+        }
+        if (!settings)
+            return;
+        for (int band = 0; band < 3; ++band)
+            if ((*settings)[eq::frequency(band) + 1] != 0.0f)
+            {
+                auto& section = sections[static_cast<std::size_t>(band)];
+                for (int frame = 0; frame < frames; ++frame)
+                {
+                    left[frame] = section.process(left[frame], 0);
+                    right[frame] = section.process(right[frame], 1);
+                }
+            }
+    }
+
+    std::array<Section, 3> sections;
+    std::optional<EffectParameters> parameters;
+    double sampleRate {};
+};
+
+void prepareMixer(PlaybackSnapshot& snapshot, SoloTracks solo)
+{
+    auto& order = snapshot.busOrder;
+    auto& buses = snapshot.buses;
+    std::array<SoloTracks, maxBusCount> incoming, routes;
+    for (const auto index : order)
+    {
+        const auto bus = static_cast<std::size_t>(index);
+        for (const auto& send : buses[bus].sends)
+            if (!send.sidechain)
+                incoming[static_cast<std::size_t>(send.destination)].set(bus);
+        for (auto& effect : buses[bus].effects)
+            if (effect.kind != ProcessorKind::compressor || !hasSidechain(buses, effect.sidechainSource, index))
+                effect.sidechainSource = -1;
+    }
+    solo.reset(0);
+    for (auto bus = buses.size(); bus < solo.size(); ++bus)
+        solo.reset(bus);
+
+    if (solo.none())
+    {
+        snapshot.directInputs.set();
+        snapshot.activeBuses.set();
+    }
+    else
+    {
+        const auto includeInputs = [&](std::size_t bus, SoloTracks& mask)
+        {
+            mask |= incoming[bus];
+            for (const auto index : order)
+                if (incoming[bus][static_cast<std::size_t>(index)])
+                    routes[static_cast<std::size_t>(index)].set(bus);
+        };
+        auto upstream = solo;
+        auto downstream = solo;
+        for (auto it = order.rbegin(); it != order.rend(); ++it)
+        {
+            const auto bus = static_cast<std::size_t>(*it);
+            if (upstream[bus])
+                includeInputs(bus, upstream);
+        }
+        for (const auto index : order)
+        {
+            const auto bus = static_cast<std::size_t>(index);
+            if (downstream[bus])
+                for (const auto& send : buses[bus].sends)
+                    if (!send.sidechain)
+                    {
+                        const auto target = static_cast<std::size_t>(send.destination);
+                        downstream.set(target);
+                        routes[bus].set(target);
+                    }
+        }
+
+        const auto program = upstream | downstream;
+        auto active = program;
+        auto direct = upstream;
+        for (auto it = order.rbegin(); it != order.rend(); ++it)
+        {
+            const auto bus = static_cast<std::size_t>(*it);
+            if (!active[bus])
+                continue;
+            // Key-only tracks need their inputs but never open additional sends into the audible mix.
+            if (!program[bus])
+            {
+                direct.set(bus);
+                includeInputs(bus, active);
+            }
+            if (!buses[bus].bypassEffects)
+                for (const auto& effect : buses[bus].effects)
+                    if (effect.runtime && !effect.bypass && effect.sidechainSource >= 0)
+                        active.set(static_cast<std::size_t>(effect.sidechainSource));
+        }
+        snapshot.directInputs = direct;
+        snapshot.activeBuses = active;
+    }
+
+    for (const auto index : order)
+    {
+        const auto bus = static_cast<std::size_t>(index);
+        for (const auto& send : buses[bus].sends)
+            if (!send.sidechain && (solo.none() || routes[bus][static_cast<std::size_t>(send.destination)]))
+                snapshot.audibleSends[bus].push_back(send);
+    }
+}
 }
 
 struct Sequencer::MixBlock
@@ -60,6 +199,7 @@ struct Sequencer::MixBlock
         double offset {};
     };
     std::array<Plane, maxBusCount> left {}, right {};
+    std::array<TrackEqualizer, maxBusCount> equalizers;
     std::array<Cursor, maxClips> patterns;
     Plane instrumentLeft {}, instrumentRight {};
 };
@@ -83,8 +223,8 @@ std::shared_ptr<const Sample> makeTone()
     return tone;
 }
 
-PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId)
-    : bpm(project.bpm), buses(project.buses)
+PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t generation)
+    : bpm(project.bpm), buses(project.buses), mixerGeneration(generation)
 {
     if (!routingOrder(buses, busOrder))
     {
@@ -92,6 +232,7 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId)
         buses.front().sends.clear();
         busOrder = { 0 };
     }
+    prepareMixer(*this, solo);
 
     const auto destination = [this](int index) { return juce::isPositiveAndBelow(index, static_cast<int>(buses.size())) ? index : 0; };
     for (const auto& channel : project.channels)
@@ -151,10 +292,10 @@ Sequencer::~Sequencer()
     collectRetired();
 }
 
-void Sequencer::publish(const Project& project, int activePatternId)
+void Sequencer::publish(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t generation)
 {
     collectRetired();
-    delete pending.exchange(new PlaybackSnapshot(project, activePatternId));
+    delete pending.exchange(new PlaybackSnapshot(project, activePatternId, solo, generation));
 }
 
 void Sequencer::collectRetired()
@@ -208,7 +349,16 @@ void Sequencer::setSongMode(bool song) noexcept
 
 float Sequencer::meter(int bus) const noexcept
 {
-    return juce::isPositiveAndBelow(bus, maxBusCount) ? meters[static_cast<std::size_t>(bus)].load() : 0.0f;
+    const auto peak = stereoMeter(bus);
+    return std::max(peak.left, peak.right);
+}
+
+StereoPeak Sequencer::stereoMeter(int bus) const noexcept
+{
+    if (!juce::isPositiveAndBelow(bus, maxBusCount))
+        return {};
+    const auto& meter = meters[static_cast<std::size_t>(bus)];
+    return { meter.left.load(std::memory_order_relaxed), meter.right.load(std::memory_order_relaxed) };
 }
 
 void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double elapsedBeats, int frame) noexcept
@@ -260,6 +410,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 {
     if (frames <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0.0)
         return;
+    const juce::ScopedNoDenormals noDenormals;
 
     // Snapshot destruction stays with the publisher, even when audio is stopped.
     if (retired.load() == nullptr)
@@ -282,6 +433,15 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             if (current == nullptr || !std::equal(current->channels.begin(), current->channels.end(),
                                                   next->channels.begin(), next->channels.end(), sameInstrument))
                 panicMidi = true;
+            if (current == nullptr || current->mixerGeneration != next->mixerGeneration)
+            {
+                clipMix->equalizers = {};
+                for (auto& meter : meters)
+                {
+                    meter.left.store(0.0f, std::memory_order_relaxed);
+                    meter.right.store(0.0f, std::memory_order_relaxed);
+                }
+            }
             auto* previous = current;
             current = next;
             retired.store(previous);
@@ -367,7 +527,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         }
 
     bool missed = false;
-    std::array<float, maxBusCount> peaks {};
+    std::array<StereoPeak, maxBusCount> peaks {};
     const auto busCount = current == nullptr ? 0 : current->buses.size();
     for (int offset = 0; offset < frames; offset += blockFrames)
     {
@@ -425,6 +585,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 const auto sourceFrame = static_cast<double>(audio.clip.sourceStart)
                     + std::max(0.0, beat + startFrame * step - audio.start) * 60.0 / current->bpm * sourceRate;
                 const auto bus = static_cast<std::size_t>(audio.clip.destination);
+                if (!current->directInputs[bus])
+                    continue;
                 if (!audio.stream->mix(clipMix->left[bus].data() + startFrame, clipMix->right[bus].data() + startFrame,
                                        endFrame - startFrame, sourceFrame, sourceRate / sampleRate, audio.clip))
                     missed = true;
@@ -496,8 +658,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                                    interpolate(audio.getNumChannels() - 1, voice.rightGain) };
                     level.apply(channel.mix);
                     const auto bus = static_cast<std::size_t>(channel.destination);
-                    clipMix->left[bus][frame] += level.left;
-                    clipMix->right[bus][frame] += level.right;
+                    if (current->directInputs[bus])
+                    {
+                        clipMix->left[bus][frame] += level.left;
+                        clipMix->right[bus][frame] += level.right;
+                    }
                     voice.position += voice.increment;
                     voice.remainingBeats -= step;
                     ++i;
@@ -524,6 +689,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     processor->process(left.data(), right.data(), count, sampleRate, current->bpm,
                                        blockBeat, playing, channel.instrument, true);
                     const auto bus = static_cast<std::size_t>(channel.destination);
+                    if (!current->directInputs[bus])
+                        continue;
                     for (int frame = 0; frame < activeFrames; ++frame)
                     {
                         Stereo signal { left[frame], right[frame] };
@@ -536,29 +703,57 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             for (const auto index : current->busOrder)
             {
                 const auto bus = static_cast<std::size_t>(index);
+                if (!current->activeBuses[bus] || activeFrames == 0)
+                    continue;
                 auto& left = clipMix->left[bus];
                 auto& right = clipMix->right[bus];
                 const auto& settings = current->buses[bus];
-                for (const auto& effect : settings.effects)
-                    if (effect.runtime && !effect.bypass && activeFrames > 0)
+                if (settings.swapStereo)
+                    std::swap_ranges(left.begin(), left.begin() + activeFrames, right.begin());
+                if (settings.invertPolarity)
+                    for (int frame = 0; frame < activeFrames; ++frame)
                     {
-                        effect.runtime->beginMidi(false);
-                        effect.runtime->process(left.data(), right.data(), activeFrames, sampleRate, current->bpm,
-                                                blockBeat, playing, effect);
+                        left[frame] = -left[frame];
+                        right[frame] = -right[frame];
                     }
+                if (!settings.bypassEffects)
+                    for (const auto& effect : settings.effects)
+                        if (effect.runtime && !effect.bypass)
+                        {
+                            plugins::DetectorInput detector;
+                            if (effect.sidechainSource >= 0)
+                            {
+                                const auto source = static_cast<std::size_t>(effect.sidechainSource);
+                                detector = { clipMix->left[source].data(), clipMix->right[source].data() };
+                            }
+                            effect.runtime->beginMidi(false);
+                            effect.runtime->process(left.data(), right.data(), activeFrames, sampleRate, current->bpm,
+                                                    blockBeat, playing, effect, false, detector);
+                        }
+                clipMix->equalizers[bus].process(left.data(), right.data(), activeFrames, settings.trackEQ, sampleRate);
+                const auto gain = settings.muted ? 0.0f : settings.gain;
+                const auto angle = (settings.pan + 1.0f) * (std::numbers::pi_v<float> / 4.0f);
+                const auto leftGain = gain * (settings.circularPan ? std::max(0.0f, std::cos(angle)) : 1.0f - std::max(0.0f, settings.pan));
+                const auto rightGain = gain * (settings.circularPan ? std::sin(angle) : 1.0f + std::min(0.0f, settings.pan));
                 for (int frame = 0; frame < activeFrames; ++frame)
                 {
-                    Stereo signal { left[frame], right[frame] };
-                    signal.apply(settings);
-                    peaks[bus] = std::max(peaks[bus], signal.peak());
-                    left[frame] = signal.left;
-                    right[frame] = signal.right;
-                    for (const auto& send : settings.sends)
+                    if (settings.stereoWidth != 1.0f)
                     {
-                        const auto destination = static_cast<std::size_t>(send.destination);
-                        clipMix->left[destination][frame] += signal.left * send.gain;
-                        clipMix->right[destination][frame] += signal.right * send.gain;
+                        const auto mid = 0.5f * (left[frame] + right[frame]);
+                        const auto side = 0.5f * (left[frame] - right[frame]) * settings.stereoWidth;
+                        left[frame] = mid + side;
+                        right[frame] = mid - side;
                     }
+                    left[frame] *= leftGain;
+                    right[frame] *= rightGain;
+                    peaks[bus].left = std::max(peaks[bus].left, std::abs(left[frame]));
+                    peaks[bus].right = std::max(peaks[bus].right, std::abs(right[frame]));
+                }
+                for (const auto& send : current->audibleSends[bus])
+                {
+                    const auto destination = static_cast<std::size_t>(send.destination);
+                    juce::FloatVectorOperations::addWithMultiply(clipMix->left[destination].data(), left.data(), send.gain, activeFrames);
+                    juce::FloatVectorOperations::addWithMultiply(clipMix->right[destination].data(), right.data(), send.gain, activeFrames);
                 }
             }
         }
@@ -595,8 +790,15 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         underruns.fetch_add(1, std::memory_order_relaxed);
 
     const auto decay = static_cast<float>(std::exp(-static_cast<double>(frames) / (sampleRate * 0.2)));
+    const auto update = [decay](auto& meter, float peak, bool active)
+    {
+        meter.store(active ? std::max(peak, meter.load(std::memory_order_relaxed) * decay) : 0.0f, std::memory_order_relaxed);
+    };
     for (std::size_t bus = 0; bus < meters.size(); ++bus)
-        meters[bus].store(bus < busCount ? std::max(peaks[bus], meters[bus].load() * decay) : 0.0f);
+    {
+        update(meters[bus].left, peaks[bus].left, bus < busCount);
+        update(meters[bus].right, peaks[bus].right, bus < busCount);
+    }
     if ((command.load() & ~(playingBit | songBit)) == (requested & ~(playingBit | songBit)))
         displayBeat.store(beat);
 }

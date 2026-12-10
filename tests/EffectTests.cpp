@@ -25,6 +25,46 @@ ProcessorSlot effect(ProcessorKind kind)
     return slot;
 }
 
+TEST_CASE("Track EQ shelves surround the bell and come after insert compression")
+{
+    auto settings = defaultEffectParameters(ProcessorKind::equalizer);
+    settings[1] = settings[7] = 6.0f;
+    const auto low = trackEqualizerBand(settings, 0, rate);
+    const auto high = trackEqualizerBand(settings, 2, rate);
+    CHECK(low.magnitude(5.0, rate) == Approx(std::pow(10.0, 6.0 / 20.0)).margin(0.01));
+    CHECK(low.magnitude(10000.0, rate) == Approx(1.0).margin(0.01));
+    CHECK(high.magnitude(5.0, rate) == Approx(1.0).margin(0.01));
+    CHECK(high.magnitude(22000.0, rate) == Approx(std::pow(10.0, 6.0 / 20.0)).margin(0.01));
+    settings[4] = -3.0f;
+    CHECK(trackEqualizerBand(settings, 1, rate).magnitude(1000.0, rate) == Approx(std::pow(10.0, -3.0 / 20.0)));
+
+    Project project;
+    auto signal = std::make_shared<Sample>();
+    signal->sampleRate = rate;
+    signal->audio.setSize(1, 8192);
+    std::fill_n(signal->audio.getWritePointer(0), 8192, 0.25f);
+    project.addChannel("DC test signal", {}, signal);
+    project.channels.front().mix.gain = 1.0f;
+    project.channels.front().destination = 1;
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+    auto& bus = project.buses[1];
+    const auto play = [&]
+    {
+        bus.effects = { effect(ProcessorKind::compressor) };
+        Sequencer sequencer;
+        sequencer.publish(project, 1);
+        sequencer.togglePlay();
+        juce::AudioBuffer<float> audio(2, 8192);
+        sequencer.render(audio.getArrayOfWritePointers(), 2, 8192, rate);
+        return audio.getSample(0, 8191);
+    };
+    const auto original = play();
+    bus.trackEQ = defaultEffectParameters(ProcessorKind::equalizer);
+    CHECK(play() == original);
+    (*bus.trackEQ)[1] = 6.0f;
+    CHECK(play() == Approx(original * std::pow(10.0, 6.0 / 20.0)).margin(0.0005));
+}
+
 void render(ProcessorSlot& slot, juce::AudioBuffer<float>& audio, double bpm = 120.0)
 {
     for (int offset = 0; offset < audio.getNumSamples(); offset += HostedProcessor::blockSize)
