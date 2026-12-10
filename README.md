@@ -31,4 +31,19 @@ ctest --test-dir build -C Debug --output-on-failure
 & .\build\Musika_artefacts\Debug\Musika.exe
 ```
 
+## Build the Windows installer
+
+Install [NSIS](https://nsis.sourceforge.io/Download) on the build machine or extract its portable ZIP. Run the following from the repository root in PowerShell. Adjust the path to your copy of `makensis.exe`.
+
+```powershell
+$nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -D MUSIKA_BUILD_INSTALLER=ON "-DMUSIKA_MAKENSIS=$nsis"
+cmake --build build --config Release --target MusikaInstaller
+Get-FileHash .\out\installer\Musika-0.5.0-Windows-x64-Setup.exe -Algorithm SHA256
+```
+
+CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`. The setup executable is unsigned.
+
+Run Setup on Windows 10 or 11 x64. It installs offline under `%LOCALAPPDATA%\Programs\Musika` for the current Windows user without administrator privileges. Launch Musika from the Start menu. Close Musika before running Setup again to update it or removing it through **Settings → Apps**. The uninstaller removes the installed files, Start menu shortcut, and installer-owned project file registration. Projects, samples, and app settings are kept.
+
 See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [Browser specification](docs/BROWSER_SPEC.md) for its architecture and sidecar format, the [Hexion specification](docs/HEXION_SYNTH_SPEC.md) for synthesizer controls and DSP, and the [changelog](CHANGELOG.md) for release history. Automation, direct Song-mode recording, and time-stretching are future milestones.

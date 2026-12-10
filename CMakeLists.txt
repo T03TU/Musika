@@ -199,3 +199,8 @@ include(CTest)
 list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
 include(Catch)
 catch_discover_tests(MusikaTests)
+
+option(MUSIKA_BUILD_INSTALLER "Enable the Windows x64 MusikaInstaller target" OFF)
+if(MUSIKA_BUILD_INSTALLER)
+    include(cmake/WindowsInstaller.cmake)
+endif()
