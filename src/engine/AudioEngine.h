@@ -2,6 +2,7 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "Sequencer.h"
+#include "LiveMidi.h"
 
 namespace musika::engine
 {
@@ -13,6 +14,7 @@ public:
     void shutdown();
     juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager; }
     Sequencer& getSequencer() noexcept { return sequencer; }
+    LiveMidi& getLiveMidi() noexcept { return midi; }
 
 private:
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const*, int, int,
@@ -21,6 +23,7 @@ private:
     void audioDeviceStopped() override;
 
     juce::AudioDeviceManager deviceManager;
+    LiveMidi midi;
     Sequencer sequencer;
     double sampleRate { 44100.0 };
 };

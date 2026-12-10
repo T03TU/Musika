@@ -2,6 +2,7 @@
 
 #include "Pattern.h"
 #include "EffectParameters.h"
+#include "MidiMapping.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <memory>
@@ -152,6 +153,8 @@ struct Project
     std::vector<AudioAsset> assets;
     std::vector<Clip> clips;
     std::vector<Bus> buses = std::vector<Bus>(defaultBusCount);
+    std::vector<MidiRoute> midiRoutes;
+    std::vector<MidiLink> midiLinks;
     juce::StringArray lanes { "Lane 1", "Lane 2", "Lane 3", "Lane 4", "Lane 5", "Lane 6" };
 
     int addChannel(const juce::String& name, const juce::File& file, std::shared_ptr<const Sample> sample)

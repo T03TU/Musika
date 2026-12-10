@@ -148,24 +148,7 @@ public:
         const auto colour = primary ? palette.accent.contrasting() : button.getToggleState() ? palette.accent : palette.text;
         g.setColour(colour.withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.45f));
         g.setFont(workspace::font(nav ? 14.0f : 13.0f, primary || nav ? juce::Font::bold : juce::Font::plain));
-        auto area = button.getLocalBounds().reduced(nav ? 12 : 4, 2);
-        if (primary && (button.getButtonText() == "Play" || button.getButtonText() == "Pause"))
-        {
-            const auto symbol = area.removeFromLeft(18).toFloat();
-            const float x = symbol.getX() + 6.0f;
-            const float y = symbol.getCentreY();
-            if (button.getButtonText() == "Play")
-            {
-                juce::Path triangle;
-                triangle.addTriangle(x, y - 5.0f, x, y + 5.0f, x + 8.0f, y);
-                g.fillPath(triangle);
-            }
-            else
-            {
-                g.fillRect(x, y - 5.0f, 2.5f, 10.0f);
-                g.fillRect(x + 5.0f, y - 5.0f, 2.5f, 10.0f);
-            }
-        }
+        const auto area = button.getLocalBounds().reduced(nav ? 12 : 4, 2);
         g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
     }
 

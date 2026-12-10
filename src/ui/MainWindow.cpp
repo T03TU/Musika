@@ -81,6 +81,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 
     setLookAndFeel(&theme);
     loadWorkspaceSettings();
+    applyMidiScale();
     applyWorkspaceTheme();
     updateOutputVolume();
     outputVolume.onValueChange = [this]
@@ -111,6 +112,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     for (auto* component : std::initializer_list<juce::Component*> {
         &browser, &editorsWorkspace, &fileButton, &playButton, &stopButton, &modeButton,
         &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
+        &typingPiano, &typingOptions, &midiActivity, &recordNotes, &midiMappings,
         &channelPicker, &routing, &mute, &gain, &pan, &relink, &sampleStatus, &status,
         &bars, &cancelExport, &workspaceButton, &inspectorTitle, &outputStatus, &settingsButton, &libraryPanel,
         &channelPanel, &routingTitle, &outputVolume, &maximiseEditor })
@@ -126,7 +128,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     }
 
     newPattern.setButtonText("+ Pattern");
-    settingsButton.onClick = [this] { showWorkspaceSettings(); };
+    settingsButton.onClick = [this] { showSettings(SettingsPage::workspace); };
     maximiseEditor.onClick = [this] { editorsWorkspace.toggleMaximise(); };
     libraryPanel.onClick = [this] { togglePanel(libraryExpanded); };
     channelPanel.onClick = [this] { togglePanel(channelExpanded); };
@@ -148,19 +150,41 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         if (audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr)
             setStatus("No audio output. Choose a device in Audio Settings.");
         else
+        {
+            if (sequencer().isPlaying())
+                finishRecording();
+            disarmStepEntry();
             sequencer().togglePlay();
+        }
     };
     stopButton.onClick = [this]
     {
+        finishRecording();
+        audioEngine.getLiveMidi().reset();
+        if (stepEntry.isArmed())
+            seekStepEntry(0);
         sequencer().stop();
         browser.stopPreview();
     };
     modeButton.onClick = [this]
     {
+        finishRecording();
+        disarmStepEntry();
         sequencer().setSongMode(!sequencer().isSongMode());
-        modeButton.setButtonText(sequencer().isSongMode() ? "Song mode" : "Pattern mode");
+        updateTransport();
     };
-    audioButton.onClick = [this] { showAudioSettings(); };
+    audioButton.onClick = [this] { showSettings(SettingsPage::audio); };
+    typingPiano.onClick = [this] { toggleTypingPiano(); };
+    typingOptions.onClick = [this] { showTypingOptions(); };
+    stepEntryButton.onClick = [this] { toggleStepEntry(); };
+    stepBack.onClick = [this] { navigateStepEntry(false); };
+    stepForward.onClick = [this] { navigateStepEntry(true); };
+    recordNotes.onClick = [this] { toggleRecording(); };
+    midiMappings.onClick = [this] { showMidiMappings(); };
+    stepEntryButton.setTooltip("Enter notes and chords with the transport stopped.");
+    stepBack.setTooltip("Move the step cursor back one step. Numpad /");
+    stepForward.setTooltip("Insert a rest or extend held notes. Numpad *");
+    refreshStepEntry();
     configureSlider(bpm, "BPM", 20.0, 999.0, 0.1);
     configureSlider(gain, "Gain", 0.0, 1.25, 0.01);
     configureSlider(pan, "Pan", -1.0, 1.0, 0.01);
@@ -335,13 +359,22 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     rack.onRelinkAudio = playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
     playlist.onSeek = [this](double beat)
     {
+        finishRecording();
         sequencer().seek(beat, true);
         updateTransport();
     };
-    piano.onSeek = rack.onSeek = [this](double beat)
+    rack.onSeek = [this](double beat)
     {
+        finishRecording();
         sequencer().seek(beat, false);
         updateTransport();
+    };
+    piano.onSeek = [this](double beat)
+    {
+        if (stepEntry.isArmed())
+            seekStepEntry(toTicks(beat));
+        else
+            rack.onSeek(beat);
     };
     for (int i = 1; i <= maxPatternBars; ++i)
         bars.addItem(juce::String(i) + (i == 1 ? " bar" : " bars"), i);
@@ -383,6 +416,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         };
     };
     configureSnap(pianoSnap, piano.snap, piano, "Piano Roll snap");
+    pianoSnap.onChange = [this, change = std::move(pianoSnap.onChange)]
+    {
+        change();
+        if (const auto tick = stepEntry.position())
+            seekStepEntry(*tick);
+    };
     configureSnap(playlistSnap, playlist.snap, playlist, "Playlist snap");
     configureZoom(pianoZoom, piano.pixelsPerBeat, 115, "Piano Roll zoom");
     configureZoom(playlistZoom, playlist.pixelsPerBar, 108, "Playlist zoom");
@@ -419,12 +458,21 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     replaceProject({});
     sequencer().setSongMode(true);
     updateWorkspaceNavigation();
+    juce::Desktop::getInstance().addFocusChangeListener(this);
     startTimerHz(30);
 }
 
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    if (auto* window = settingsWindow.getComponent())
+    {
+        window->setContentOwned(nullptr, false);
+        window->setLookAndFeel(nullptr);
+        window->exitModalState(0);
+    }
+    juce::Desktop::getInstance().removeFocusChangeListener(this);
+    audioEngine.getLiveMidi().reset();
     effectWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
@@ -507,6 +555,19 @@ void MainContentComponent::updatePianoControls()
 
 void MainContentComponent::timerCallback()
 {
+    drainRecording();
+    if (recording && audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr)
+        finishRecording();
+    if (stepEntry.isArmed() && (sequencer().isPlaying() || sequencer().isSongMode() || !piano.isShowing()))
+        disarmStepEntry();
+    if (piano.isEditing() && !stepEntry.pending().empty())
+        seekStepEntry(*stepEntry.position());
+    releaseTypingKeys(!canPlayTypingKeys(getCurrentlyFocusedComponent()));
+    drainMidiInput();
+    flushMidiControlChanges(false);
+    const auto mapped = juce::Time::getMillisecondCounterHiRes() - lastMappedControl < 450.0;
+    midiActivity.setText(mapped ? midiMappingStatus : audioEngine.getLiveMidi().activeRecently() ? "MIDI activity" : "MIDI idle",
+                         juce::dontSendNotification);
     sequencer().collectRetired();
     prepareProcessorRates();
     if (effectWindow && !effectWindow->isVisible())
@@ -538,9 +599,10 @@ void MainContentComponent::updateTransport()
     const bool playing = sequencer().isPlaying();
     const bool song = sequencer().isSongMode();
     const double beat = sequencer().position();
-    playButton.setButtonText(playing ? "Pause" : "Play");
+    using Icon = WorkspaceIconButton::Icon;
+    playButton.setPresentation(playing ? Icon::pause : Icon::play, playing ? "Pause" : "Play");
     playButton.setToggleState(playing, juce::dontSendNotification);
-    modeButton.setButtonText(song ? "Song mode" : "Pattern mode");
+    modeButton.setPresentation(song ? Icon::songMode : Icon::patternMode, song ? "Song mode" : "Pattern mode");
     position.setText(juce::String(static_cast<int>(beat / 4.0) + 1) + " : "
                      + juce::String(static_cast<int>(beat) % 4 + 1), juce::dontSendNotification);
     playlist.playhead = song ? beat : -1.0;
@@ -580,10 +642,13 @@ void MainContentComponent::selectPattern(int index)
 {
     if (!juce::isPositiveAndBelow(index, static_cast<int>(project.patterns.size())))
         return;
+    finishRecording();
     rack.cancelInteraction();
     activePattern = index;
     const auto& pattern = project.patterns[static_cast<std::size_t>(index)];
     workingPattern = pattern.data;
+    if (stepEntry.isArmed())
+        seekStepEntry(0);
     bars.setSelectedId(workingPattern.getBars(), juce::dontSendNotification);
     playlist.patternId = pattern.id;
     selectChannel(selectedChannel);
@@ -648,7 +713,12 @@ void MainContentComponent::renamePattern()
 
 void MainContentComponent::selectChannel(int index)
 {
+    if (index != selectedChannel)
+        finishRecording();
     selectedChannel = juce::isPositiveAndBelow(index, static_cast<int>(project.channels.size())) ? index : -1;
+    audioEngine.getLiveMidi().setTarget(selectedChannel < 0 ? 0 : project.channels[static_cast<std::size_t>(selectedChannel)].id);
+    if (const auto tick = stepEntry.position())
+        seekStepEntry(*tick);
     rack.selectChannel(selectedChannel);
     refreshRack();
     piano.setChannelIndex(selectedChannel);
@@ -751,6 +821,7 @@ void MainContentComponent::updateChannelMix()
 
 void MainContentComponent::changePatternLength()
 {
+    finishRecording();
     const auto length = bars.getSelectedId();
     const auto id = project.patterns[static_cast<std::size_t>(activePattern)].id;
     const auto exceedsTimeline = std::any_of(project.clips.begin(), project.clips.end(), [id, length](const auto& clip)
@@ -822,9 +893,13 @@ void MainContentComponent::undo(bool redo)
 {
     if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing()))
         return;
+    finishRecording();
+    flushMidiControlChanges(true);
     capturePluginState();
     if (!history.canUndo(redo))
         return;
+    disarmStepEntry();
+    audioEngine.getLiveMidi().reset();
 
     const auto patternId = project.patterns[static_cast<std::size_t>(activePattern)].id;
     const auto channelId = selectedChannel >= 0 ? project.channels[static_cast<std::size_t>(selectedChannel)].id : 0;
@@ -854,13 +929,23 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
     const bool inPiano = activePane == Pane::piano;
     if (inPiano && piano.isEditing())
         return false;
+    if (handleMidiKey(key))
+        return true;
     if (inPiano && key == juce::KeyPress::escapeKey)
     {
         piano.clearSelection();
         return true;
     }
     const auto shortcut = normaliseShortcut(key);
-    const auto binding = std::find(keyBindings.begin(), keyBindings.end(), shortcut);
+    auto binding = std::find(keyBindings.begin(), keyBindings.end(), shortcut);
+    const auto split = keyBindings.begin() + static_cast<std::size_t>(Shortcut::splitNotes);
+    if (typingPiano.getToggleState() && *split == juce::KeyPress('S'))
+    {
+        if (binding == split)
+            return inPiano;
+        if (binding == keyBindings.end() && shortcut == juce::KeyPress('S', juce::ModifierKeys::shiftModifier, 0))
+            binding = split;
+    }
     if (binding == keyBindings.end())
         return false;
     switch (static_cast<Shortcut>(binding - keyBindings.begin()))
@@ -895,6 +980,18 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
         case Shortcut::pasteNotes:
             if (inPiano) piano.pasteNotes();
             return inPiano;
+        case Shortcut::midiSettings:
+            if (firstMidiCommandPress(key.getKeyCode())) showSettings(SettingsPage::midi);
+            return true;
+        case Shortcut::typingPiano:
+            if (firstMidiCommandPress(key.getKeyCode())) toggleTypingPiano();
+            return true;
+        case Shortcut::stepEntry:
+            if (firstMidiCommandPress(key.getKeyCode())) toggleStepEntry();
+            return true;
+        case Shortcut::midiMappings:
+            if (firstMidiCommandPress(key.getKeyCode())) showMidiMappings();
+            return true;
         case Shortcut::count: break;
     }
     return false;
@@ -902,6 +999,7 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
 
 void MainContentComponent::refreshProject(int patternId, int channelId)
 {
+    resetMidiAssignments();
     const auto pattern = std::find_if(project.patterns.begin(), project.patterns.end(),
                                       [patternId](const auto& item) { return item.id == patternId; });
     activePattern = pattern == project.patterns.end() ? 0 : static_cast<int>(pattern - project.patterns.begin());
@@ -923,6 +1021,9 @@ void MainContentComponent::refreshProject(int patternId, int channelId)
 
 void MainContentComponent::replaceProject(engine::Project next, const juce::File& file)
 {
+    finishRecording();
+    disarmStepEntry();
+    audioEngine.getLiveMidi().reset();
     sequencer().stop();
     rack.cancelInteraction();
     rack.setFilter(ChannelRackComponent::Filter::all);
@@ -1007,6 +1108,8 @@ void MainContentComponent::showFileMenu()
 
 void MainContentComponent::confirmDiscard(Action action)
 {
+    finishRecording();
+    flushMidiControlChanges(true);
     capturePluginState();
     if (!dirty)
     {
@@ -1035,6 +1138,8 @@ void MainContentComponent::confirmDiscard(Action action)
 
 void MainContentComponent::saveProject(bool saveAs, Action after)
 {
+    finishRecording();
+    flushMidiControlChanges(true);
     if (chooser != nullptr)
         return;
     if (!saveAs && projectFile != juce::File())
@@ -1081,21 +1186,6 @@ void MainContentComponent::writeProject(const juce::File& file, Action after)
     setStatus("Saved " + file.getFileName());
     if (after)
         after();
-}
-
-void MainContentComponent::showAudioSettings()
-{
-    juce::DialogWindow::LaunchOptions dialog;
-    dialog.dialogTitle = "Audio Settings";
-    dialog.dialogBackgroundColour = theme.colours().panel;
-    auto settings = std::make_unique<juce::AudioDeviceSelectorComponent>(audioEngine.getDeviceManager(), 0, 0, 1, 2,
-                                                                        false, false, true, false);
-    settings->setSize(500, 400);
-    dialog.content.setOwned(settings.release());
-    dialog.componentToCentreAround = this;
-    dialog.escapeKeyTriggersCloseButton = true;
-    dialog.useNativeTitleBar = true;
-    dialog.launchAsync();
 }
 
 void MainContentComponent::requestQuit()

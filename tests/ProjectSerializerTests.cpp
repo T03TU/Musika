@@ -116,6 +116,29 @@ TEST_CASE("Schema v6 round-trips mixer processing and validates Compressor sourc
     CHECK(after == before);
 }
 
+TEST_CASE("Schema v7 persists MIDI assignments and preserves captured notes")
+{
+    const juce::TemporaryFile target(".musika");
+    Project project;
+    project.addChannel("Keys", {}, {});
+    project.midiRoutes = { { "device", 2, 1 }, { "device", 0, 1 } };
+    project.midiLinks = { { { "device", 2, 1 }, MidiParameter::channelPan, 1 },
+                          { { "device", 2, 2 }, MidiParameter::masterGain, 0 } };
+    project.patterns.front().data.addNote(0, { 77, ticksPerStep, 2 * ticksPerStep, 0.5f });
+    REQUIRE(ProjectSerializer::saveProject(target.getFile(), project).wasOk());
+    auto manifest = juce::JSON::parse(target.getFile());
+    CHECK(static_cast<int>(manifest.getProperty("schemaVersion", {})) == 7);
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(target.getFile(), loaded).wasOk());
+    CHECK(loaded == project);
+
+    auto routes = manifest.getProperty("midiRoutes", {});
+    (*routes.getArray())[0].getDynamicObject()->setProperty("target", 999);
+    REQUIRE(target.getFile().replaceWithText(juce::JSON::toString(manifest)));
+    CHECK(ProjectSerializer::loadProject(target.getFile(), loaded).failed());
+    CHECK(loaded == project);
+}
+
 TEST_CASE("A Rack audio source survives save and reopen before its first Playlist placement")
 {
     const juce::TemporaryFile target(".musika");

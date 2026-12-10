@@ -56,6 +56,24 @@ public:
 };
 }
 
+TEST_CASE("A step chord replaces matching pitches in one Piano Roll edit")
+{
+    PianoFixture editor;
+    auto& row = editor.pattern.getChannels().front();
+    row.steps[0] = true;
+    row.notes = { { 64, 0, 240, 0.5f }, { 67, 0, 240, 0.8f } };
+    constexpr std::array chord { MidiNoteEvent { 60, 0, 480, 1.0f }, MidiNoteEvent { 64, 0, 480, 1.0f } };
+    REQUIRE(editor.piano.writeInputNotes(chord, true));
+    CHECK_FALSE(row.steps[0]);
+    CHECK(row.notes == std::vector<MidiNoteEvent> { { 67, 0, 240, 0.8f }, chord[0], chord[1] });
+    CHECK(editor.edits == 1);
+    CHECK(editor.piano.selectionSize() == 2);
+    constexpr std::array tooLong { MidiNoteEvent { 64, 0, ticksPerBar + 1, 1.0f } };
+    CHECK_FALSE(editor.piano.writeInputNotes(tooLong, true));
+    CHECK(editor.edits == 1);
+    CHECK(row.notes.size() == 3);
+}
+
 TEST_CASE("Piano Roll selects, moves, duplicates and deletes a group in single edits")
 {
     PianoFixture editor;

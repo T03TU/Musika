@@ -1,4 +1,5 @@
 #include "ui/Workspace.h"
+#include "ui/WorkspaceIconButton.h"
 #include "ui/MixerComponent.h"
 #include <catch2/catch_test_macros.hpp>
 
@@ -35,6 +36,29 @@ bool showsWithin(const juce::Component& child, const juce::Component& ancestor)
 }
 }
 
+TEST_CASE("Transport icon changes keep the hover and accessibility names in sync")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    using musika::ui::WorkspaceIconButton;
+    using Icon = WorkspaceIconButton::Icon;
+
+    WorkspaceIconButton play("Play", Icon::play);
+    CHECK(play.getTooltip() == "Play");
+    play.setPresentation(Icon::pause, "Pause");
+    CHECK(play.getTooltip() == "Pause");
+    CHECK(play.getTitle() == "Pause");
+    play.setPresentation(Icon::play, "Play");
+    CHECK(play.getTooltip() == "Play");
+
+    WorkspaceIconButton mode("Pattern mode", Icon::patternMode);
+    CHECK(mode.getTooltip() == "Pattern mode");
+    mode.setPresentation(Icon::songMode, "Song mode");
+    CHECK(mode.getTooltip() == "Song mode");
+    CHECK(mode.getTitle() == "Song mode");
+    mode.setPresentation(Icon::patternMode, "Pattern mode");
+    CHECK(mode.getTooltip() == "Pattern mode");
+}
+
 TEST_CASE("The Mixer inspector remains reachable when docking and floating the workspace pane")
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -56,12 +80,19 @@ TEST_CASE("The Mixer inspector remains reachable when docking and floating the w
     };
     auto* insert = button("Insert 1");
     auto* back = button("Back to Mixer");
+    auto* effects = button("Effects");
     auto* track = button("Track");
+    auto* routing = button("Routing");
     auto* invert = button("Invert polarity");
     REQUIRE(insert != nullptr);
     REQUIRE(back != nullptr);
+    REQUIRE(effects != nullptr);
     REQUIRE(track != nullptr);
+    REQUIRE(routing != nullptr);
     REQUIRE(invert != nullptr);
+    CHECK(effects->getTooltip() == "Effects");
+    CHECK(track->getTooltip() == "Track");
+    CHECK(routing->getTooltip() == "Routing");
     CHECK_FALSE(showsWithin(*back, mixer));
     insert->onClick();
     int edits = 0;
@@ -78,6 +109,8 @@ TEST_CASE("The Mixer inspector remains reachable when docking and floating the w
     CHECK(edits == 1);
 
     track->onClick();
+    CHECK(track->getToggleState());
+    CHECK_FALSE(effects->getToggleState());
     REQUIRE(showsWithin(*invert, mixer));
     invert->setToggleState(true, juce::dontSendNotification);
     invert->onClick();
@@ -96,6 +129,11 @@ TEST_CASE("The Mixer inspector remains reachable when docking and floating the w
     insert->onClick();
     CHECK(showsWithin(*invert, mixer));
     CHECK(invert->getToggleState());
+    routing->onClick();
+    CHECK(routing->getToggleState());
+    effects->onClick();
+    CHECK(effects->getToggleState());
+    CHECK(showsWithin(*wet, mixer));
 }
 
 TEST_CASE("Workspace keeps editor components alive when docking, floating and closing panes")

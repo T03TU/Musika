@@ -76,7 +76,8 @@ void MainContentComponent::setupWorkspace()
             rackView.setBounds(area);
             fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
         });
-    addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 }, { &chordPicker, 156 },
+    addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 },
+                         { &stepEntryButton, 82 }, { &stepBack, 48 }, { &stepForward, 98 }, { &chordPicker, 156 },
                          { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &velocityPanel, 72 }, { &notePanPanel, 72 },
                          { &duplicateNotes, 78 }, { &deleteNotes, 60 }, { &addPianoInstrument, 113 },
                          { &movePianoSequence, 125 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
@@ -133,15 +134,16 @@ void MainContentComponent::resized()
     auto transport = space.removeFromTop(56).reduced(11, 9);
     transport.removeFromLeft(120);
     place(transport, fileButton, 58);
-    settingsButton.setBounds(transport.removeFromRight(81).reduced(3, 3));
-    audioButton.setBounds(transport.removeFromRight(110).reduced(3, 3));
-    auto controls = transport.removeFromRight(460);
-    place(controls, playButton, 77);
-    place(controls, stopButton, 50);
-    outputVolume.setBounds(controls.removeFromLeft(78));
-    place(controls, modeButton, 98);
-    place(controls, bpm, 96);
-    place(controls, position, 61);
+    constexpr int iconWidth = 40, playWidth = 46, volumeWidth = 78, tempoWidth = 96, positionWidth = 61;
+    auto controls = transport.removeFromRight(playWidth + 4 * iconWidth + volumeWidth + tempoWidth + positionWidth);
+    place(controls, playButton, playWidth);
+    place(controls, stopButton, iconWidth);
+    outputVolume.setBounds(controls.removeFromLeft(volumeWidth));
+    place(controls, modeButton, iconWidth);
+    place(controls, bpm, tempoWidth);
+    place(controls, position, positionWidth);
+    place(controls, audioButton, iconWidth);
+    place(controls, settingsButton, iconWidth);
     projectTitle.setBounds(transport.reduced(7, 0));
 
     navigationBounds = space.removeFromTop(43);
@@ -161,6 +163,7 @@ void MainContentComponent::resized()
     footerBounds = space.removeFromBottom(28);
     auto footer = footerBounds.reduced(12, 2);
     outputStatus.setBounds(footer.removeFromRight(110));
+    midiActivity.setBounds(footer.removeFromRight(103));
     if (exporting)
         cancelExport.setBounds(footer.removeFromRight(121).reduced(3, 1));
     status.setBounds(footer);
@@ -182,6 +185,8 @@ void MainContentComponent::resized()
     place(header, duplicate, 78);
     place(header, rename, 66);
     place(header, bars, 77);
+    for (auto* button : { &typingPiano, &typingOptions, &recordNotes, &midiMappings })
+        place(header, *button, 40);
     space.removeFromTop(gap);
 
     inspectorBounds = {};

@@ -102,15 +102,18 @@ void HostedProcessor::restoreState(const juce::String& encoded)
     }
 }
 
-void HostedProcessor::beginMidi(bool panic)
+bool HostedProcessor::beginMidi(bool panic)
 {
     midi.clear();
     midiEvents = 0;
-    if ((panic || std::exchange(recoverMidi, false)) && instance)
+    const bool recover = std::exchange(recoverMidi, false);
+    if ((panic || recover) && instance)
     {
         midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
         midi.addEvent(juce::MidiMessage::allNotesOff(1), 0);
+        return true;
     }
+    return false;
 }
 
 void HostedProcessor::note(int pitch, float velocity, int frame)

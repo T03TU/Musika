@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Project.h"
+#include "LiveMidi.h"
 #include <atomic>
 #include <bitset>
 
@@ -80,7 +81,7 @@ public:
     void seek(double beat, bool song) noexcept;
     void setSongMode(bool song) noexcept;
     void setOutputGain(float gain) noexcept;
-    void render(float* const* output, int channels, int frames, double sampleRate) noexcept;
+    void render(float* const* output, int channels, int frames, double sampleRate, LiveMidi* live = nullptr) noexcept;
 
     bool isPlaying() const noexcept { return (command.load() & playingBit) != 0; }
     bool isSongMode() const noexcept { return (command.load() & songBit) != 0; }
@@ -101,9 +102,18 @@ private:
         bool loop {};
     };
     struct MidiVoice { std::size_t channel {}; int pitch {}; double remaining {}; };
+    struct LiveVoice
+    {
+        LiveMidiEvent note;
+        Voice sample;
+        std::size_t channel {};
+        double releaseSeconds {};
+    };
     struct MixBlock;
 
     void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
+    void handleLive(const LiveMidiEvent&, double sampleRate) noexcept;
+    void releaseLive(LiveVoice&) noexcept;
 
     static constexpr unsigned playingBit = 1;
     static constexpr unsigned songBit = 2;
@@ -131,5 +141,10 @@ private:
     bool restoreVoices {}, panicMidi { true }, wasPlaying {};
     std::array<MidiVoice, 2048> midiVoices {};
     std::size_t midiVoiceCount {};
+    std::array<LiveVoice, 256> liveVoices {};
+    std::array<std::array<unsigned short, 128>, maxChannels> liveMidiCounts {};
+    double liveTailSeconds {};
+    unsigned recordingTake {};
+    double recordingLoopOffset {}, recordingStart {};
 };
 }
