@@ -8,7 +8,8 @@ namespace musika::ui
 enum class Shortcut
 {
     playlist, rack, piano, mixer, play, save, undo, redo, redoAlternate,
-    selectNotes, deleteSelection, duplicateNotes, splitNotes, cutNotes, copyNotes, pasteNotes, count
+    selectNotes, deleteSelection, duplicateNotes, splitNotes, cutNotes, copyNotes, pasteNotes,
+    midiSettings, typingPiano, stepEntry, midiMappings, count
 };
 
 struct ShortcutDefinition
@@ -34,7 +35,11 @@ inline const std::array<ShortcutDefinition, static_cast<std::size_t>(Shortcut::c
     { "Split note in half", "splitNotes", juce::KeyPress('S') },
     { "Cut notes", "cutNotes", juce::KeyPress('X', juce::ModifierKeys::commandModifier, 0) },
     { "Copy notes", "copyNotes", juce::KeyPress('C', juce::ModifierKeys::commandModifier, 0) },
-    { "Paste notes", "pasteNotes", juce::KeyPress('V', juce::ModifierKeys::commandModifier, 0) }
+    { "Paste notes", "pasteNotes", juce::KeyPress('V', juce::ModifierKeys::commandModifier, 0) },
+    { "MIDI settings", "midiSettings", juce::KeyPress(juce::KeyPress::F10Key) },
+    { "Typing piano", "typingPiano", juce::KeyPress('T', juce::ModifierKeys::commandModifier, 0) },
+    { "Step entry", "stepEntry", juce::KeyPress('E', juce::ModifierKeys::commandModifier, 0) },
+    { "MIDI mappings", "midiMappings", juce::KeyPress('J', juce::ModifierKeys::commandModifier, 0) }
 }};
 
 using ShortcutKeys = std::array<juce::KeyPress, shortcutDefinitions.size()>;

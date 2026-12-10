@@ -1,4 +1,5 @@
 #include "PianoRollComponent.h"
+#include "../engine/MidiScale.h"
 #include "ChordPresets.h"
 #include "WorkspaceTheme.h"
 #include <algorithm>
@@ -199,6 +200,41 @@ bool PianoRollComponent::appendNotes(std::span<const MidiNoteEvent> additions)
     return true;
 }
 
+bool PianoRollComponent::writeInputNotes(std::span<const MidiNoteEvent> additions, bool replace)
+{
+    auto* list = notes();
+    if (isEditing() || list == nullptr || additions.empty())
+        return false;
+    if (std::any_of(additions.begin(), additions.end(), [this](const auto& note)
+        { return note.noteNumber < 0 || note.noteNumber > 127 || note.start < 0 || note.duration <= 0
+              || note.start + note.duration > currentPattern.length(); }))
+        return false;
+    const auto matches = [additions](const auto& existing)
+    {
+        return std::any_of(additions.begin(), additions.end(), [&](const auto& next)
+        { return existing.start == next.start && existing.noteNumber == next.noteNumber; });
+    };
+    const auto replaced = replace ? static_cast<std::size_t>(std::count_if(list->begin(), list->end(), matches)) : 0;
+    if (list->size() - replaced + additions.size() > maxNotesPerChannel)
+    {
+        if (onStatus)
+            onStatus("The channel has reached its note limit.");
+        return false;
+    }
+    if (replace)
+    {
+        std::erase_if(*list, matches);
+        auto& steps = currentPattern.getChannels()[static_cast<std::size_t>(activeChannel)].steps;
+        for (const auto& note : additions)
+            if (note.noteNumber == legacyStepPitch && note.start % ticksPerStep == 0)
+                steps[static_cast<std::size_t>(note.start / ticksPerStep)] = false;
+    }
+    if (!appendNotes(additions))
+        return false;
+    commit();
+    return true;
+}
+
 void PianoRollComponent::drawNotesAt(int pitch, Tick tick)
 {
     const auto& preset = chords::presets[static_cast<std::size_t>(chordPreset)];
@@ -285,6 +321,11 @@ void PianoRollComponent::paint(juce::Graphics& g)
     {
         g.setColour(isBlack(127 - i) ? palette.canvas : palette.panel);
         g.fillRect(keyboardX + keyWidth, i * rowHeight, getWidth() - keyboardX - keyWidth, rowHeight - 1);
+        if (scaleMask != midiScales.front().mask && inMidiScale(127 - i, scaleRoot, scaleMask))
+        {
+            g.setColour(palette.accent.withAlpha((127 - i) % 12 == scaleRoot ? 0.16f : 0.07f));
+            g.fillRect(keyboardX + keyWidth, i * rowHeight, getWidth() - keyboardX - keyWidth, rowHeight - 1);
+        }
     }
 
     const auto gridStep = std::clamp(snap, ticksPerBeat / 8, ticksPerBeat);
@@ -315,7 +356,16 @@ void PianoRollComponent::paint(juce::Graphics& g)
             }
         }
 
-    if (playhead >= 0.0)
+    if (stepCursor)
+    {
+        g.setColour(palette.accent.withAlpha(0.45f));
+        for (const auto& note : stepPreview)
+            g.fillRoundedRectangle(noteBounds(note), 3.0f);
+        g.setColour(palette.accent);
+        g.drawVerticalLine(std::min(getWidth() - 1, static_cast<int>(xAt(*stepCursor))),
+                           0.0f, static_cast<float>(getHeight()));
+    }
+    else if (playhead >= 0.0)
     {
         g.setColour(palette.signal);
         g.drawVerticalLine(static_cast<int>(xAt(toTicks(playhead))), 0.0f, static_cast<float>(getHeight()));
@@ -372,12 +422,13 @@ void PianoRollComponent::paintRuler(juce::Graphics& g, int height) const
     g.drawVerticalLine(keyWidth - 1, 0.0f, static_cast<float>(height));
     g.setColour(palette.muted);
     g.drawText("Pitch", 8, 0, keyWidth - 8, height, juce::Justification::centredLeft);
-    if (playhead >= 0.0)
+    if (stepCursor || playhead >= 0.0)
     {
-        const auto x = static_cast<int>(xAt(toTicks(playhead))) - offset;
+        const auto tick = stepCursor.value_or(playhead >= 0.0 ? toTicks(playhead) : 0);
+        const auto x = std::min(getWidth() - 1, static_cast<int>(xAt(tick))) - offset;
         if (x >= keyWidth && x < width)
         {
-            g.setColour(palette.signal);
+            g.setColour(stepCursor ? palette.accent : palette.signal);
             g.drawVerticalLine(x, 0.0f, static_cast<float>(height));
             juce::Path marker;
             marker.addTriangle(x - 5.0f, 0.0f, x + 5.0f, 0.0f, static_cast<float>(x), 8.0f);
@@ -561,6 +612,11 @@ void PianoRollComponent::mouseDrag(const juce::MouseEvent& e)
 
 void PianoRollComponent::mouseUp(const juce::MouseEvent&)
 {
+    finishInteraction();
+}
+
+void PianoRollComponent::finishInteraction()
+{
     if (gesture == Gesture::pan)
         setTool(tool);
     gesture = Gesture::none;
@@ -568,6 +624,7 @@ void PianoRollComponent::mouseUp(const juce::MouseEvent&)
     marqueeBase.clear();
     if (changed && editingNote < 0)
         commit();
+    finishNoteControl();
     repaint();
 }
 

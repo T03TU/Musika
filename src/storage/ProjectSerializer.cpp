@@ -73,6 +73,39 @@ bool readParameters(const juce::var& parameters, ProcessorKind kind, std::option
     return true;
 }
 
+bool readMidiAssignments(const juce::var& root, Project& project, const std::set<int>& channels)
+{
+    const auto routes = root.getProperty("midiRoutes", Array {});
+    const auto links = root.getProperty("midiLinks", Array {});
+    if (!routes.isArray() || routes.size() > maxMidiAssignments || !links.isArray() || links.size() > maxMidiAssignments)
+        return false;
+    for (const auto& item : *routes.getArray())
+    {
+        MidiRoute route { item.getProperty("device", {}).toString(), integer(item.getProperty("channel", {}), 0, 16),
+                          integer(item.getProperty("target", {}), 1, maxId) };
+        if (!item.isObject() || route.device.isEmpty() || route.device.length() > 1024 || route.channel < 0
+            || !channels.contains(route.target) || std::any_of(project.midiRoutes.begin(), project.midiRoutes.end(),
+                [&](const auto& other) { return other.device == route.device && other.channel == route.channel; }))
+            return false;
+        project.midiRoutes.push_back(std::move(route));
+    }
+    for (const auto& item : *links.getArray())
+    {
+        const MidiControl control { item.getProperty("device", {}).toString(),
+            integer(item.getProperty("channel", {}), 1, 16), integer(item.getProperty("cc", {}), 0, 119) };
+        const auto parameter = integer(item.getProperty("parameter", {}), 0, static_cast<int>(MidiParameter::masterGain));
+        const auto target = integer(item.getProperty("target", {}), 0, maxId);
+        if (!item.isObject() || control.device.isEmpty() || control.device.length() > 1024 || control.channel < 1
+            || control.number < 0 || parameter < 0 || (parameter == static_cast<int>(MidiParameter::masterGain)
+                ? target != 0 : !channels.contains(target))
+            || std::any_of(project.midiLinks.begin(), project.midiLinks.end(),
+                [&](const auto& other) { return other.control == control; }))
+            return false;
+        project.midiLinks.push_back({ control, static_cast<MidiParameter>(parameter), target });
+    }
+    return true;
+}
+
 juce::var processorData(const ProcessorSlot& slot)
 {
     auto entry = object({ { "kind", static_cast<int>(slot.kind) }, { "name", slot.name }, { "description", slot.description },
@@ -454,9 +487,21 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
         buses.add(data);
     }
 
-    const auto root = object({ { "schemaVersion", version }, { "bpm", state.bpm }, { "channels", channels },
+    const bool usesMidi = !state.midiRoutes.empty() || !state.midiLinks.empty();
+    const auto root = object({ { "schemaVersion", usesMidi ? 7 : version }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
+    if (usesMidi)
+    {
+        Array routes, links;
+        for (const auto& route : state.midiRoutes)
+            routes.add(object({ { "device", route.device }, { "channel", route.channel }, { "target", route.target } }));
+        for (const auto& link : state.midiLinks)
+            links.add(object({ { "device", link.control.device }, { "channel", link.control.channel },
+                { "cc", link.control.number }, { "parameter", static_cast<int>(link.parameter) }, { "target", link.target } }));
+        root.getDynamicObject()->setProperty("midiRoutes", routes);
+        root.getDynamicObject()->setProperty("midiLinks", links);
+    }
     juce::TemporaryFile temporary(file);
     if (!temporary.getFile().replaceWithText(juce::JSON::toString(root)) || !temporary.overwriteTargetFileWithTemporary())
         return juce::Result::fail("Could not save " + file.getFileName());
@@ -471,7 +516,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 6);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 7);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
@@ -503,6 +548,9 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
             && !readProcessor(entry.getProperty("instrument", {}), channel.instrument, true, version))
             return invalid;
     }
+
+    if (version >= 7 && !readMidiAssignments(root, loaded, channelIds))
+        return invalid;
 
     if (legacy)
     {

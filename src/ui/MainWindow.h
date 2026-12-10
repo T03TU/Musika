@@ -14,12 +14,16 @@
 #include "Workspace.h"
 #include "WorkspaceTheme.h"
 #include "WorkspaceShortcuts.h"
+#include "StepEntry.h"
+#include "TypingPiano.h"
+#include "PatternRecording.h"
 #include "../plugins/HostedProcessor.h"
 #include "../plugins/PluginWindow.h"
 
 namespace musika::ui
 {
-class MainContentComponent : public juce::Component, public juce::DragAndDropContainer, private juce::Timer
+class MainContentComponent : public juce::Component, public juce::DragAndDropContainer,
+                             private juce::Timer, private juce::FocusChangeListener
 {
 public:
     explicit MainContentComponent(engine::AudioEngine& engine);
@@ -29,6 +33,7 @@ public:
     void requestQuit();
     void openProjectFromShell(const juce::File&);
     bool keyPressed(const juce::KeyPress&) override;
+    bool keyStateChanged(bool isKeyDown) override;
 
 private:
     using Action = std::function<void()>;
@@ -42,6 +47,28 @@ private:
     void openChannelPiano(int channel, engine::Tick tick);
     void showFileMenu();
     void showAudioSettings();
+    void showDeviceSettings(bool midiTab);
+    void showTypingOptions();
+    void applyMidiScale();
+    void toggleTypingPiano();
+    void toggleStepEntry();
+    void disarmStepEntry();
+    void seekStepEntry(engine::Tick);
+    void navigateStepEntry(bool forward);
+    void refreshStepEntry();
+    void drainMidiInput();
+    void toggleRecording();
+    void drainRecording();
+    void finishRecording();
+    void showMidiMappings();
+    void handleMidiControl(const engine::LiveMidiEvent&);
+    void flushMidiControlChanges(bool force);
+    void resetMidiAssignments();
+    void releaseTypingKeys(bool all);
+    void globalFocusChanged(juce::Component*) override;
+    bool canPlayTypingKeys(juce::Component*) const;
+    bool handleMidiKey(const juce::KeyPress&);
+    bool firstMidiCommandPress(int key);
     void showWorkspaceSettings();
     void applyWorkspaceTheme();
     void loadWorkspaceSettings();
@@ -145,6 +172,9 @@ private:
     juce::TextButton fileButton { "File" }, playButton { "Play" }, stopButton { "Stop" },
                      modeButton { "Pattern mode" }, audioButton { "Audio Settings" };
     juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
+    juce::TextButton typingPiano { "Typing piano" }, typingOptions { "Piano input..." },
+                     stepEntryButton { "Step entry" }, stepBack { "Back" }, stepForward { "Forward / tie" },
+                     recordNotes { "Record notes" }, midiMappings { "MIDI mappings" };
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, clearMixerSolo { "Clear Solo" }, cancelExport { "Cancel export" };
     juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
                      addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
@@ -171,6 +201,7 @@ private:
     juce::ToggleButton mute { "Mute" };
     juce::Slider bpm, gain, pan, outputVolume;
     juce::Label position, projectTitle, sampleStatus, status;
+    juce::Label midiActivity;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File projectFile;
     int activePattern {};
@@ -178,6 +209,31 @@ private:
     int themePreset {};
     std::optional<juce::Colour> customAccent;
     ShortcutKeys keyBindings { defaultShortcuts() };
+    StepEntry stepEntry;
+    std::optional<PatternRecording> recording;
+    unsigned nextTake {};
+    std::bitset<typingPianoKeys.size()> heldTypingKeys;
+    std::vector<int> midiCommandKeys;
+    int typingOctave { 4 }, typingVelocity { 100 };
+    int midiRoot {}, midiScale {};
+    TypingLayout typingLayout { TypingLayout::chromatic };
+    bool snapIncoming {};
+    struct MidiPickup
+    {
+        engine::MidiControl control;
+        engine::MidiParameter parameter;
+        int target {};
+        float previous {}, applied {};
+        bool engaged {};
+    };
+    std::vector<engine::MidiLink> globalMidiLinks, midiLearnTargets;
+    std::vector<engine::MidiControl> learnedControls;
+    std::vector<MidiPickup> midiPickupStates;
+    bool midiPickup { true }, buildingMidiBatch {}, learningMidi {}, learningGlobal {}, midiMixChanged {};
+    double lastMidiMixEdit {}, lastMappedControl { -1000.0 };
+    juce::String midiMappingStatus;
+    bool quantizeRecording {};
+    double stepInputSince {};
     PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
     bool libraryExpanded { true }, channelExpanded { true }, noteControlsExpanded { true };
     bool draggingOutputVolume {};

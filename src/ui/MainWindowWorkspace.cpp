@@ -76,7 +76,8 @@ void MainContentComponent::setupWorkspace()
             rackView.setBounds(area);
             fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
         });
-    addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 }, { &chordPicker, 156 },
+    addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 },
+                         { &stepEntryButton, 82 }, { &stepBack, 48 }, { &stepForward, 98 }, { &chordPicker, 156 },
                          { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &velocityPanel, 72 }, { &notePanPanel, 72 },
                          { &duplicateNotes, 78 }, { &deleteNotes, 60 }, { &addPianoInstrument, 113 },
                          { &movePianoSequence, 125 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
@@ -161,6 +162,7 @@ void MainContentComponent::resized()
     footerBounds = space.removeFromBottom(28);
     auto footer = footerBounds.reduced(12, 2);
     outputStatus.setBounds(footer.removeFromRight(110));
+    midiActivity.setBounds(footer.removeFromRight(103));
     if (exporting)
         cancelExport.setBounds(footer.removeFromRight(121).reduced(3, 1));
     status.setBounds(footer);
@@ -182,6 +184,10 @@ void MainContentComponent::resized()
     place(header, duplicate, 78);
     place(header, rename, 66);
     place(header, bars, 77);
+    place(header, typingPiano, 100);
+    place(header, typingOptions, 113);
+    place(header, recordNotes, 111);
+    place(header, midiMappings, 118);
     space.removeFromTop(gap);
 
     inspectorBounds = {};

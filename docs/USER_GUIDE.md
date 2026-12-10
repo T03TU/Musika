@@ -25,6 +25,15 @@ The **Output volume** knob beside **Stop** adjusts what you hear from playback a
 
 Use the checkbox at the far left of a Rack row to enable or mute the channel. Drag the adjacent pan knob to change its stereo position, or double-click to centre it. Both controls use the same settings as the Channel panel.
 
+### Play and record with MIDI
+
+- Open **Audio Settings → MIDI Inputs** (**F10**) and enable an input. Choose an instrument in the Rack to play it through its mixer route. Musika remembers enabled devices and reconnects when Windows reports the same device identifier.
+- Turn on **Typing piano** (**Ctrl+T**) to use the computer keyboard. The `Z` row starts at C4 and the `Q` row at C5 by default. Use Numpad `2`–`8` or **Piano input** to set the octave. The input menu also provides velocity, chromatic and scale layouts, major and minor triads, and drum pads on `1234`, `QWER`, `ASDF`, and `ZXCV`. With typing piano on, the default Split shortcut is **Shift+S**.
+- Open **Piano input** to choose a root and scale. The Piano Roll highlights in-scale pitches, and **Snap incoming notes to scale** constrains external MIDI and the chromatic typing layout to that scale.
+- While stopped or paused, arm **Step entry** (**Ctrl+E**) in the Piano Roll. Play and release a note or chord to enter it. Use **Forward / tie** or Numpad `*` to skip an empty step or extend the pitches still held. Use **Back** or Numpad `/` to move back. Click the ruler to set the cursor. **Free** snap uses sixteenth-note steps.
+- For a live take, switch to **Pattern mode**, select an instrument, click **Record notes**, and press **Play**. Loop passes add to the same pattern. Enable **Quantize recorded note starts** in **Piano input** to use the Piano Roll snap, or choose **Free** for unquantized onset timing. Stop or pause to commit the take in one undo action.
+- Use **MIDI mappings** (**Ctrl+J**) to route a device and MIDI channel to the selected instrument. A specific channel assignment takes precedence over **Any MIDI channel** for that device. Project CC links control their saved targets. Global links control the selected instrument when the Rack or Piano Roll has focus, or Master gain when the Mixer has focus. For batch learn, start a project or global batch, queue targets in order, choose **Listen for controls**, then move each hardware control in that order. With **Pickup** on, move a mapped control across the current value to take over.
+
 ### Edit notes in the Piano Roll
 
 - Choose **Select** and drag a box around notes, or Shift-drag from an empty area to add to your selection. Shift-click toggles individual notes. **Ctrl+A** selects all notes on the active channel, and **Esc** clears the selection.

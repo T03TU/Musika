@@ -113,7 +113,7 @@ public:
         updateAppearance(false);
         refreshBindings();
         setMessage("Select a shortcut to change it.");
-        setSize(640, 446);
+        setSize(640, 506);
     }
 
     ~WorkspaceSettingsPanel() override
@@ -265,6 +265,35 @@ void MainContentComponent::loadWorkspaceSettings()
         outputVolume.setValue(savedVolume, juce::dontSendNotification);
     activeNoteControl = settings->getBoolAttribute("notePan")
         ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity;
+    if (const auto* input = settings->getChildByName("midiInput"))
+    {
+        typingOctave = juce::jlimit(2, 8, input->getIntAttribute("octave", 4));
+        typingVelocity = juce::jlimit(1, 127, input->getIntAttribute("velocity", 100));
+        quantizeRecording = input->getBoolAttribute("recordQuantize");
+        midiRoot = juce::jlimit(0, 11, input->getIntAttribute("scaleRoot"));
+        midiScale = juce::jlimit(0, static_cast<int>(engine::midiScales.size()) - 1, input->getIntAttribute("scale"));
+        typingLayout = static_cast<TypingLayout>(juce::jlimit(0, static_cast<int>(TypingLayout::pads),
+                                                input->getIntAttribute("layout")));
+        snapIncoming = input->getBoolAttribute("snapIncoming");
+        midiPickup = input->getBoolAttribute("pickup", true);
+        juce::StringArray identifiers;
+        for (const auto* device : input->getChildWithTagNameIterator("device"))
+            if (const auto id = device->getStringAttribute("id"); id.isNotEmpty())
+                identifiers.addIfNotAlreadyThere(id);
+        audioEngine.getLiveMidi().restoreEnabled(std::move(identifiers));
+        for (const auto* link : input->getChildWithTagNameIterator("globalLink"))
+        {
+            engine::MidiControl control { link->getStringAttribute("device"), link->getIntAttribute("channel"),
+                                          link->getIntAttribute("cc", -1) };
+            const auto parameter = link->getIntAttribute("parameter", -1);
+            if (globalMidiLinks.size() < engine::maxMidiAssignments && control.device.isNotEmpty() && control.device.length() <= 1024
+                && control.channel >= 1 && control.channel <= 16 && control.number >= 0 && control.number < 120
+                && parameter >= 0 && parameter <= static_cast<int>(engine::MidiParameter::masterGain)
+                && std::none_of(globalMidiLinks.begin(), globalMidiLinks.end(), [&](const auto& existing)
+                { return existing.control == control; }))
+                globalMidiLinks.push_back({ control, static_cast<engine::MidiParameter>(parameter), 0 });
+        }
+    }
 
     if (const auto* shortcuts = settings->getChildByName("shortcuts"))
     {
@@ -280,11 +309,11 @@ void MainContentComponent::loadWorkspaceSettings()
             if (canBindShortcut(key))
                 loaded[i] = key;
         }
-        const auto clipboardStart = loaded.begin() + static_cast<std::size_t>(Shortcut::cutNotes);
+        const auto newDefaults = loaded.begin() + static_cast<std::size_t>(Shortcut::cutNotes);
         for (auto key = loaded.begin(); key != loaded.end(); ++key)
-            if (std::find(loaded.begin(), key, *key) != key)
+            if (key->isValid() && std::find(loaded.begin(), key, *key) != key)
             {
-                if (key < clipboardStart)
+                if (key < newDefaults)
                     return;
                 *key = {};
             }
@@ -304,6 +333,25 @@ void MainContentComponent::saveWorkspaceSettings()
     settings.setAttribute("noteLane", noteControlsExpanded);
     settings.setAttribute("notePan", activeNoteControl == PianoRollComponent::NoteControl::pan);
     settings.setAttribute("outputVolume", outputVolume.getValue());
+    auto* input = settings.createNewChildElement("midiInput");
+    input->setAttribute("octave", typingOctave);
+    input->setAttribute("velocity", typingVelocity);
+    input->setAttribute("recordQuantize", quantizeRecording);
+    input->setAttribute("scaleRoot", midiRoot);
+    input->setAttribute("scale", midiScale);
+    input->setAttribute("layout", static_cast<int>(typingLayout));
+    input->setAttribute("snapIncoming", snapIncoming);
+    input->setAttribute("pickup", midiPickup);
+    for (const auto& id : audioEngine.getLiveMidi().enabledIdentifiers())
+        input->createNewChildElement("device")->setAttribute("id", id);
+    for (const auto& link : globalMidiLinks)
+    {
+        auto* entry = input->createNewChildElement("globalLink");
+        entry->setAttribute("device", link.control.device);
+        entry->setAttribute("channel", link.control.channel);
+        entry->setAttribute("cc", link.control.number);
+        entry->setAttribute("parameter", static_cast<int>(link.parameter));
+    }
 
     auto* shortcuts = settings.createNewChildElement("shortcuts");
     for (std::size_t i = 0; i < keyBindings.size(); ++i)

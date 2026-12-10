@@ -31,6 +31,10 @@ add_library(MusikaCore STATIC
     src/engine/TransportController.h
     src/engine/AudioEngine.cpp
     src/engine/AudioEngine.h
+    src/engine/LiveMidi.cpp
+    src/engine/LiveMidi.h
+    src/engine/MidiScale.h
+    src/engine/MidiMapping.h
     src/engine/Project.h
     src/engine/EffectParameters.cpp
     src/engine/EffectParameters.h
@@ -104,6 +108,8 @@ target_sources(Musika PRIVATE
     src/ProjectFileAssociation.h
     src/ui/MainWindow.cpp
     src/ui/MainWindowMedia.cpp
+    src/ui/MainWindowMidi.cpp
+    src/ui/MainWindowMidiMapping.cpp
     src/ui/MainWindowPlugins.cpp
     src/ui/MainWindowSettings.cpp
     src/ui/MainWindowWorkspace.cpp
@@ -111,6 +117,9 @@ target_sources(Musika PRIVATE
     src/ui/Workspace.h
     src/ui/WorkspaceTheme.h
     src/ui/WorkspaceShortcuts.h
+    src/ui/StepEntry.h
+    src/ui/PatternRecording.h
+    src/ui/TypingPiano.h
     src/ui/ViewportLayout.h
     src/ui/ChordPresets.h
     src/ui/MainWindow.h
@@ -143,6 +152,7 @@ add_executable(MusikaTests
     tests/DirectoryManagerTests.cpp
     tests/ProjectSerializerTests.cpp
     tests/SequencerTests.cpp
+    tests/LiveMidiTests.cpp
     tests/ProductionWorkflowTests.cpp
     tests/EffectTests.cpp
     tests/PianoRollComponentTests.cpp

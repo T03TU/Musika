@@ -104,3 +104,9 @@ flowchart TD
 4. Program a 16-step beat in the Channel Rack and edit a melody in the Piano Roll; verify playback in Pattern mode.
 5. Route the channel to Mixer Track 1, insert a VST3 effect (e.g., reverb/EQ), and verify wet/dry processing.
 6. Save the `.musika` project, restart Musika, and reload the project to confirm state restoration.
+
+## Future milestone — Advanced MIDI hardware integration
+
+1. Add explicit source and destination ports to the MIDI routing model. Enumerate MIDI outputs, support reconnect by device identifier, and deliver timestamped note and controller output from the transport. Define clock, Start, Continue, and Stop behavior for an opt-in sync destination. Test device loss and loopback feedback prevention before offering virtual port routing.
+2. Add controller feedback and scripting after the port API is stable. Give scripts a documented event and command API and a dedicated execution context. Send feedback through the MIDI output service. Verify script failures leave the audio thread and other devices usable.
+3. Build Playlist performance triggers on top of MIDI routing. Define clip and scene trigger bindings, quantized launch boundaries, and the interaction with ordinary Song playback. Verify launch, stop, and focus behavior with overlapping clips and a physical pad controller.

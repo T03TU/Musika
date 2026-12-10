@@ -6,9 +6,19 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 | --- | --- |
 | Browser | Indexes sample folders, filters filenames, previews audio, and supports drag and drop into the Rack or Playlist. |
 | Channel Rack and Piano Roll | Share sampler, Basic Synth, and VST3 instrument channels across reusable patterns of up to 16 bars. Edit steps, notes, snap, and velocities. |
+| MIDI and typing piano | Play instruments from USB MIDI or a QWERTY keyboard, enter notes and chords one step at a time, and overdub into the active pattern. Set musical layouts, route controllers, and learn CC mappings for mix controls. |
 | Playlist | Arrange overlapping pattern instances and streamed audio clips on independent lanes. Move, trim, split, slip, fade, duplicate, or relink audio. |
 | Playback and Mixer | Schedules events from tick-based patterns. Streams audio from disk and routes stereo float audio through Master and up to 125 inserts with gain-controlled sends, built-in and VST3 effects, and peak meters. |
-| Projects and Export | Version 2 projects retain media references and open older Musika projects. Undo and redo track session edits. Export the song to stereo 24-bit WAV. |
+| Projects and Export | Projects retain media references, MIDI assignments, and mix settings. Undo and redo track session edits. Musika opens older project formats and exports songs to stereo 24-bit WAV. |
+
+## Play and record notes
+
+1. Add a sampler, Basic Synth, or VST3 instrument in the Channel Rack and select it.
+2. Press **F10** and enable your controller in **Audio Settings → MIDI Inputs**, or press **Ctrl+T** to play with your computer keyboard. `Z` starts at C4 and `Q` at C5. Open **Piano input** for octave, velocity, scale, chord, and pad options.
+3. Press **Ctrl+E** while paused to enter notes or chords on the Piano Roll grid. Use **Forward / tie** (`Numpad *`) to add a rest or extend held notes and **Back** (`Numpad /`) to move back a step.
+4. To record a live take, switch to **Pattern mode**, click **Record notes**, then press **Play**. New notes layer into the active pattern. Press **Stop** to commit the take.
+
+Use **MIDI mappings** (**Ctrl+J**) to assign a controller to an instrument or learn channel gain, channel pan, and Master gain from hardware controls.
 
 ## Build and run
 
@@ -21,4 +31,4 @@ ctest --test-dir build -C Debug --output-on-failure
 & .\build\Musika_artefacts\Debug\Musika.exe
 ```
 
-See the [user guide](docs/USER_GUIDE.md) for the first-song workflow and the [changelog](CHANGELOG.md) for release history. Automation, input recording, and time-stretching are future milestones.
+See the [user guide](docs/USER_GUIDE.md) for the first-song workflow and the [changelog](CHANGELOG.md) for release history. Automation, direct Song-mode recording, and time-stretching are future milestones.

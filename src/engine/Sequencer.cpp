@@ -363,7 +363,7 @@ StereoPeak Sequencer::stereoMeter(int bus) const noexcept
 
 void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double elapsedBeats, int frame) noexcept
 {
-    if (event.channel >= current->channels.size())
+    if (event.channel >= current->channels.size() || event.pitch < 0 || event.pitch > 127)
         return;
     const auto& channel = current->channels[event.channel];
     const auto noteDuration = event.duration == 0.0 ? 0.25 : event.duration;
@@ -375,13 +375,15 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         for (std::size_t i = 0; i < midiVoiceCount; ++i)
             if (midiVoices[i].channel == event.channel && midiVoices[i].pitch == event.pitch)
             {
-                processor->note(event.pitch, 0.0f, frame);
+                if (liveMidiCounts[event.channel][static_cast<std::size_t>(event.pitch)] == 0)
+                    processor->note(event.pitch, 0.0f, frame);
                 midiVoices[i] = midiVoices[--midiVoiceCount];
                 break;
             }
         if (midiVoiceCount < midiVoices.size())
         {
-            processor->note(event.pitch, event.velocity, frame);
+            if (liveMidiCounts[event.channel][static_cast<std::size_t>(event.pitch)] == 0)
+                processor->note(event.pitch, event.velocity, frame);
             midiVoices[midiVoiceCount++] = { event.channel, event.pitch, noteDuration - elapsedBeats };
         }
         return;
@@ -406,7 +408,81 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
     voices[slot] = { sample, event.channel, position, increment, remaining, leftGain, rightGain, loop };
 }
 
-void Sequencer::render(float* const* output, int outputChannels, int frames, double sampleRate) noexcept
+void Sequencer::releaseLive(LiveVoice& voice) noexcept
+{
+    if (voice.note.source == 0)
+        return;
+    if (voice.sample.sample != nullptr)
+        voice.releaseSeconds = 0.007;
+    else if (const auto& runtime = current->channels[voice.channel].instrument.runtime)
+    {
+        const auto pitch = voice.note.pitch;
+        auto& count = liveMidiCounts[voice.channel][static_cast<std::size_t>(pitch)];
+        const auto scheduled = std::any_of(midiVoices.begin(), midiVoices.begin() + midiVoiceCount,
+            [&](const auto& note) { return note.channel == voice.channel && note.pitch == pitch; });
+        if (--count == 0 && !scheduled)
+            runtime->note(pitch, 0.0f, 0);
+    }
+    voice.note.source = 0;
+}
+
+void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexcept
+{
+    using Kind = LiveMidiEvent::Kind;
+    if (event.kind == Kind::reset || event.kind == Kind::releaseSource)
+    {
+        for (auto& voice : liveVoices)
+            if (event.kind == Kind::reset || (voice.note.source == event.source
+                && (event.channel == 0 || voice.note.channel == event.channel)))
+                releaseLive(voice);
+        return;
+    }
+    if (event.kind != Kind::note)
+        return;
+    const auto held = std::find_if(liveVoices.begin(), liveVoices.end(),
+        [&](const auto& voice) { return voice.note.sameKey(event); });
+    if (held != liveVoices.end())
+        releaseLive(*held);
+    if (event.value <= 0 || event.pitch < 0 || event.pitch > 127)
+        return;
+    const auto target = std::find_if(current->channels.begin(), current->channels.end(),
+        [&](const auto& channel) { return channel.id == event.target; });
+    if (target == current->channels.end())
+        return;
+    auto slot = held != liveVoices.end() ? held : std::find_if(liveVoices.begin(), liveVoices.end(),
+        [](const auto& voice) { return voice.note.source == 0 && voice.sample.sample == nullptr; });
+    if (slot == liveVoices.end())
+    {
+        slot = liveVoices.begin();
+        releaseLive(*slot);
+    }
+    *slot = {};
+    const auto channel = static_cast<std::size_t>(target - current->channels.begin());
+    const auto velocity = static_cast<float>(event.value) / 127.0f;
+    if (target->instrument.kind == ProcessorKind::vst3)
+    {
+        if (!target->instrument.runtime)
+            return;
+        auto& count = liveMidiCounts[channel][static_cast<std::size_t>(event.pitch)];
+        const auto scheduled = std::any_of(midiVoices.begin(), midiVoices.begin() + midiVoiceCount,
+            [&](const auto& note) { return note.channel == channel && note.pitch == event.pitch; });
+        if (count++ == 0 && !scheduled)
+            target->instrument.runtime->note(event.pitch, velocity, 0);
+    }
+    else
+    {
+        if (!target->sample || target->sample->audio.getNumSamples() == 0 || target->sample->audio.getNumChannels() == 0)
+            return;
+        const auto increment = target->sample->sampleRate / sampleRate * std::exp2((event.pitch - 60) / 12.0);
+        slot->sample = { target->sample.get(), channel, 0.0, increment, 0.0, velocity, velocity,
+                         target->instrument.kind == ProcessorKind::tone };
+    }
+    slot->note = event;
+    slot->channel = channel;
+    liveTailSeconds = 2.0;
+}
+
+void Sequencer::render(float* const* output, int outputChannels, int frames, double sampleRate, LiveMidi* live) noexcept
 {
     if (frames <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0.0)
         return;
@@ -433,6 +509,17 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             if (current == nullptr || !std::equal(current->channels.begin(), current->channels.end(),
                                                   next->channels.begin(), next->channels.end(), sameInstrument))
                 panicMidi = true;
+            if (current != nullptr)
+                for (auto& voice : liveVoices)
+                    if ((voice.note.source != 0 || voice.sample.sample != nullptr)
+                        && (voice.channel >= next->channels.size()
+                            || !sameInstrument(current->channels[voice.channel], next->channels[voice.channel])
+                            || voice.sample.sample != next->channels[voice.channel].sample.get()))
+                    {
+                        if (voice.note.source != 0 && voice.sample.sample == nullptr)
+                            --liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.note.pitch)];
+                        voice = {};
+                    }
             if (current == nullptr || current->mixerGeneration != next->mixerGeneration)
             {
                 clipMix->equalizers = {};
@@ -464,6 +551,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     {
         for (std::size_t i = 0; i < activeVoices; ++i)
             voices[i].increment *= previousSampleRate / sampleRate;
+        for (auto& voice : liveVoices)
+            if (voice.sample.sample != nullptr)
+                voice.sample.increment *= previousSampleRate / sampleRate;
         smoothedOutputGain.reset(sampleRate, 0.01);
         smoothedOutputGain.setCurrentAndTargetValue(outputGain.load(std::memory_order_relaxed));
     }
@@ -480,6 +570,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         beatRemainder = 0.0;
     }
     const bool beyondSongEnd = song && beat > 0.0 && beat >= end;
+    const auto take = live && playing && !song ? live->recordingTake() : 0u;
+    if (take != recordingTake)
+    {
+        recordingTake = take;
+        recordingStart = beat;
+        recordingLoopOffset = 0.0;
+    }
+    const auto callbackTime = take == 0 ? 0.0 : juce::Time::getMillisecondCounterHiRes();
 
     if (wasPlaying && !playing)
         panicMidi = true;
@@ -537,9 +635,43 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         if (sendPanic)
             midiVoiceCount = 0;
         if (current)
-            for (const auto& channel : current->channels)
-                if (const auto& runtime = channel.instrument.runtime)
-                    runtime->beginMidi(sendPanic);
+            for (std::size_t index = 0; index < current->channels.size(); ++index)
+                if (const auto& runtime = current->channels[index].instrument.runtime; runtime && runtime->beginMidi(sendPanic))
+                {
+                    std::bitset<128> restored;
+                    for (const auto& voice : liveVoices)
+                        if (voice.note.source != 0 && voice.channel == index && voice.sample.sample == nullptr
+                            && !restored.test(static_cast<std::size_t>(voice.note.pitch)))
+                        {
+                            runtime->note(voice.note.pitch, static_cast<float>(voice.note.value) / 127.0f, 0);
+                            restored.set(static_cast<std::size_t>(voice.note.pitch));
+                        }
+                }
+
+        bool monitoring = live && liveTailSeconds > 0.0;
+        if (live)
+        {
+            LiveMidiEvent event;
+            for (int i = 0; i < 2048 && live->readAudio(event); ++i)
+                if (current)
+                {
+                    if (take != 0)
+                    {
+                        const auto latency = event.time == 0.0 ? 0.0 : std::max(0.0, callbackTime - event.time);
+                        const auto elapsed = std::clamp(latency, 0.0, 1000.0 * frames / sampleRate);
+                        const auto eventBeat = beat + recordingLoopOffset - elapsed * current->bpm / 60000.0;
+                        live->record(event, take, std::max(recordingStart, eventBeat));
+                    }
+                    handleLive(event, sampleRate);
+                }
+            const auto held = std::any_of(liveVoices.begin(), liveVoices.end(),
+                [](const auto& voice) { return voice.note.source != 0; });
+            monitoring = liveTailSeconds > 0.0;
+            if (held)
+                liveTailSeconds = 2.0;
+            else
+                liveTailSeconds = std::max(0.0, liveTailSeconds - count / sampleRate);
+        }
 
         if (offset == 0 && playing && (restoreVoices || restartMidi || (sendPanic && beat > 0.0)))
             restoreAtPlayhead(!restoreVoices);
@@ -593,12 +725,38 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
         }
 
+        const auto mixVoice = [&](Voice& voice, int frame, float fade)
+        {
+            const auto& audio = voice.sample->audio;
+            const auto phase = voice.loop ? std::fmod(voice.position, audio.getNumSamples()) : voice.position;
+            const auto index = static_cast<int>(phase);
+            const int next = voice.loop ? (index + 1) % audio.getNumSamples() : std::min(index + 1, audio.getNumSamples() - 1);
+            const auto fraction = static_cast<float>(phase - index);
+            const auto interpolate = [&](int channel, float gain)
+            {
+                const auto* data = audio.getReadPointer(channel);
+                return (data[index] + (data[next] - data[index]) * fraction) * gain * fade;
+            };
+            const auto& channel = current->channels[voice.channel];
+            Stereo level { interpolate(0, voice.leftGain), interpolate(audio.getNumChannels() - 1, voice.rightGain) };
+            level.apply(channel.mix);
+            const auto bus = static_cast<std::size_t>(channel.destination);
+            if (current->directInputs[bus])
+            {
+                clipMix->left[bus][frame] += level.left;
+                clipMix->right[bus][frame] += level.right;
+            }
+            voice.position += voice.increment;
+        };
+
         int activeFrames = 0;
         for (int frame = 0; frame < count; ++frame)
         {
             if (playing && beat + epsilon >= end && !song)
             {
                 beat = std::max(0.0, beat - end);
+                if (take != 0)
+                    recordingLoopOffset += end;
                 beatRemainder = 0.0;
                 eventIndex = 0;
             }
@@ -611,7 +769,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     voice.remaining -= step;
                     if (voice.remaining <= epsilon)
                     {
-                        if (auto& runtime = current->channels[voice.channel].instrument.runtime)
+                        if (auto& runtime = current->channels[voice.channel].instrument.runtime;
+                            runtime && liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.pitch)] == 0)
                             runtime->note(voice.pitch, 0.0f, frame);
                         voice = midiVoices[--midiVoiceCount];
                     }
@@ -642,28 +801,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         continue;
                     }
 
-                    const auto phase = voice.loop ? std::fmod(voice.position, audio.getNumSamples()) : voice.position;
-                    const int index = static_cast<int>(phase);
-                    const int next = voice.loop ? (index + 1) % audio.getNumSamples() : std::min(index + 1, audio.getNumSamples() - 1);
-                    const float fraction = static_cast<float>(phase - index);
                     const auto fade = voice.loop ? static_cast<float>(std::min({ 1.0,
                         voice.position / (voice.increment * sampleRate * 0.004), voice.remainingBeats / (step * sampleRate * 0.007) })) : 1.0f;
-                    const auto interpolate = [&](int channel, float gain)
-                    {
-                        const auto* data = audio.getReadPointer(channel);
-                        return (data[index] + (data[next] - data[index]) * fraction) * gain * fade;
-                    };
-                    const auto& channel = current->channels[voice.channel];
-                    Stereo level { interpolate(0, voice.leftGain),
-                                   interpolate(audio.getNumChannels() - 1, voice.rightGain) };
-                    level.apply(channel.mix);
-                    const auto bus = static_cast<std::size_t>(channel.destination);
-                    if (current->directInputs[bus])
-                    {
-                        clipMix->left[bus][frame] += level.left;
-                        clipMix->right[bus][frame] += level.right;
-                    }
-                    voice.position += voice.increment;
+                    mixVoice(voice, frame, fade);
                     voice.remainingBeats -= step;
                     ++i;
                 }
@@ -677,10 +817,34 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
         }
 
+        if (monitoring)
+            for (auto& liveVoice : liveVoices)
+            {
+                auto& voice = liveVoice.sample;
+                if (voice.sample == nullptr)
+                    continue;
+                for (int frame = 0; frame < count; ++frame)
+                {
+                    const auto held = liveVoice.note.source != 0;
+                    if ((!voice.loop && voice.position >= voice.sample->audio.getNumSamples())
+                        || (!held && liveVoice.releaseSeconds <= 0.0))
+                    {
+                        liveVoice = {};
+                        break;
+                    }
+                    const auto attack = std::min(1.0, voice.position / (voice.increment * sampleRate * 0.004));
+                    const auto release = held ? 1.0 : liveVoice.releaseSeconds / 0.007;
+                    mixVoice(voice, frame, static_cast<float>((voice.loop ? attack : 1.0) * release));
+                    if (!held)
+                        liveVoice.releaseSeconds -= 1.0 / sampleRate;
+                }
+            }
+
+        const int mixFrames = monitoring ? count : activeFrames;
         if (current)
         {
             for (const auto& channel : current->channels)
-                if (const auto& processor = channel.instrument.runtime; processor && (activeFrames > 0 || sendPanic))
+                if (const auto& processor = channel.instrument.runtime; processor && (mixFrames > 0 || sendPanic))
                 {
                     auto& left = clipMix->instrumentLeft;
                     auto& right = clipMix->instrumentRight;
@@ -691,7 +855,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     const auto bus = static_cast<std::size_t>(channel.destination);
                     if (!current->directInputs[bus])
                         continue;
-                    for (int frame = 0; frame < activeFrames; ++frame)
+                    for (int frame = 0; frame < mixFrames; ++frame)
                     {
                         Stereo signal { left[frame], right[frame] };
                         signal.apply(channel.mix);
@@ -703,15 +867,15 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             for (const auto index : current->busOrder)
             {
                 const auto bus = static_cast<std::size_t>(index);
-                if (!current->activeBuses[bus] || activeFrames == 0)
+                if (!current->activeBuses[bus] || mixFrames == 0)
                     continue;
                 auto& left = clipMix->left[bus];
                 auto& right = clipMix->right[bus];
                 const auto& settings = current->buses[bus];
                 if (settings.swapStereo)
-                    std::swap_ranges(left.begin(), left.begin() + activeFrames, right.begin());
+                    std::swap_ranges(left.begin(), left.begin() + mixFrames, right.begin());
                 if (settings.invertPolarity)
-                    for (int frame = 0; frame < activeFrames; ++frame)
+                    for (int frame = 0; frame < mixFrames; ++frame)
                     {
                         left[frame] = -left[frame];
                         right[frame] = -right[frame];
@@ -727,15 +891,15 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                                 detector = { clipMix->left[source].data(), clipMix->right[source].data() };
                             }
                             effect.runtime->beginMidi(false);
-                            effect.runtime->process(left.data(), right.data(), activeFrames, sampleRate, current->bpm,
+                            effect.runtime->process(left.data(), right.data(), mixFrames, sampleRate, current->bpm,
                                                     blockBeat, playing, effect, false, detector);
                         }
-                clipMix->equalizers[bus].process(left.data(), right.data(), activeFrames, settings.trackEQ, sampleRate);
+                clipMix->equalizers[bus].process(left.data(), right.data(), mixFrames, settings.trackEQ, sampleRate);
                 const auto gain = settings.muted ? 0.0f : settings.gain;
                 const auto angle = (settings.pan + 1.0f) * (std::numbers::pi_v<float> / 4.0f);
                 const auto leftGain = gain * (settings.circularPan ? std::max(0.0f, std::cos(angle)) : 1.0f - std::max(0.0f, settings.pan));
                 const auto rightGain = gain * (settings.circularPan ? std::sin(angle) : 1.0f + std::min(0.0f, settings.pan));
-                for (int frame = 0; frame < activeFrames; ++frame)
+                for (int frame = 0; frame < mixFrames; ++frame)
                 {
                     if (settings.stereoWidth != 1.0f)
                     {
@@ -752,8 +916,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 for (const auto& send : current->audibleSends[bus])
                 {
                     const auto destination = static_cast<std::size_t>(send.destination);
-                    juce::FloatVectorOperations::addWithMultiply(clipMix->left[destination].data(), left.data(), send.gain, activeFrames);
-                    juce::FloatVectorOperations::addWithMultiply(clipMix->right[destination].data(), right.data(), send.gain, activeFrames);
+                    juce::FloatVectorOperations::addWithMultiply(clipMix->left[destination].data(), left.data(), send.gain, mixFrames);
+                    juce::FloatVectorOperations::addWithMultiply(clipMix->right[destination].data(), right.data(), send.gain, mixFrames);
                 }
             }
         }
@@ -761,8 +925,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         for (int frame = 0; frame < count; ++frame)
         {
             const auto gain = smoothedOutputGain.getNextValue();
-            const auto left = frame < activeFrames ? clipMix->left[0][frame] * gain : 0.0f;
-            const auto right = frame < activeFrames ? clipMix->right[0][frame] * gain : 0.0f;
+            const auto left = frame < mixFrames ? clipMix->left[0][frame] * gain : 0.0f;
+            const auto right = frame < mixFrames ? clipMix->right[0][frame] * gain : 0.0f;
             for (int channel = 0; channel < outputChannels; ++channel)
                 if (output[channel] != nullptr)
                 {
@@ -788,6 +952,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     }
     if (missed)
         underruns.fetch_add(1, std::memory_order_relaxed);
+    if (take != 0)
+        live->setRecordedThrough(beat + recordingLoopOffset);
 
     const auto decay = static_cast<float>(std::exp(-static_cast<double>(frames) / (sampleRate * 0.2)));
     const auto update = [decay](auto& meter, float peak, bool active)

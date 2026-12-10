@@ -25,6 +25,8 @@ public:
     void deleteSelected();
     void duplicateSelected();
     void splitSelected();
+    bool writeInputNotes(std::span<const engine::MidiNoteEvent>, bool replace);
+    void finishInteraction();
     int selectionSize() const noexcept { return static_cast<int>(selected.size()); }
     bool isEditing() const noexcept { return gesture != Gesture::none || editingNote >= 0; }
 
@@ -43,6 +45,10 @@ public:
     std::function<void(const juce::String&)> onStatus;
     std::function<void(double)> onSeek;
     double playhead { -1.0 };
+    std::optional<engine::Tick> stepCursor;
+    std::vector<engine::MidiNoteEvent> stepPreview;
+    int scaleRoot {};
+    std::uint16_t scaleMask { 0xfff };
     engine::Tick snap { engine::ticksPerStep };
     int pixelsPerBeat { 115 };
     static constexpr int keyWidth = 58;

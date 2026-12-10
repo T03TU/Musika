@@ -21,7 +21,7 @@ public:
     juce::AudioPluginInstance* plugin() const noexcept { return instance.get(); }
     float gainReduction() const noexcept { return builtIn ? builtIn->gainReduction() : 0.0f; }
 
-    void beginMidi(bool panic);
+    bool beginMidi(bool panic);
     void note(int pitch, float velocity, int frame);
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
