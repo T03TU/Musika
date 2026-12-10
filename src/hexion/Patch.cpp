@@ -8,8 +8,8 @@
 namespace musika::hexion
 {
 const std::array<Control, main::count> mainControls {{
-    { "Draft oversampling", 0, 6, 2, 1, "", "1×|2×|4×|8×|16×|32×|64×" },
-    { "Render oversampling", 0, 6, 3, 1, "", "1×|2×|4×|8×|16×|32×|64×" },
+    { "Draft oversampling", 0, 6, 2, 1, "", "1\xc3\x97|2\xc3\x97|4\xc3\x97|8\xc3\x97|16\xc3\x97|32\xc3\x97|64\xc3\x97" },
+    { "Render oversampling", 0, 6, 3, 1, "", "1\xc3\x97|2\xc3\x97|4\xc3\x97|8\xc3\x97|16\xc3\x97|32\xc3\x97|64\xc3\x97" },
     { "HQ Draft envelopes", 0, 1, 1, 1 }, { "HQ Render envelopes", 0, 1, 1, 1 },
     { "Gibbs Off", 0, 1, 1, 1 }, { "Mono legato", 0, 1, 0, 1 },
     { "Portamento", 0, 2000, 0, 1, " ms" }, { "Global pitch envelope", 0, 1, 0, 1 },
@@ -21,11 +21,11 @@ const std::array<Control, main::count> mainControls {{
     { "Mod Y", 0, 1, .5f, .01f }, { "EQ routing", 0, 3, 0, 1, "", "Off|OUT + FX|OUT|FX" }
 }};
 const std::array<Control, op::count> opControls {{
-    { "Ratio", .03125f, 32, 1, .0001f, "×" }, { "Offset", -20000, 20000, 0, .1f, " Hz" },
-    { "Initial phase", 0, 1, 0, .001f }, { "SH · Shape", 0, 1, 0, .001f },
-    { "TN · Tension", -1, 1, 0, .001f }, { "SK · Skew", -1, 1, 0, .001f },
-    { "SN · Sine shaper", 0, 1, 0, .001f }, { "FL · Pre-filter", 0, 1, 1, .001f },
-    { "NS · Noise", 0, 1, 0, .001f }, { "Global phase", 0, 1, 0, 1 },
+    { "Ratio", .03125f, 32, 1, .0001f, "\xc3\x97" }, { "Offset", -20000, 20000, 0, .1f, " Hz" },
+    { "Initial phase", 0, 1, 0, .001f }, { "SH \xc2\xb7 Shape", 0, 1, 0, .001f },
+    { "TN \xc2\xb7 Tension", -1, 1, 0, .001f }, { "SK \xc2\xb7 Skew", -1, 1, 0, .001f },
+    { "SN \xc2\xb7 Sine shaper", 0, 1, 0, .001f }, { "FL \xc2\xb7 Pre-filter", 0, 1, 1, .001f },
+    { "NS \xc2\xb7 Noise", 0, 1, 0, .001f }, { "Global phase", 0, 1, 0, 1 },
     { "Center DC", 0, 1, 1, 1 }, { "Declick", 0, 1, 1, 1 }, { "Band limit", 0, 1, 1, 1 },
     { "Synthesis mode", 0, 2, 0, 1, "", "Morph|Additive|Pluck" }, { "Pluck damping", 0, 1, .28f, .001f }
 }};
@@ -384,21 +384,54 @@ std::shared_ptr<const Patch> compile(Patch patch, const Patch* previous)
         patch.tables[i] = match != first + i ? patch.tables[static_cast<std::size_t>(match - first)]
                                             : buildTable(patch.osc[i], patch.global[main::gibbs] != 0);
     }
+    std::array<bool, filters> activeFilter {};
+    std::array<bool, operators> activeOsc {};
     for (int f = filters - 1; f >= 0; --f)
-        patch.activeFilter[f] = patch.route[operators + f].out != 0 || patch.route[operators + f].fx != 0
-            || (f + 1 < filters && patch.activeFilter[f + 1] && patch.filter[f].values[filt::next] != 0);
+        activeFilter[f] = patch.route[operators + f].out != 0 || patch.route[operators + f].fx != 0
+            || (f + 1 < filters && activeFilter[f + 1] && patch.filter[f].values[filt::next] != 0);
     for (int i = 0; i < operators; ++i)
     {
-        patch.activeOsc[i] = patch.route[i].fx != 0 || patch.route[i].out != 0;
+        activeOsc[i] = patch.route[i].fx != 0 || patch.route[i].out != 0;
         for (int f = 0; f < filters; ++f)
-            patch.activeOsc[i] |= patch.activeFilter[f] && patch.filterInput[f][i] != 0;
+            activeOsc[i] |= activeFilter[f] && patch.filterInput[f][i] != 0;
     }
     for (int pass = 0; pass < operators; ++pass)
         for (int receiver = 0; receiver < operators; ++receiver)
-            if (patch.activeOsc[receiver])
+            if (activeOsc[receiver])
                 for (int source = 0; source < operators; ++source)
-                    patch.activeOsc[source] |= patch.rm[receiver][source] != 0
+                    activeOsc[source] |= patch.rm[receiver][source] != 0
                         || (patch.osc[receiver].values[op::mode] != 2 && patch.fm[receiver][source] != 0);
+    const auto mask = [](const auto& items, auto enabled)
+    {
+        unsigned result = 0, bit = 1;
+        for (const auto& item : items)
+        {
+            if (enabled(item)) result |= bit;
+            bit <<= 1;
+        }
+        return result;
+    };
+    const auto nonzero = [](auto value) { return value != 0; };
+    const auto modulated = [](const Articulation& a)
+    {
+        for (unsigned i = 0; i < a.curves.size(); ++i)
+            if (a.curves[i].depth != 0 && (i == art::lfo || !a.curves[i].points.empty()))
+                return true;
+        return false;
+    };
+    patch.operatorMask = mask(activeOsc, nonzero);
+    patch.filterMask = mask(activeFilter, nonzero);
+    for (int i = 0; i < operators; ++i)
+    {
+        patch.fmMask[i] = mask(patch.fm[i], nonzero);
+        patch.rmMask[i] = mask(patch.rm[i], nonzero);
+        patch.oscArtMask[i] = mask(patch.osc[i].articulation, modulated);
+    }
+    for (int i = 0; i < filters; ++i)
+    {
+        patch.filterInputMask[i] = mask(patch.filterInput[i], nonzero);
+        patch.filterArtMask[i] = mask(patch.filter[i].articulation, modulated);
+    }
     return std::make_shared<const Patch>(std::move(patch));
 }
 

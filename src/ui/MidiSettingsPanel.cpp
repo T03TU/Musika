@@ -75,9 +75,9 @@ struct MidiSettingsPanel::InputRow final : juce::Component
         {
             case State::disabled:     text = "Disabled"; break;
             case State::disconnected: text = "Disconnected"; break;
-            case State::openFailed:   text = "Couldn’t open input"; break;
+            case State::openFailed:   text = L"Couldn\u2019t open input"; break;
             case State::connected:
-                text = input.notesReceived == 0 ? juce::String("Connected · Waiting for notes")
+                text = input.notesReceived == 0 ? juce::String(L"Connected \u00b7 Waiting for notes")
                     : "Notes received: " + juce::String(input.notesReceived);
                 break;
         }
@@ -196,7 +196,7 @@ void MidiSettingsPanel::refresh()
         [](const auto& input) { return input.state == State::openFailed; });
     summary.setText(present == 0 ? juce::String("No MIDI inputs available.")
         : juce::String(present) + (present == 1 ? " input detected" : " inputs detected")
-            + " · " + juce::String(connected) + " connected", juce::dontSendNotification);
+            + L" \u00b7 " + juce::String(connected) + " connected", juce::dontSendNotification);
     tip.setText(present == 0 ? "Reconnect the keyboard directly to a USB port, then select Rescan."
         : openFailed ? "If an input could not be opened, close other MIDI apps using it and select Rescan."
         : connected == 0 ? "Enable an input below, then play a key to verify the connection."

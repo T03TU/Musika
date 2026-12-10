@@ -2,6 +2,8 @@
 #include "storage/NfoSidecar.h"
 #include "ui/BrowserModel.h"
 #include "ui/BrowserPanel.h"
+#include "ui/ChannelRackComponent.h"
+#include "ui/Workspace.h"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 
@@ -196,4 +198,35 @@ TEST_CASE("BrowserPanel exposes six tabs, left-only scrollbar, live DAW state, a
         if (row.node->label == "Compressor")
             foundCompressor = true;
     CHECK(foundCompressor);
+}
+
+TEST_CASE("Hexion is searchable under Browser generators and its drag reaches the Rack and workspace", "[browser][ui]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    DirectoryManager dirManager;
+    juce::AudioDeviceManager deviceManager;
+    BrowserPanel panel(dirManager, deviceManager);
+    panel.setSize(280, 680);
+    panel.setActiveTab(TabId::plugins);
+    panel.setSearchQuery("Hexion");
+    const auto& rows = panel.getLayout().rows;
+    const auto match = std::find_if(rows.begin(), rows.end(), [](const auto& row) { return row.node->label == "Hexion"; });
+    REQUIRE(match != rows.end());
+    CHECK(match->node->parentId == "plugins-root/generators");
+    const auto desc = match->node->payload.toDragDescription();
+    REQUIRE(desc == "musika-instrument:builtin:hexion");
+
+    musika::engine::Project project;
+    ChannelRackComponent rack(project.patterns.front().data, project);
+    Workspace workspace;
+    juce::String rackPayload, workspacePayload;
+    rack.onAddInstrument = [&](const auto& payload) { rackPayload = payload; };
+    workspace.onAddInstrument = [&](const auto& payload) { workspacePayload = payload; };
+    const juce::DragAndDropTarget::SourceDetails drag(desc, &panel, { 10, 10 });
+    REQUIRE(rack.isInterestedInDragSource(drag));
+    REQUIRE(workspace.isInterestedInDragSource(drag));
+    rack.itemDropped(drag);
+    workspace.itemDropped(drag);
+    CHECK(rackPayload == "builtin:hexion");
+    CHECK(workspacePayload == rackPayload);
 }

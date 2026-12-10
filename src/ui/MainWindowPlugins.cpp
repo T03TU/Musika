@@ -1,5 +1,13 @@
 #include "MainWindow.h"
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <psapi.h>
+#endif
+
 namespace musika::ui
 {
 using namespace engine;
@@ -18,9 +26,30 @@ ProcessorSlot vstSlot(const juce::PluginDescription& description)
     return slot;
 }
 
+ProcessorSlot builtInSlot(const BuiltInGenerator& generator)
+{
+    ProcessorSlot slot;
+    slot.kind = generator.kind;
+    slot.name = generator.name;
+    if (slot.kind == ProcessorKind::hexion)
+        slot.hexionPatch = hexion::compile(hexion::factoryPatch(0));
+    return slot;
+}
+
 bool validBus(const Project& project, int bus)
 {
     return juce::isPositiveAndBelow(bus, static_cast<int>(project.buses.size()));
+}
+
+std::optional<std::size_t> processWorkingSet()
+{
+   #if JUCE_WINDOWS
+    PROCESS_MEMORY_COUNTERS counters {};
+    counters.cb = sizeof(counters);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, counters.cb))
+        return counters.WorkingSetSize;
+   #endif
+    return std::nullopt;
 }
 }
 
@@ -115,26 +144,27 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
 
 void MainContentComponent::addBrowserInstrument(const juce::String& payload)
 {
-    if (payload == "builtin:tone")
+    const auto builtIn = std::find_if(builtInGenerators.begin(), builtInGenerators.end(),
+        [&](const auto& entry) { return payload == entry.payload; });
+    if (builtIn != builtInGenerators.end())
     {
-        ProcessorSlot tone;
-        tone.kind = ProcessorKind::tone;
-        tone.name = "Basic Synth";
-        if (addInstrument(std::move(tone), true) >= 0)
+        if (addInstrument(builtInSlot(*builtIn), true) >= 0)
         {
             browser.recordRecentItem({
-                "plugin:builtin:basic_synth",
-                "Basic Synth",
+                builtIn->nodeId,
+                builtIn->name,
                 NodeKind::pluginEntry,
                 IconType::gear,
-                "builtin:basic_synth",
+                builtIn->thumbnail,
                 {},
                 {},
-                { PayloadKind::instrument, "builtin:tone" },
+                { PayloadKind::instrument, builtIn->payload },
                 { "Plugin", "Synth", "Generator" },
                 juce::Time::getCurrentTime()
             });
             showEditor(Pane::rack);
+            if (builtIn->kind == ProcessorKind::hexion)
+                openInstrument();
         }
         return;
     }
@@ -258,8 +288,8 @@ void MainContentComponent::addBrowserEffect(int bus, const juce::String& payload
 void MainContentComponent::showInstruments(juce::Component& anchor)
 {
     juce::PopupMenu menu;
-    menu.addItem(1, "Basic Synth");
-    menu.addItem(4, "Hexion");
+    menu.addItem(1, basicSynth.name);
+    menu.addItem(4, hexionSynth.name);
     const auto descriptions = pluginManager.getInstruments();
     juce::PopupMenu vst;
     for (std::size_t i = 0; i < descriptions.size(); ++i)
@@ -274,21 +304,12 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
             if (!safe || safe->projectEpoch != epoch)
                 return;
             if (id == 1)
-            {
-                ProcessorSlot tone;
-                tone.kind = ProcessorKind::tone;
-                tone.name = "Basic Synth";
-                safe->addInstrument(std::move(tone), true);
-            }
+                safe->addInstrument(builtInSlot(basicSynth), true);
             else if (id == 2)
                 safe->scanPlugins(false);
             else if (id == 4)
             {
-                ProcessorSlot slot;
-                slot.kind = ProcessorKind::hexion;
-                slot.name = "Hexion";
-                slot.hexionPatch = hexion::compile(hexion::factoryPatch(0));
-                if (safe->addInstrument(std::move(slot), true) >= 0)
+                if (safe->addInstrument(builtInSlot(hexionSynth), true) >= 0)
                     safe->openInstrument();
             }
             else if (id >= 100 && static_cast<std::size_t>(id - 100) < descriptions.size())
@@ -348,7 +369,19 @@ void MainContentComponent::openHexion(int channelId, const juce::String& name, s
         {
             if (safe) safe->audioEngine.getLiveMidi().preview(channelId, pitch, velocity);
         };
-        hexionWindow = std::make_unique<HexionWindow>("HEXION  ·  " + name, std::move(editor));
+        editor->readPerformance = [safe = SafePointer(this)]
+        {
+            HexionEditor::Performance result;
+            if (safe)
+            {
+                const auto& audio = safe->audioEngine.getDeviceManager();
+                if (audio.getCurrentAudioDevice() != nullptr)
+                    result.audioLoad = audio.getCpuUsage();
+                result.residentBytes = processWorkingSet();
+            }
+            return result;
+        };
+        hexionWindow = std::make_unique<HexionWindow>(L"HEXION  \u00b7  " + name, std::move(editor));
         hexionWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
         {
             if (!safe) return false;

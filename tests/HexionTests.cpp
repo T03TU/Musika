@@ -6,6 +6,7 @@
 #include "plugins/HostedProcessor.h"
 #include "storage/ProjectSerializer.h"
 #include "storage/WavExport.h"
+#include "ui/HexionEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <numbers>
 
@@ -64,6 +65,27 @@ double powerAt(const juce::AudioBuffer<float>& audio, int frequency)
     }
     return std::hypot(sinePart, cosinePart) * 2 / audio.getNumSamples();
 }
+}
+
+TEST_CASE("Hexion displays Unicode control names and suffixes through JUCE")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    musika::ui::HexionEditor editor(compile(factoryPatch(0)), rate);
+    juce::StringArray labels;
+    juce::String ratioSuffix;
+    const auto visit = [&](auto&& self, const juce::Component& root) -> void
+    {
+        if (const auto* label = dynamic_cast<const juce::Label*>(&root))
+            labels.add(label->getText());
+        if (const auto* slider = dynamic_cast<const juce::Slider*>(&root); slider && slider->getTitle() == "Ratio")
+            ratioSuffix = slider->getTextValueSuffix();
+        for (const auto* child : root.getChildren())
+            self(self, *child);
+    };
+    visit(visit, editor);
+    CHECK(labels.contains(juce::String(L"SH \u00b7 Shape")));
+    CHECK(labels.contains(juce::String(L"NS \u00b7 Noise")));
+    CHECK(ratioSuffix == L"\u00d7");
 }
 
 TEST_CASE("Hexion FM feedback reads the previous slice and RM reads current pre-RM operators")
@@ -151,6 +173,47 @@ TEST_CASE("Hexion envelope markers loop while held and progress through release"
     curve.sustain = -1;
     CHECK(envelopeTime(curve, 7, .5f, true) == Approx(2));
     CHECK(splineValue(std::array { Point { 0, -1 }, Point { 1, 1 } }, .75f) == Approx(.5));
+}
+
+TEST_CASE("Hexion preserves four notes at seven-voice unison and updates held notes when a modulator is removed")
+{
+    auto model = factoryPatch(2);
+    model.chorus[chorus::wet] = model.room[room::wet] = 0;
+    const auto patch = compile(model);
+    constexpr int frames = 8192;
+    const std::array notes { NoteEvent { 1, 48, 0, .6f, -.4f }, NoteEvent { 2, 55, 0, .6f, -.2f },
+                             NoteEvent { 3, 60, 0, .6f, .2f }, NoteEvent { 4, 64, 0, .6f, .4f } };
+    Engine poly;
+    poly.prepare(rate);
+    juce::AudioBuffer<float> chord(2, frames), sum(2, frames);
+    chord.clear();
+    sum.clear();
+    poly.render(chord.getWritePointer(0), chord.getWritePointer(1), frames, 120, *patch, false, notes, false);
+    for (const auto& note : notes)
+    {
+        Engine solo;
+        solo.prepare(rate);
+        const auto audio = run(solo, *patch, frames, { note });
+        for (int channel = 0; channel < 2; ++channel)
+            sum.addFrom(channel, 0, audio, channel, 0, frames);
+    }
+    CHECK(chord.getRMSLevel(0, frames / 2, frames / 2) > .01f);
+    float error = 0;
+    for (int channel = 0; channel < 2; ++channel)
+        for (int sample = 0; sample < frames; ++sample)
+            error = std::max(error, std::abs(chord.getSample(channel, sample) - sum.getSample(channel, sample)));
+    CHECK(error < .0001f);
+
+    model = sine();
+    auto& mapping = model.osc[0].articulation[target::volume].curves[art::velocity];
+    mapping.points = {{ 0, -1 }};
+    mapping.depth = 1;
+    const auto silent = compile(model);
+    Engine edited;
+    edited.prepare(rate);
+    CHECK(run(edited, *silent, 256, {{ 5, 69, 0, 1, 0 }}).getMagnitude(0, 0, 256) == 0);
+    mapping.depth = 0;
+    CHECK(run(edited, *compile(model, silent.get()), 256).getMagnitude(0, 0, 256) > .9f);
 }
 
 TEST_CASE("Hexion mono legato returns to the last held pitch and the string tracks its note")

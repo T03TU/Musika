@@ -102,6 +102,21 @@ enum class PayloadKind
     projectFile
 };
 
+struct BuiltInGenerator
+{
+    engine::ProcessorKind kind;
+    const char* name;
+    const char* nodeId;
+    const char* thumbnail;
+    const char* payload;
+};
+
+inline constexpr BuiltInGenerator basicSynth { engine::ProcessorKind::tone, "Basic Synth",
+    "plugin:builtin:basic_synth", "builtin:basic_synth", "builtin:tone" };
+inline constexpr BuiltInGenerator hexionSynth { engine::ProcessorKind::hexion, "Hexion",
+    "plugin:builtin:hexion", "builtin:hexion", "builtin:hexion" };
+inline constexpr std::array builtInGenerators { basicSynth, hexionSynth };
+
 struct DragPayload
 {
     PayloadKind kind { PayloadKind::none };

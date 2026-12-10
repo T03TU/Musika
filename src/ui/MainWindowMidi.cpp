@@ -15,7 +15,7 @@ void MainContentComponent::showTypingOptions()
         velocity.addItem(200 + value, juce::String(value), true, typingVelocity == value);
     menu.addSubMenu("Base octave", octave);
     menu.addSubMenu("Typing velocity", velocity);
-    constexpr std::array layoutNames { "Chromatic", "Scale", "Major triads", "Minor triads", "4 × 4 drum pads" };
+    constexpr std::array layoutNames { L"Chromatic", L"Scale", L"Major triads", L"Minor triads", L"4 \u00d7 4 drum pads" };
     for (int i = 0; i < static_cast<int>(layoutNames.size()); ++i)
         layouts.addItem(100 + i, layoutNames[static_cast<std::size_t>(i)], true, i == static_cast<int>(typingLayout));
     menu.addSubMenu("Typing layout", layouts);

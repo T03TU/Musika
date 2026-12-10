@@ -3,12 +3,19 @@
 #include "../hexion/Patch.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <optional>
 
 namespace musika::ui
 {
 class HexionEditor final : public juce::Component, private juce::Timer, private juce::MidiKeyboardState::Listener
 {
 public:
+    struct Performance
+    {
+        std::optional<double> audioLoad;
+        std::optional<std::size_t> residentBytes;
+    };
+
     explicit HexionEditor(std::shared_ptr<const hexion::Patch>, double sampleRate);
     ~HexionEditor() override;
     void paint(juce::Graphics&) override;
@@ -18,6 +25,7 @@ public:
     bool isEditing() const noexcept { return dragging; }
     std::function<void(std::shared_ptr<const hexion::Patch>, bool)> onEdit;
     std::function<void(int pitch, int velocity)> onPreview;
+    std::function<Performance()> readPerformance;
 
 private:
     class Plot;
@@ -53,7 +61,7 @@ private:
     std::shared_ptr<const hexion::Patch> published;
     hexion::Patch model;
     const double rate;
-    juce::Label title, patchLabel, pageTitle;
+    juce::Label title, patchLabel, pageTitle, performance;
     juce::ComboBox presets;
     std::array<juce::TextButton, 11> tabs;
     juce::Viewport viewport;
@@ -68,6 +76,7 @@ private:
     std::vector<Plot*> plots;
     int module { 1 }, pane {}, artTarget { 1 }, source {}, partial {}, point { -1 };
     unsigned viewRevision {};
+    juce::uint32 lastPerformanceRead {};
     float envelopeSpan { 1.f };
     bool phaseBars {}, dragging {}, pending {}, changed {};
 };

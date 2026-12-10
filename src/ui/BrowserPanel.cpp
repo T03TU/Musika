@@ -607,9 +607,9 @@ public:
             {
                 const auto& st = peakData->stats;
                 statsText = juce::String(st.sampleRateHz / 1000.0, 1) + " kHz"
-                    + (st.bitDepth > 0 ? (" • " + juce::String(st.bitDepth) + "-bit") : "")
-                    + " • " + formatDuration(st.durationSeconds)
-                    + " • " + metadata.sizeFormatted;
+                    + (st.bitDepth > 0 ? (L" \u2022 " + juce::String(st.bitDepth) + "-bit") : "")
+                    + L" \u2022 " + formatDuration(st.durationSeconds)
+                    + L" \u2022 " + metadata.sizeFormatted;
             }
             g.setColour(palette.muted);
             g.setFont(workspace::font(10.5f));

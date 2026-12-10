@@ -48,7 +48,7 @@ void paintProceduralCard(juce::Graphics& g,
     g.setColour(juce::Colour(0xff181c20));
     g.fillRoundedRectangle(header, 2.0f);
 
-    if (key == "builtin:basic_synth")
+    if (key == basicSynth.thumbnail || key == hexionSynth.thumbnail)
     {
         g.setColour(juce::Colour(0xff38434a));
         g.fillRect(b);
@@ -84,7 +84,8 @@ void paintProceduralCard(juce::Graphics& g,
 
         g.setColour(palette.text.withAlpha(0.85f));
         g.setFont(workspace::font(8.5f, juce::Font::bold));
-        g.drawText("BASIC SYNTH", header.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
+        g.drawText(key == hexionSynth.thumbnail ? "HEXION" : "BASIC SYNTH",
+                   header.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
     }
     else if (key == "builtin:equalizer")
     {

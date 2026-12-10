@@ -144,7 +144,7 @@ public:
                 auto& d = dials[r][c];
                 d.setValue(100 * value(r, c), juce::dontSendNotification);
                 d.setColour(juce::Slider::rotarySliderFillColourId, r >= operators || c >= operators ? green : ring ? cyan : amber);
-                d.setTooltip(routeName(r, c) + " · " + juce::String(d.getValue(), 0) + "%");
+                d.setTooltip(routeName(r, c) + L" \u00b7 " + juce::String(d.getValue(), 0) + "%");
             }
     }
 
@@ -221,9 +221,9 @@ private:
     {
         auto dest = r < operators ? "OP " + juce::String(r + 1) : "Filter " + juce::String(r - operators + 1);
         if (c == 6) return dest + " pan";
-        if (c == 7) return dest + " → FX";
-        if (c == 8) return dest + " → OUT";
-        return "OP " + juce::String(c + 1) + " → " + dest;
+        if (c == 7) return dest + L" \u2192 FX";
+        if (c == 8) return dest + L" \u2192 OUT";
+        return "OP " + juce::String(c + 1) + L" \u2192 " + dest;
     }
 
     void showValue(int r, int c)
@@ -354,7 +354,7 @@ public:
                     if (index == c.sustain) marker << "S ";
                     if (index == c.loopStart) marker << "L ";
                     if (index == c.loopEnd) marker << "R ";
-                    if (p.step != 0) marker << (p.step > 0 ? "+" : "−");
+                    if (p.step != 0) marker << (p.step > 0 ? L"+" : L"\u2212");
                     g.drawText(marker, static_cast<int>(x) - 15, static_cast<int>(y) - 18, 35, 14, juce::Justification::centred);
                 }
             }
@@ -492,6 +492,10 @@ HexionEditor::HexionEditor(std::shared_ptr<const Patch> patch, double sampleRate
     presets.onChange = [this] { if (presets.getSelectedId() > 0) setPreset(presets.getSelectedId() - 1); };
     syncPresetBox();
     addAndMakeVisible(*pad); addAndMakeVisible(*matrix);
+    addAndMakeVisible(performance);
+    label(performance, {}, 12, dim);
+    performance.setJustificationType(juce::Justification::centredRight);
+    performance.setTooltip("Audio CPU is the share of the audio buffer deadline used by Musika. RAM is the Musika process working set.");
     constexpr std::array names { "MAIN", "OP 1", "OP 2", "OP 3", "OP 4", "OP 5", "OP 6", "FILT 1", "FILT 2", "FILT 3", "FX" };
     for (int i = 0; i < static_cast<int>(tabs.size()); ++i)
     {
@@ -535,6 +539,7 @@ void HexionEditor::resized()
     auto select = header.removeFromLeft(std::min(265, header.getWidth() / 2));
     presets.setBounds(select.withSizeKeepingCentre(select.getWidth(), 29));
     pad->setBounds(header.removeFromRight(105).reduced(0, 4));
+    performance.setBounds(header.reduced(gap, 0));
     area.removeFromTop(gap);
     auto bar = area.removeFromTop(30);
     for (std::size_t i = 0; i < tabs.size(); ++i)
@@ -614,6 +619,19 @@ void HexionEditor::timerCallback()
         submit(false);
         for (auto* plot : plots) plot->repaint();
     }
+    const auto now = juce::Time::getMillisecondCounter();
+    if (readPerformance && now - lastPerformanceRead >= 250)
+    {
+        lastPerformanceRead = now;
+        const auto load = readPerformance();
+        juce::StringArray stats;
+        if (load.audioLoad)
+            stats.add("Audio CPU " + juce::String(*load.audioLoad * 100, 0) + "%");
+        if (load.residentBytes)
+            stats.add("RAM " + juce::String(static_cast<double>(*load.residentBytes) / (1024 * 1024), 0) + " MiB");
+        performance.setText(stats.joinIntoString("  |  "), juce::dontSendNotification);
+        performance.setColour(juce::Label::textColourId, load.audioLoad && *load.audioLoad > .85 ? amber : dim);
+    }
 }
 
 void HexionEditor::syncPresetBox()
@@ -652,35 +670,37 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
     auto& f = *result;
     f.get = std::move(get); f.set = std::move(set);
     f.body.addAndMakeVisible(f.name);
-    label(f.name, spec.name, 13, dim);
-    f.name.setTooltip(spec.name);
+    const auto name = juce::String::fromUTF8(spec.name);
+    label(f.name, name, 13, dim);
+    f.name.setTooltip(name);
     if (spec.choices != nullptr)
     {
         f.type = Field::choice;
         f.min = static_cast<int>(spec.min);
         f.body.addAndMakeVisible(f.choices);
-        f.choices.setTitle(spec.name);
-        f.choices.addItemList(options(spec.choices), 1);
+        f.choices.setTitle(name);
+        f.choices.addItemList(options(juce::String::fromUTF8(spec.choices)), 1);
         f.choices.onChange = [this, &f] { f.set(static_cast<float>(f.choices.getSelectedId() + f.min - 1)); change(); };
     }
     else if (spec.step == 1 && spec.min == 0 && spec.max == 1)
     {
         f.type = Field::binary;
         f.body.addAndMakeVisible(f.toggle);
-        f.toggle.setButtonText(spec.name);
+        f.toggle.setButtonText(name);
         f.toggle.onClick = [this, &f] { f.set(f.toggle.getToggleState() ? 1.f : 0.f); change(); };
         f.name.setVisible(false);
     }
     else
     {
         f.body.addAndMakeVisible(f.slider);
-        f.slider.setTitle(spec.name);
+        f.slider.setTitle(name);
         f.slider.setSliderStyle(juce::Slider::LinearHorizontal);
         f.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 78, 20);
         f.slider.setRange(spec.min, spec.max, spec.step);
         f.slider.setDoubleClickReturnValue(true, spec.initial);
-        if (juce::String(spec.unit) == " Hz" && spec.max >= 1000) f.slider.setSkewFactorFromMidPoint(1000);
-        f.slider.setTextValueSuffix(spec.unit);
+        const auto unit = juce::String::fromUTF8(spec.unit);
+        if (unit == " Hz" && spec.max >= 1000) f.slider.setSkewFactorFromMidPoint(1000);
+        f.slider.setTextValueSuffix(unit);
         f.slider.setColour(juce::Slider::trackColourId, module > 0 && module < 7 ? amber : module < 10 && module > 6 ? green : cyan);
         f.slider.onDragStart = [this] { beginGesture(); };
         f.slider.onDragEnd = [this] { finishGesture(); };
@@ -842,7 +862,7 @@ void HexionEditor::rebuild()
         else if (pane == 4) bind(roomControls, model.room, 0, room::count);
         else
         {
-            field({ "Serial delay (D1 → D2 → D3)", 0, 1, 0, 1 },
+            field({ "Serial delay (D1 \xe2\x86\x92 D2 \xe2\x86\x92 D3)", 0, 1, 0, 1 },
                 [this] { return model.serialDelay ? 1.f : 0.f; }, [this](float v) { model.serialDelay = v != 0; });
             bind(delayControls, model.delay[pane - 1], 0, delay::count);
         }

@@ -6,6 +6,17 @@
 
 namespace musika::ui
 {
+bool Workspace::isInterestedInDragSource(const SourceDetails& drag)
+{
+    return onAddInstrument && drag.description.toString().startsWith("musika-instrument:");
+}
+
+void Workspace::itemDropped(const SourceDetails& drag)
+{
+    if (isInterestedInDragSource(drag))
+        onAddInstrument(drag.description.toString().fromFirstOccurrenceOf("musika-instrument:", false, false));
+}
+
 namespace
 {
 constexpr int titleHeight = 28;

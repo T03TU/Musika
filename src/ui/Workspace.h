@@ -9,7 +9,7 @@ namespace musika::ui
 {
 enum class Pane { rack, piano, playlist, mixer };
 
-class Workspace : public juce::Component
+class Workspace : public juce::Component, public juce::DragAndDropTarget
 {
 public:
     enum class Edge { left, right, top, bottom };
@@ -38,9 +38,12 @@ public:
     std::unique_ptr<juce::XmlElement> save() const;
     bool restore(const juce::XmlElement&);
     std::function<void()> onLayoutChanged, onFocusChanged;
+    std::function<void(const juce::String&)> onAddInstrument;
 
     void resized() override;
     void paintOverChildren(juce::Graphics&) override;
+    bool isInterestedInDragSource(const SourceDetails&) override;
+    void itemDropped(const SourceDetails&) override;
 
 private:
     struct PaneFrame;
