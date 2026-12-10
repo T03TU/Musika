@@ -500,6 +500,36 @@ juce::File MainContentComponent::projectFolder() const
     return documents.isDirectory() ? documents : juce::File::getSpecialLocation(juce::File::userHomeDirectory);
 }
 
+void MainContentComponent::updateHeaderLogo()
+{
+    constexpr int logoSize = 128;
+    static const auto source = brandIcon().rescaled(logoSize, logoSize);
+    if (source.isNull())
+        return;
+
+    const auto& palette = theme.colours();
+    const auto badge = palette.panel.interpolatedWith(palette.raised, 0.65f);
+    auto accent = palette.accent;
+    const auto brightness = accent.getPerceivedBrightness();
+    const auto minimumBrightness = badge.getPerceivedBrightness() + 0.35f;
+    if (brightness < minimumBrightness)
+        accent = accent.interpolatedWith(juce::Colours::white, (minimumBrightness - brightness) / (1.0f - brightness));
+
+    const auto highlight = accent.interpolatedWith(palette.text, 0.55f);
+    juce::ColourGradient shades(palette.panel, 0.0f, 0.0f, highlight, 1.0f, 0.0f, false);
+    // The source artwork's green channel carries the separation between the dark badge and the mark.
+    shades.addColour(8.0 / 255.0, palette.panel);
+    shades.addColour(32.0 / 255.0, badge);
+    shades.addColour(225.0 / 255.0, accent);
+
+    headerLogo = juce::Image(juce::Image::RGB, logoSize, logoSize, false);
+    const juce::Image::BitmapData input(source, juce::Image::BitmapData::readOnly);
+    const juce::Image::BitmapData output(headerLogo, juce::Image::BitmapData::writeOnly);
+    for (int y = 0; y < logoSize; ++y)
+        for (int x = 0; x < logoSize; ++x)
+            output.setPixelColour(x, y, shades.getColourAtPosition(input.getPixelColour(x, y).getGreen() / 255.0));
+}
+
 void MainContentComponent::paint(juce::Graphics& g)
 {
     const auto& palette = theme.colours();
@@ -512,7 +542,7 @@ void MainContentComponent::paint(juce::Graphics& g)
     for (const int y : { 55, navigationBounds.getBottom() - 1, footerBounds.getY() })
         g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
 
-    g.drawImageWithin(brandIcon(), 14, 12, 32, 32, juce::RectanglePlacement::centred);
+    g.drawImageWithin(headerLogo, 14, 12, 32, 32, juce::RectanglePlacement::centred);
     g.setColour(palette.text);
     g.setFont(workspace::font(21.0f, juce::Font::bold));
     g.drawText("Musika", 51, 0, 78, 56, juce::Justification::centredLeft);

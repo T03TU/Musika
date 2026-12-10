@@ -369,6 +369,7 @@ void MainContentComponent::saveWorkspaceSettings()
 void MainContentComponent::applyWorkspaceTheme()
 {
     theme.apply(themePreset, customAccent);
+    updateHeaderLogo();
     const auto& palette = theme.colours();
     for (auto* label : { &status, &routingTitle, &noteSelection })
         label->setColour(juce::Label::textColourId, palette.muted);
