@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+### Hexion synthesizer
+
+- Added Hexion to the Channel Rack instrument menu with a native editor, a persistent 9×9 FM/RM routing matrix, and five factory patches.
+- Added six operators with waveform morphing, 256-partial additive synthesis, and plucked-string synthesis. Hexion includes three chainable filters, editable articulation and waveshaping curves, up to nine unison voices, stereo effects, and master EQ.
+- Hexion supports live MIDI, the typing piano, and Piano Roll sequencing. Projects save each channel's patch in schema v8. WAV export uses the patch's separate Render quality settings and ends at the final Playlist clip.
 
 ### Browser
 
@@ -12,6 +18,10 @@
 - Added a reactive bottom metadata inspector (`Title`, `Date`, `Size`, `Path` over category vector watermarks) that switches to an interactive audio waveform scrubber with sample stats and **Stop** control when an audio file is selected.
 - Added a collapsible **TAGS** filter pill drawer, instant incremental search with automatic ancestor expansion, starring/favorites, and a draggable Library sidebar splitter persisted in `workspace.xml`.
 - Extended drag-and-drop across editors so instruments drop into the Channel Rack, patterns from **Current project** drop onto Playlist lanes, and built-in/VST3 effects drop onto Mixer tracks.
+
+### Interface
+
+- The Windows app icon follows the active workspace theme.
 
 ## 0.4.0
 
