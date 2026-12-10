@@ -6,6 +6,8 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 | --- | --- |
 | Browser | Owner-drawn 6-tab Browser (`ALL`, `PROJECT`, `PLUGINS`, `PRESETS`, `SOUNDS`, `STARRED`) unifying sample/preset/project folders with live `Current project` state and `Recent files`, left-edge micro-scrollbar, visual plugin & `.nfo`/`.png` thumbnails, tag/substring search, reactive metadata & waveform scrubber, and drag and drop into the Rack, Playlist, and Mixer. |
 | Channel Rack and Piano Roll | Share sampler, Basic Synth, and VST3 instrument channels across reusable patterns of up to 16 bars. Edit steps, notes, snap, and velocities. |
+| Browser | Indexes sample folders, filters filenames, previews audio, and supports drag and drop into the Rack or Playlist. |
+| Channel Rack and Piano Roll | Share sampler, Basic Synth, Hexion, and VST3 instrument channels across reusable patterns of up to 16 bars. Edit steps, notes, snap, and velocities. |
 | MIDI and typing piano | Play instruments from USB MIDI or a QWERTY keyboard, enter notes and chords one step at a time, and overdub into the active pattern. Set musical layouts, route controllers, and learn CC mappings for mix controls. |
 | Playlist | Arrange overlapping pattern instances and streamed audio clips on independent lanes. Move, trim, split, slip, fade, duplicate, or relink audio. |
 | Playback and Mixer | Schedules events from tick-based patterns. Streams audio from disk and routes stereo float audio through Master and up to 125 inserts with gain-controlled sends, built-in and VST3 effects, and peak meters. |
@@ -13,7 +15,7 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 
 ## Play and record notes
 
-1. Add a sampler, Basic Synth, or VST3 instrument in the Channel Rack and select it.
+1. Add a sampler, Basic Synth, Hexion, or VST3 instrument in the Channel Rack and select it.
 2. Open **Settings → MIDI** or press **F10**. Enable your controller and play a key to check the note count. Use **Rescan** after reconnecting a device. Press **Ctrl+T** to play with your computer keyboard. `Z` starts at C4 and `Q` at C5. Open **Piano input** for octave, velocity, scale, chord, and pad options.
 3. Press **Ctrl+E** while paused to enter notes or chords on the Piano Roll grid. Use **Forward / tie** (`Numpad *`) to add a rest or extend held notes and **Back** (`Numpad /`) to move back a step.
 4. To record a live take, switch to **Pattern mode**, click **Record notes**, then press **Play**. New notes layer into the active pattern. Press **Stop** to commit the take.

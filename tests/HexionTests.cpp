@@ -241,8 +241,13 @@ TEST_CASE("Hexion project patches round-trip, undo independently, and reject inv
     CHECK(loaded == project);
     auto json = juce::JSON::parse(file.getFile().loadFileAsString());
     REQUIRE(static_cast<int>(json.getProperty("schemaVersion", {})) == 8);
-    auto entry = json.getProperty("channels", {}).getArray()->getFirst();
-    entry.getProperty("hexionPatch", {}).getDynamicObject()->setProperty("version", 99);
+    const auto channels = json.getProperty("channels", {});
+    REQUIRE(channels.isArray());
+    REQUIRE(channels.size() == 2);
+    const auto instrument = (*channels.getArray())[0].getProperty("instrument", {});
+    auto* payload = instrument.getProperty("hexionPatch", {}).getDynamicObject();
+    REQUIRE(payload != nullptr);
+    payload->setProperty("version", 99);
     REQUIRE(file.getFile().replaceWithText(juce::JSON::toString(json)));
     CHECK(storage::ProjectSerializer::loadProject(file.getFile(), loaded).failed());
     CHECK(loaded == project);

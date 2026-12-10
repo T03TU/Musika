@@ -191,11 +191,11 @@ private:
         {
             const auto step = key.getModifiers().isShiftDown() ? 10 : 1;
             if (key == juce::KeyPress::leftKey || key == juce::KeyPress::downKey)
-                setValue(getValue() - step);
+                setValue(getValue() - step, juce::sendNotificationSync);
             else if (key == juce::KeyPress::rightKey || key == juce::KeyPress::upKey)
-                setValue(getValue() + step);
+                setValue(getValue() + step, juce::sendNotificationSync);
             else if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
-                setValue(0);
+                setValue(0, juce::sendNotificationSync);
             else return Slider::keyPressed(key);
             return true;
         }

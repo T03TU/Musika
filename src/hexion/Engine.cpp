@@ -505,8 +505,10 @@ struct Engine::State
 
     void configure(const Patch& patch, bool offline, double bpm) noexcept
     {
-        if (lastRevision == patch.revision && lastBpm == bpm) return;
         const auto quality = static_cast<int>(patch.global[offline ? main::render : main::draft]);
+        const auto highQuality = patch.global[offline ? main::hqRender : main::hqDraft] != 0;
+        if (lastRevision == patch.revision && lastBpm == bpm && logFactor == quality && hq == highQuality)
+            return;
         if (quality != logFactor)
         {
             for (auto& sub : subs) sub.untilControl = 0;
@@ -518,7 +520,7 @@ struct Engine::State
         const auto switchedMode = inMono != (patch.global[main::mono] != 0);
         inMono = patch.global[main::mono] != 0;
         beatIncrement = static_cast<float>(bpm / 60) / internalRate;
-        hq = patch.global[offline ? main::hqRender : main::hqDraft] != 0;
+        hq = highQuality;
         masterGoal = std::pow(10.f, patch.global[main::level] / 20);
         if (lastRevision == 0)
         {
