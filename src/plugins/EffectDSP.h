@@ -5,12 +5,24 @@
 
 namespace musika::plugins
 {
+struct DetectorInput
+{
+    const float* left {};
+    const float* right {};
+
+    float peak(int frame, float mainLeft, float mainRight) const noexcept
+    {
+        return left != nullptr ? std::max(std::abs(left[frame]), std::abs(right[frame]))
+                               : std::max(std::abs(mainLeft), std::abs(mainRight));
+    }
+};
+
 class EffectDSP
 {
 public:
     explicit EffectDSP(engine::ProcessorKind kind) : kind(kind) {}
     void prepare(double sampleRate, int maxBlockFrames);
-    void process(float* left, float* right, int frames, double bpm, const engine::ProcessorSlot&) noexcept;
+    void process(float* left, float* right, int frames, double bpm, const engine::ProcessorSlot&, DetectorInput = {}) noexcept;
     float gainReduction() const noexcept { return reduction.load(std::memory_order_relaxed); }
 
 private:
@@ -31,9 +43,9 @@ private:
         void push(float sample) noexcept;
     };
 
-    void processLegacy(float*, float*, int, const engine::ProcessorSlot&) noexcept;
+    void processLegacy(float*, float*, int, const engine::ProcessorSlot&, DetectorInput) noexcept;
     void processFilter(float*, float*, int, const engine::EffectParameters&, float mix) noexcept;
-    void processCompressor(float*, float*, int, const engine::EffectParameters&, float mix) noexcept;
+    void processCompressor(float*, float*, int, const engine::EffectParameters&, float mix, DetectorInput) noexcept;
     void processDelay(float*, float*, int, const engine::EffectParameters&, float mix, double bpm) noexcept;
     void processReverb(float*, float*, int, const engine::EffectParameters&, float mix) noexcept;
 

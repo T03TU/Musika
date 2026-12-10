@@ -45,6 +45,7 @@ struct Biquad
 };
 
 Biquad equalizerBand(const EffectParameters&, int band, double sampleRate) noexcept;
+Biquad trackEqualizerBand(const EffectParameters&, int band, double sampleRate) noexcept;
 Biquad lowpassSection(const EffectParameters&, double sampleRate) noexcept;
 int lowpassSections(const EffectParameters&) noexcept;
 }

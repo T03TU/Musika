@@ -150,6 +150,7 @@ add_executable(MusikaTests
     tests/WorkspaceTests.cpp
     src/ui/ChannelRackComponent.cpp
     src/ui/PianoRollComponent.cpp
+    src/ui/MixerComponent.cpp
     src/ui/PlaylistComponent.cpp
     src/ui/Workspace.cpp
 )

@@ -1,223 +1,775 @@
 #include "MixerComponent.h"
+#include "ViewportLayout.h"
 #include "WorkspaceTheme.h"
-#include <algorithm>
 
 namespace musika::ui
 {
 namespace
 {
+using namespace engine;
+constexpr int stripWidth = 130;
+constexpr int inspectorWidth = 344;
+constexpr int wideLayout = 620;
+constexpr auto noNotify = juce::dontSendNotification;
+
 juce::String busName(int index)
 {
     return index == 0 ? juce::String("Master") : "Insert " + juce::String(index);
 }
+
+juce::String levelText(float gain)
+{
+    return gain <= 0.0f ? juce::String::fromUTF8("-\xe2\x88\x9e") : juce::String(juce::Decibels::gainToDecibels(gain, -120.0f), 1);
 }
 
-MixerComponent::MixerComponent(engine::Project& state, engine::Sequencer& source)
-    : project(state), sequencer(source)
+const Send* routeTo(const Bus& bus, int destination)
 {
+    const auto found = std::find_if(bus.sends.begin(), bus.sends.end(), [destination](const auto& send)
+    { return send.destination == destination; });
+    return found != bus.sends.end() ? &*found : nullptr;
+}
+
+juce::String routeDescription(const Send& send)
+{
+    return send.sidechain ? juce::String("Sidechain") : juce::String(send.gain * 100.0f, 1) + "%";
+}
+
+void horizontal(juce::Slider& slider, double min, double max, double step, int textWidth)
+{
+    slider.setSliderStyle(juce::Slider::LinearHorizontal);
+    slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, textWidth, 22);
+    slider.setRange(min, max, step);
+}
+
+void configureFader(juce::Slider& slider)
+{
+    slider.setSliderStyle(juce::Slider::LinearVertical);
+    slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 60, 21);
+    slider.setNormalisableRange({ 0.0, maxBusGain,
+        [](double, double max, double proportion)
+        {
+            if (proportion <= 0.0 || proportion >= 1.0)
+                return proportion <= 0.0 ? 0.0 : max;
+            const auto db = proportion <= 0.8 ? -60.0 + 75.0 * proportion : 28.0 * (proportion - 0.8);
+            return juce::Decibels::decibelsToGain(db, -120.0);
+        },
+        [](double, double, double gain)
+        {
+            if (gain <= 0.0)
+                return 0.0;
+            const auto db = juce::Decibels::gainToDecibels(gain, -120.0);
+            return std::clamp(db <= 0.0 ? (db + 60.0) / 75.0 : 0.8 + db / 28.0, 0.0, 1.0);
+        } });
+    slider.textFromValueFunction = [](double gain) { return levelText(static_cast<float>(gain)) + " dB"; };
+    slider.valueFromTextFunction = [](const juce::String& text)
+    {
+        const auto input = text.trim();
+        if (input.containsIgnoreCase("inf") || input.contains(juce::String::fromUTF8("\xe2\x88\x9e")))
+            return 0.0;
+        return juce::Decibels::decibelsToGain(input.getDoubleValue(), -120.0);
+    };
+    slider.setDoubleClickReturnValue(true, 1.0);
+}
+}
+
+struct MixerComponent::Strip final : juce::Component
+{
+    Strip(MixerComponent& parent, int number) : owner(parent), index(number), name(busName(number))
+    {
+        configureFader(gain);
+        horizontal(pan, -1.0, 1.0, 0.01, 35);
+        name.setTitle("Inspect " + busName(index));
+        gain.setTitle(busName(index) + " fader");
+        pan.setTitle(busName(index) + " pan");
+        pan.setDoubleClickReturnValue(true, 0.0);
+        route.setTitle("Route selected track to " + busName(index));
+        mute.setTitle("Mute " + busName(index));
+        solo.setTitle("Solo " + busName(index));
+        name.onClick = [this] { owner.select(index); };
+        route.onClick = [this] { owner.showRoutes(owner.selected, index, route); };
+        mute.onClick = [this]
+        {
+            owner.project.buses[static_cast<std::size_t>(index)].muted = mute.getToggleState();
+            if (owner.onEdit) owner.onEdit(true);
+        };
+        solo.onClick = [this] { owner.toggleSolo(index); };
+        owner.bindSlider(gain, [this](float value) { return setMix(&MixSettings::gain, value); });
+        owner.bindSlider(pan, [this](float value) { return setMix(&MixSettings::pan, value); });
+        for (auto* control : std::initializer_list<juce::Component*> { &name, &gain, &pan, &mute, &solo, &route })
+            addAndMakeVisible(*control);
+        solo.setVisible(index != 0);
+    }
+
+    bool setMix(float MixSettings::*field, float value)
+    {
+        auto& current = owner.project.buses[static_cast<std::size_t>(index)].*field;
+        return std::exchange(current, value) != value;
+    }
+
+    void sync()
+    {
+        const auto& bus = owner.project.buses[static_cast<std::size_t>(index)];
+        name.setToggleState(index == owner.selected, noNotify);
+        gain.setValue(bus.gain, noNotify);
+        pan.setValue(bus.pan, noNotify);
+        mute.setToggleState(bus.muted, noNotify);
+        solo.setToggleState(owner.solo[static_cast<std::size_t>(index)], noNotify);
+        const auto* send = routeTo(owner.project.buses[static_cast<std::size_t>(owner.selected)], index);
+        route.setButtonText(send != nullptr ? routeDescription(*send) : "Route");
+        route.setToggleState(send != nullptr, noNotify);
+        route.setEnabled(owner.selected != 0 && owner.selected != index);
+        repaint();
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(9, 5);
+        name.setBounds(area.removeFromTop(24));
+        route.setBounds(area.removeFromBottom(23));
+        auto switches = area.removeFromBottom(24);
+        mute.setBounds(switches.removeFromLeft(55));
+        solo.setBounds(switches);
+        pan.setBounds(area.removeFromBottom(25));
+        meter = area.removeFromRight(44).reduced(1, 3);
+        gain.setBounds(area.reduced(1, 2));
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto& theme = workspace::colours(*this);
+        const auto card = getLocalBounds().toFloat().reduced(1.0f);
+        g.setColour(index == 0 ? theme.raised : theme.panel);
+        g.fillRoundedRectangle(card, 7.0f);
+        g.setColour(index == owner.selected ? theme.accent : theme.line);
+        g.drawRoundedRectangle(card, 7.0f, 1.0f);
+
+        const auto peaks = owner.sequencer.stereoMeter(index);
+        const std::array levels { peaks.left, peaks.right };
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        auto bars = meter.withTrimmedBottom(15).reduced(3, 1);
+        const auto barWidth = bars.getWidth() / 2;
+        for (std::size_t channel = 0; channel < levels.size(); ++channel)
+        {
+            const auto peak = levels[channel];
+            if (peak > hold[channel] || now >= holdUntil[channel])
+            {
+                hold[channel] = peak;
+                holdUntil[channel] = now + 1000.0;
+            }
+            const auto bar = bars.removeFromLeft(barWidth).reduced(2, 0);
+            const auto y = [&](float level)
+            {
+                const auto db = juce::Decibels::gainToDecibels(level, -60.0f);
+                return bar.getBottom() - 1 - juce::roundToInt(std::clamp((db + 60.0f) / 66.0f, 0.0f, 1.0f)
+                                                              * std::max(0, bar.getHeight() - 1));
+            };
+            g.setColour(theme.background);
+            g.fillRoundedRectangle(bar.toFloat(), 2.0f);
+            if (peak > 0.001f)
+            {
+                g.setColour(peak > 1.0f ? juce::Colour(0xfff6877c) : theme.signal);
+                g.fillRoundedRectangle(bar.withTop(y(peak)).toFloat(), 2.0f);
+            }
+            if (hold[channel] > 0.001f)
+            {
+                g.setColour(hold[channel] > 1.0f ? juce::Colour(0xfff6877c) : theme.accent);
+                g.drawHorizontalLine(y(hold[channel]), static_cast<float>(bar.getX()), static_cast<float>(bar.getRight()));
+            }
+        }
+        const auto held = std::max(hold[0], hold[1]);
+        g.setColour(held > 1.0f ? juce::Colour(0xfff6877c) : theme.muted);
+        g.setFont(workspace::font(10.0f));
+        g.drawText(levelText(held), meter.withTrimmedTop(meter.getHeight() - 15), juce::Justification::centred);
+    }
+
+    MixerComponent& owner;
+    int index;
+    juce::TextButton name, route;
+    juce::Slider gain, pan;
+    juce::ToggleButton mute { "Mute" }, solo { "Solo" };
+    juce::Rectangle<int> meter;
+    std::array<float, 2> hold {};
+    std::array<double, 2> holdUntil {};
+};
+
+struct MixerComponent::Inspector final : juce::Component
+{
+    enum class Page { effects, track, routing };
+
+    Inspector(MixerComponent& parent) : owner(parent)
+    {
+        addAndMakeVisible(view);
+        view.setViewedComponent(&content, false);
+        view.setScrollBarThickness(10);
+        heading.setFont(workspace::font(15.0f, juce::Font::bold));
+        for (auto* control : std::initializer_list<juce::Component*> { &heading, &back, &effectsTab, &trackTab, &routingTab })
+            addAndMakeVisible(*control);
+        back.onClick = [this] { owner.narrowInspector = false; owner.resized(); };
+        effectsTab.onClick = [this] { show(Page::effects); };
+        trackTab.onClick = [this] { show(Page::track); };
+        routingTab.onClick = [this] { show(Page::routing); };
+        rackBypass.onClick = [this] { editFlag(&Bus::bypassEffects, rackBypass); };
+        polarity.onClick = [this] { editFlag(&Bus::invertPolarity, polarity); };
+        swap.onClick = [this] { editFlag(&Bus::swapStereo, swap); };
+        panLaw.addItem("Balance", 1);
+        panLaw.addItem("Circular (-3 dB at center)", 2);
+        panLaw.onChange = [this]
+        {
+            const auto circular = panLaw.getSelectedId() == 2;
+            if (std::exchange(settings().circularPan, circular) != circular && owner.onEdit)
+                owner.onEdit(true);
+        };
+        horizontal(width, 0.0, 2.0, 0.01, 60);
+        width.setTitle("Stereo width");
+        width.setDoubleClickReturnValue(true, 1.0);
+        width.textFromValueFunction = [](double value) { return juce::String(juce::roundToInt(value * 100.0)) + "%"; };
+        width.valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue() / 100.0; };
+        owner.bindSlider(width, [this](float value) { return std::exchange(settings().stereoWidth, value) != value; });
+        resetEQ.onClick = [this]
+        {
+            if (!settings().trackEQ)
+                return;
+            settings().trackEQ.reset();
+            syncControls();
+            if (owner.onEdit) owner.onEdit(true);
+        };
+        addEffect.onClick = [this] { if (owner.onEffects) owner.onEffects(owner.selected, -1, addEffect); };
+        chooseRoute.onClick = [this]
+        {
+            if (destination.getSelectedId() > 0)
+                owner.showRoutes(owner.selected, destination.getSelectedId() - 1, chooseRoute);
+        };
+        destination.onChange = [this] { chooseRoute.setEnabled(destination.getSelectedId() > 0); };
+
+        for (auto* control : std::initializer_list<juce::Component*> {
+                 &addEffect, &rackBypass, &polarity, &swap, &panLawLabel, &panLaw, &widthLabel, &width,
+                 &eqLabel, &resetEQ, &incoming, &outgoing, &destination, &chooseRoute })
+            content.addChildComponent(*control);
+        destination.setTextWhenNothingSelected("Choose destination");
+        destination.setTitle("Route destination");
+        const auto specs = effectParameters(ProcessorKind::equalizer);
+        for (std::size_t i = 0; i < eqSliders.size(); ++i)
+        {
+            auto& slider = eqSliders[i];
+            const auto& spec = specs[i];
+            horizontal(slider, spec.minimum, spec.maximum, spec.step, 76);
+            if (spec.logarithmic)
+                slider.setSkewFactorFromMidPoint(std::sqrt(static_cast<double>(spec.minimum) * spec.maximum));
+            slider.setTextValueSuffix(spec.unit);
+            slider.setTitle(juce::String(bandNames[i / 3]) + " " + spec.name);
+            slider.setDoubleClickReturnValue(true, spec.initial);
+            eqLabels[i].setText(spec.name, noNotify);
+            content.addChildComponent(slider);
+            content.addChildComponent(eqLabels[i]);
+            owner.bindSlider(slider, [this, i](float value)
+            {
+                auto& eq = settings().trackEQ;
+                auto parameters = eq.value_or(defaultEffectParameters(ProcessorKind::equalizer));
+                if (parameters[i] == value)
+                    return false;
+                parameters[i] = value;
+                eq = parameters;
+                resetEQ.setEnabled(true);
+                return true;
+            });
+        }
+        for (std::size_t band = 0; band < bandLabels.size(); ++band)
+        {
+            bandLabels[band].setText(bandNames[band], noNotify);
+            content.addChildComponent(bandLabels[band]);
+        }
+
+        for (std::size_t i = 0; i < rows.size(); ++i)
+        {
+            auto& row = rows[i];
+            row.name.onClick = [this, i, &row]
+            { if (owner.onEffects) owner.onEffects(owner.selected, static_cast<int>(i), row.name); };
+            row.bypass.onClick = [this, i, &row]
+            {
+                if (i < settings().effects.size())
+                {
+                    settings().effects[i].bypass = row.bypass.getToggleState();
+                    if (owner.onEdit) owner.onEdit(true);
+                }
+            };
+            horizontal(row.mix, 0.0, 100.0, 0.1, 54);
+            row.mix.setTextValueSuffix("%");
+            row.mix.setTitle("Slot " + juce::String(static_cast<int>(i + 1)) + " wet mix");
+            row.mix.setDoubleClickReturnValue(true, 100.0);
+            owner.bindSlider(row.mix, [this, i](float value)
+            {
+                if (i >= settings().effects.size())
+                    return false;
+                auto& mix = settings().effects[i].mix;
+                const auto next = value / 100.0f;
+                return std::exchange(mix, next) != next;
+            });
+            row.detector.setTitle("Slot " + juce::String(static_cast<int>(i + 1)) + " Compressor detector");
+            row.detector.onChange = [this, i, &row]
+            {
+                if (i >= settings().effects.size() || settings().effects[i].kind != ProcessorKind::compressor)
+                    return;
+                const auto source = row.detector.getSelectedId() - 2;
+                if (source >= 0 && !hasSidechain(owner.project.buses, source, owner.selected))
+                    return;
+                if (std::exchange(settings().effects[i].sidechainSource, source) != source && owner.onEdit)
+                    owner.onEdit(true);
+            };
+            for (auto* control : std::initializer_list<juce::Component*> { &row.name, &row.bypass, &row.mix, &row.detector })
+                content.addChildComponent(*control);
+        }
+    }
+
+    ~Inspector() override { view.setViewedComponent(nullptr, false); }
+
+    Bus& settings() const { return owner.project.buses[static_cast<std::size_t>(owner.selected)]; }
+
+    void editFlag(bool Bus::*field, const juce::ToggleButton& control)
+    {
+        settings().*field = control.getToggleState();
+        if (owner.onEdit) owner.onEdit(true);
+    }
+
+    void show(Page next)
+    {
+        page = next;
+        view.setViewPosition(0, 0);
+        resized();
+    }
+
+    void syncControls()
+    {
+        const auto& bus = settings();
+        heading.setText(busName(owner.selected), noNotify);
+        rackBypass.setToggleState(bus.bypassEffects, noNotify);
+        polarity.setToggleState(bus.invertPolarity, noNotify);
+        swap.setToggleState(bus.swapStereo, noNotify);
+        panLaw.setSelectedId(bus.circularPan ? 2 : 1, noNotify);
+        width.setValue(bus.stereoWidth, noNotify);
+        const auto values = bus.trackEQ.value_or(defaultEffectParameters(ProcessorKind::equalizer));
+        for (std::size_t i = 0; i < eqSliders.size(); ++i)
+            eqSliders[i].setValue(values[i], noNotify);
+        resetEQ.setEnabled(bus.trackEQ.has_value());
+        addEffect.setEnabled(bus.effects.size() < maxEffects);
+        for (std::size_t i = 0; i < rows.size(); ++i)
+        {
+            auto& row = rows[i];
+            const auto* slot = i < bus.effects.size() ? &bus.effects[i] : nullptr;
+            auto name = juce::String(static_cast<int>(i + 1)) + "  ";
+            name += !slot ? juce::String("Empty") : slot->name + (slot->runtime ? "" : " (unavailable)");
+            row.name.setButtonText(name);
+            row.name.setEnabled(slot != nullptr);
+            row.bypass.setToggleState(slot != nullptr && slot->bypass, noNotify);
+            row.mix.setValue(slot != nullptr ? slot->mix * 100.0 : 0.0, noNotify);
+            row.detector.clear(noNotify);
+            if (slot && slot->kind == ProcessorKind::compressor)
+            {
+                row.detector.addItem("Detector · Track input", 1);
+                for (int source = 1; source < static_cast<int>(owner.project.buses.size()); ++source)
+                    if (hasSidechain(owner.project.buses, source, owner.selected))
+                        row.detector.addItem("Detector · " + busName(source), source + 2);
+                row.detector.setSelectedId(slot->sidechainSource + 2, noNotify);
+            }
+        }
+    }
+
+    void syncRoutes()
+    {
+        auto previous = destination.getSelectedId();
+        destination.clear(noNotify);
+        routesIn.clear();
+        routesOut.clear();
+        const auto add = [this](auto& rowsForDirection, int source, int target, const juce::String& text)
+        {
+            auto& button = *rowsForDirection.emplace_back(std::make_unique<juce::TextButton>(text));
+            button.onClick = [this, source, target, &button] { owner.showRoutes(source, target, button); };
+            content.addChildComponent(button);
+        };
+        for (int other = 0; other < static_cast<int>(owner.project.buses.size()); ++other)
+        {
+            if (other == owner.selected)
+                continue;
+            if (owner.selected != 0)
+                destination.addItem(busName(other), other + 1);
+            if (const auto* send = routeTo(owner.project.buses[static_cast<std::size_t>(other)], owner.selected))
+                add(routesIn, other, owner.selected, busName(other) + " · " + routeDescription(*send));
+            if (const auto* send = routeTo(settings(), other))
+                add(routesOut, owner.selected, other, busName(other) + " · " + routeDescription(*send));
+        }
+        destination.setSelectedId(previous, noNotify);
+        chooseRoute.setEnabled(destination.getSelectedId() > 0);
+        incoming.setText("Incoming (" + juce::String(static_cast<int>(routesIn.size())) + ")", noNotify);
+        outgoing.setText("Outgoing (" + juce::String(static_cast<int>(routesOut.size())) + ")", noNotify);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto& theme = workspace::colours(*this);
+        g.fillAll(theme.panel);
+        g.setColour(theme.line);
+        g.drawVerticalLine(0, 0.0f, static_cast<float>(getHeight()));
+    }
+
+    void resized() override
+    {
+        const bool effects = page == Page::effects;
+        const bool track = page == Page::track;
+        const bool routing = page == Page::routing;
+        const bool outbound = routing && owner.selected != 0;
+        auto area = getLocalBounds().reduced(6, 2);
+        auto header = area.removeFromTop(28);
+        if (back.isVisible())
+            back.setBounds(header.removeFromRight(108));
+        heading.setBounds(header);
+        auto tabs = area.removeFromTop(27);
+        const auto tabWidth = tabs.getWidth() / 3;
+        effectsTab.setBounds(tabs.removeFromLeft(tabWidth).reduced(1, 0));
+        trackTab.setBounds(tabs.removeFromLeft(tabWidth).reduced(1, 0));
+        routingTab.setBounds(tabs.reduced(1, 0));
+        effectsTab.setToggleState(effects, noNotify);
+        trackTab.setToggleState(track, noNotify);
+        routingTab.setToggleState(routing, noNotify);
+        view.setBounds(area);
+
+        const auto& slots = settings().effects;
+        const auto compressorCount = std::count_if(slots.begin(), slots.end(), [](const auto& slot)
+        { return slot.kind == ProcessorKind::compressor; });
+        const auto effectsHeight = 10 + (maxEffects + 1) * 28 + static_cast<int>(compressorCount) * 26;
+        const auto routesHeight = 10 + 28 * (1 + (outbound ? 2 : 0) + static_cast<int>(routesIn.size() + routesOut.size()));
+        fillViewport(content, view, 258, effects ? effectsHeight : track ? 420 : routesHeight);
+        auto panel = content.getLocalBounds().reduced(5, 5);
+
+        addEffect.setVisible(effects);
+        rackBypass.setVisible(effects);
+        if (effects)
+        {
+            auto bar = panel.removeFromTop(28);
+            addEffect.setBounds(bar.removeFromLeft(100).reduced(1, 2));
+            rackBypass.setBounds(bar.removeFromRight(145));
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i)
+        {
+            auto& row = rows[i];
+            const auto filled = effects && i < slots.size();
+            const auto keyed = filled && slots[i].kind == ProcessorKind::compressor;
+            row.name.setVisible(effects);
+            row.mix.setVisible(filled);
+            row.bypass.setVisible(filled);
+            row.detector.setVisible(keyed);
+            if (effects)
+            {
+                auto bar = panel.removeFromTop(28);
+                if (filled)
+                {
+                    row.mix.setBounds(bar.removeFromRight(96));
+                    row.bypass.setBounds(bar.removeFromRight(63));
+                }
+                row.name.setBounds(bar.reduced(1, 2));
+                if (keyed)
+                    row.detector.setBounds(panel.removeFromTop(26).reduced(2, 2));
+            }
+        }
+        for (auto* control : std::initializer_list<juce::Component*> {
+                 &polarity, &swap, &panLawLabel, &panLaw, &widthLabel, &width, &eqLabel, &resetEQ })
+            control->setVisible(track);
+        for (std::size_t i = 0; i < eqSliders.size(); ++i)
+        {
+            eqSliders[i].setVisible(track);
+            eqLabels[i].setVisible(track);
+        }
+        for (auto& label : bandLabels)
+            label.setVisible(track);
+        if (track)
+        {
+            auto input = panel.removeFromTop(28);
+            polarity.setBounds(input.removeFromLeft(128));
+            swap.setBounds(input);
+            auto pan = panel.removeFromTop(28);
+            panLawLabel.setBounds(pan.removeFromLeft(88));
+            panLaw.setBounds(pan.reduced(1, 2));
+            auto stereo = panel.removeFromTop(28);
+            widthLabel.setBounds(stereo.removeFromLeft(88));
+            width.setBounds(stereo);
+            panel.removeFromTop(7);
+            auto eqHeader = panel.removeFromTop(28);
+            resetEQ.setBounds(eqHeader.removeFromRight(94).reduced(1, 2));
+            eqLabel.setBounds(eqHeader);
+            for (std::size_t i = 0; i < eqSliders.size(); ++i)
+            {
+                if (i % 3 == 0)
+                    bandLabels[i / 3].setBounds(panel.removeFromTop(20));
+                auto line = panel.removeFromTop(24);
+                eqLabels[i].setBounds(line.removeFromLeft(68));
+                eqSliders[i].setBounds(line);
+            }
+        }
+        incoming.setVisible(routing);
+        outgoing.setVisible(outbound);
+        destination.setVisible(outbound);
+        chooseRoute.setVisible(outbound);
+        if (outbound)
+        {
+            outgoing.setBounds(panel.removeFromTop(28));
+            auto line = panel.removeFromTop(28);
+            chooseRoute.setBounds(line.removeFromRight(76).reduced(1, 2));
+            destination.setBounds(line.reduced(1, 2));
+        }
+        for (auto& button : routesOut)
+        {
+            button->setVisible(outbound);
+            if (outbound) button->setBounds(panel.removeFromTop(28).reduced(1, 2));
+        }
+        if (routing) incoming.setBounds(panel.removeFromTop(28));
+        for (auto& button : routesIn)
+        {
+            button->setVisible(routing);
+            if (routing) button->setBounds(panel.removeFromTop(28).reduced(1, 2));
+        }
+    }
+
+    struct SlotRow
+    {
+        juce::TextButton name;
+        juce::ToggleButton bypass { "Bypass" };
+        juce::Slider mix;
+        juce::ComboBox detector;
+    };
+
+    MixerComponent& owner;
+    Page page { Page::effects };
+    juce::Component content;
+    juce::Viewport view;
+    juce::Label heading, panLawLabel { {}, "Pan law" }, widthLabel { {}, "Stereo width" }, eqLabel { {}, "Track EQ" };
+    juce::Label incoming, outgoing;
+    juce::TextButton back { "Back to Mixer" }, effectsTab { "Effects" }, trackTab { "Track" }, routingTab { "Routing" };
+    juce::TextButton addEffect { "+ Effect" }, resetEQ { "Reset EQ" }, chooseRoute { "Route…" };
+    juce::ToggleButton rackBypass { "Bypass FX rack" }, polarity { "Invert polarity" }, swap { "Swap L/R" };
+    juce::ComboBox panLaw, destination;
+    juce::Slider width;
+    std::array<SlotRow, maxEffects> rows;
+    std::array<juce::Slider, 9> eqSliders;
+    std::array<juce::Label, 9> eqLabels;
+    std::array<juce::Label, 3> bandLabels;
+    std::vector<std::unique_ptr<juce::TextButton>> routesIn, routesOut;
+    static constexpr std::array bandNames { "Low shelf", "Mid bell", "High shelf" };
+};
+
+MixerComponent::MixerComponent(Project& state, Sequencer& source) : project(state), sequencer(source)
+{
+    stripView.setViewedComponent(&stripContents, false);
+    stripView.setScrollBarThickness(10);
+    addAndMakeVisible(stripView);
+    inspector = std::make_unique<Inspector>(*this);
+    addAndMakeVisible(*inspector);
     refresh();
 }
 
-void MixerComponent::addStrip(std::size_t i)
+MixerComponent::~MixerComponent() { stripView.setViewedComponent(nullptr, false); }
+
+void MixerComponent::bindSlider(juce::Slider& slider, std::function<bool(float)> set)
 {
-    auto& strip = *tracks.emplace_back(std::make_unique<Strip>());
-    strip.name.setText(busName(static_cast<int>(i)), juce::dontSendNotification);
-    strip.name.setJustificationType(juce::Justification::centredLeft);
-    strip.name.setFont(workspace::font(14.0f, juce::Font::bold));
-    strip.gain.setSliderStyle(juce::Slider::LinearVertical);
-    strip.gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 46, 21);
-    strip.gain.setRange(0.0, 1.25, 0.01);
-    strip.pan.setSliderStyle(juce::Slider::LinearHorizontal);
-    strip.pan.setTextBoxStyle(juce::Slider::TextBoxRight, false, 37, 21);
-    strip.pan.setRange(-1.0, 1.0, 0.01);
-    strip.gain.setTitle(strip.name.getText() + " gain");
-    strip.pan.setTitle(strip.name.getText() + " pan");
-    strip.gain.setDoubleClickReturnValue(true, 1.0);
-    strip.pan.setDoubleClickReturnValue(true, 0.0);
-
-    const auto changed = [this, i](float engine::MixSettings::*member, const juce::Slider& control)
+    slider.onDragStart = [this, &slider] { dragging = &slider; dragChanged = false; };
+    slider.onValueChange = [this, &slider, set = std::move(set)]
     {
-        auto& stripState = *tracks[i];
-        const auto value = static_cast<float>(control.getValue());
-        if (project.buses[i].*member != value)
-        {
-            project.buses[i].*member = value;
-            stripState.changed = stripState.dragging;
-            if (onEdit) onEdit(!stripState.dragging);
-        }
+        if (!set(static_cast<float>(slider.getValue())))
+            return;
+        if (dragging == &slider)
+            dragChanged = true;
+        if (onEdit) onEdit(dragging != &slider);
     };
-    strip.gain.onValueChange = [this, i, changed] { changed(&engine::MixSettings::gain, tracks[i]->gain); };
-    strip.pan.onValueChange = [this, i, changed] { changed(&engine::MixSettings::pan, tracks[i]->pan); };
-    for (auto* slider : { &strip.gain, &strip.pan })
+    slider.onDragEnd = [this, &slider]
     {
-        slider->onDragStart = [this, i] { tracks[i]->dragging = true; };
-        slider->onDragEnd = [this, i]
-        {
-            auto& track = *tracks[i];
-            track.dragging = false;
-            if (std::exchange(track.changed, false) && onEdit)
-                onEdit(true);
-        };
+        if (dragging != &slider)
+            return;
+        dragging = nullptr;
+        if (std::exchange(dragChanged, false) && onEdit)
+            onEdit(true);
+    };
+}
+
+void MixerComponent::select(int index)
+{
+    if (isEditing())
+        return;
+    if (selected != index)
+    {
+        selected = index;
+        inspector->view.setViewPosition(0, 0);
     }
-    strip.mute.onClick = [this, i]
-    {
-        project.buses[i].muted = tracks[i]->mute.getToggleState();
-        if (onEdit) onEdit(true);
-    };
-    strip.sends.onClick = [this, i] { showSends(static_cast<int>(i)); };
-    strip.effects.onClick = [this, i] { if (onEffects) onEffects(static_cast<int>(i), tracks[i]->effects); };
+    narrowInspector = true;
+    refresh();
+}
 
-    for (auto* control : std::initializer_list<juce::Component*> { &strip.name, &strip.gain, &strip.pan, &strip.mute, &strip.sends, &strip.effects })
-        addAndMakeVisible(*control);
-    strip.sends.setEnabled(i != 0);
+void MixerComponent::revealLastInsert()
+{
+    select(static_cast<int>(tracks.size()) - 1);
+    narrowInspector = false;
+    resized();
+    stripView.setViewPosition(stripContents.getWidth() - stripView.getMaximumVisibleWidth(), 0);
+}
+
+void MixerComponent::invalidateMenus(bool newProject)
+{
+    ++menuEpoch;
+    if (newProject)
+    {
+        dragging = nullptr;
+        dragChanged = false;
+        solo.reset();
+        selected = 0;
+        narrowInspector = false;
+        inspector->show(Inspector::Page::effects);
+        stripView.setViewPosition(0, 0);
+        inspector->view.setViewPosition(0, 0);
+    }
+    for (auto& strip : tracks)
+    {
+        strip->hold.fill(0.0f);
+        strip->holdUntil.fill(0.0);
+    }
+}
+
+void MixerComponent::toggleSolo(int index)
+{
+    solo.flip(static_cast<std::size_t>(index));
+    tracks[static_cast<std::size_t>(index)]->sync();
+    if (onSoloChange) onSoloChange();
+}
+
+void MixerComponent::clearSolo()
+{
+    if (solo.none())
+        return;
+    solo.reset();
+    for (auto& track : tracks)
+        track->sync();
+    if (onSoloChange) onSoloChange();
 }
 
 void MixerComponent::refresh()
 {
+    selected = std::clamp(selected, 0, static_cast<int>(project.buses.size()) - 1);
+    for (auto i = project.buses.size(); i < solo.size(); ++i)
+        solo.reset(i);
     while (tracks.size() > project.buses.size())
         tracks.pop_back();
     while (tracks.size() < project.buses.size())
-        addStrip(tracks.size());
-    for (std::size_t i = 0; i < tracks.size(); ++i)
-    {
-        auto& strip = *tracks[i];
-        const auto& bus = project.buses[i];
-        strip.gain.setValue(bus.gain, juce::dontSendNotification);
-        strip.pan.setValue(bus.pan, juce::dontSendNotification);
-        strip.mute.setToggleState(bus.muted, juce::dontSendNotification);
-        strip.effects.setButtonText("Effects (" + juce::String(static_cast<int>(bus.effects.size())) + ")");
-        strip.sends.setButtonText(i == 0 ? "Output" : "Sends (" + juce::String(static_cast<int>(bus.sends.size())) + ")");
-    }
+        stripContents.addAndMakeVisible(*tracks.emplace_back(std::make_unique<Strip>(*this, static_cast<int>(tracks.size()))));
+    for (auto& track : tracks)
+        track->sync();
+    inspector->syncControls();
+    inspector->syncRoutes();
     resized();
-    repaint();
 }
 
-void MixerComponent::showSends(int source)
+void MixerComponent::refreshMeters()
 {
+    if (!stripView.isShowing())
+        return;
+    const auto visible = stripView.getViewArea();
+    for (auto& track : tracks)
+        if (visible.intersects(track->getBounds()))
+            track->repaint(track->meter);
+}
+
+void MixerComponent::refreshEffects()
+{
+    inspector->syncControls();
+    inspector->resized();
+}
+
+void MixerComponent::showRoutes(int source, int destination, juce::Component& anchor)
+{
+    if (source <= 0 || source == destination)
+        return;
+    const auto* current = routeTo(project.buses[static_cast<std::size_t>(source)], destination);
     juce::PopupMenu menu;
-    const auto& sends = project.buses[static_cast<std::size_t>(source)].sends;
-    for (int i = 0; i < static_cast<int>(project.buses.size()); ++i)
-        if (i != source)
+    menu.addSectionHeader(busName(source) + " to " + busName(destination));
+    menu.addItem(1, "Route at unity", true, current != nullptr && !current->sidechain);
+    menu.addItem(2, "Route only to this track");
+    menu.addItem(3, "Sidechain to this track", true, current != nullptr && current->sidechain);
+    menu.addItem(4, "Send level…", current != nullptr && !current->sidechain);
+    menu.addItem(5, "Remove route", current != nullptr);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        [safe = SafePointer(this), source, destination, epoch = menuEpoch](int id)
         {
-            const auto send = std::find_if(sends.begin(), sends.end(), [i](const auto& entry) { return entry.destination == i; });
-            const auto label = send != sends.end() ? busName(i) + "  " + juce::String(send->gain * 100.0f, 0) + "%"
-                                                   : busName(i);
-            menu.addItem(i + 1, label, true, send != sends.end());
-        }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&tracks[static_cast<std::size_t>(source)]->sends),
-        [safe = SafePointer(this), source](int choice)
-        {
-            if (safe && choice > 0 && juce::isPositiveAndBelow(source, static_cast<int>(safe->tracks.size()))
-                                   && juce::isPositiveAndBelow(choice - 1, static_cast<int>(safe->tracks.size())))
-                safe->editSend(source, choice - 1);
+            if (!safe || safe->menuEpoch != epoch)
+                return;
+            switch (id)
+            {
+                case 1: safe->changeRoute(source, destination, RouteEdit::route); break;
+                case 2: safe->changeRoute(source, destination, RouteEdit::routeOnly); break;
+                case 3: safe->changeRoute(source, destination, RouteEdit::sidechain); break;
+                case 4: safe->editSend(source, destination); break;
+                case 5: safe->changeRoute(source, destination, RouteEdit::remove); break;
+                default: break;
+            }
         });
+}
+
+void MixerComponent::changeRoute(int source, int destination, RouteEdit edit, float gain)
+{
+    const auto result = editRoute(project.buses, source, destination, edit, gain);
+    if (result == RouteResult::changed)
+    {
+        refresh();
+        if (onEdit) onEdit(true);
+    }
+    else if (result == RouteResult::feedback && onStatus)
+        onStatus("That route would create a feedback loop.");
 }
 
 void MixerComponent::editSend(int source, int destination)
 {
-    const auto& sends = project.buses[static_cast<std::size_t>(source)].sends;
-    const auto send = std::find_if(sends.begin(), sends.end(),
-                                   [destination](const auto& entry) { return entry.destination == destination; });
+    const auto* send = routeTo(project.buses[static_cast<std::size_t>(source)], destination);
+    if (send == nullptr || send->sidechain)
+        return;
     auto* dialog = new juce::AlertWindow(busName(source) + " to " + busName(destination),
-                                         "Enter send gain from 0 to 125%. Use 0 to remove the send.",
-                                         juce::MessageBoxIconType::NoIcon);
-    dialog->addTextEditor("gain", send == sends.end() ? "100" : juce::String(send->gain * 100.0f, 1));
+                                         "Enter a send level from above 0% to 125%.", juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor("gain", juce::String(send->gain * 100.0f, 2));
     dialog->addButton("Apply", 1, juce::KeyPress(juce::KeyPress::returnKey));
     dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     dialog->enterModalState(true, juce::ModalCallbackFunction::create(
-        [safe = SafePointer(this), dialog, source, destination](int result)
+        [safe = SafePointer(this), dialog, source, destination, epoch = menuEpoch](int result)
         {
-            if (!safe || result != 1 || !juce::isPositiveAndBelow(source, static_cast<int>(safe->tracks.size()))
-                                     || !juce::isPositiveAndBelow(destination, static_cast<int>(safe->tracks.size())))
+            if (!safe || result != 1 || safe->menuEpoch != epoch)
                 return;
             const auto entry = dialog->getTextEditorContents("gain").trim();
             const auto gain = entry.getFloatValue() / 100.0f;
-            if (entry.isEmpty() || !entry.containsOnly("0123456789.") || entry.retainCharacters(".").length() > 1
-                || !entry.containsAnyOf("0123456789") || !std::isfinite(gain) || gain < 0.0f || gain > 1.25f)
+            if (!entry.containsAnyOf("0123456789") || !entry.containsOnly("0123456789.")
+                || entry.retainCharacters(".").length() > 1 || !std::isfinite(gain) || gain <= 0.0f || gain > 1.25f)
             {
-                if (safe->onStatus) safe->onStatus("Enter a send gain from 0 to 125%.");
+                if (safe->onStatus) safe->onStatus("Enter a send level from above 0% to 125%.");
                 return;
             }
-            auto buses = safe->project.buses;
-            auto& next = buses[static_cast<std::size_t>(source)].sends;
-            const auto existing = std::find_if(next.begin(), next.end(), [destination](const auto& item)
-            {
-                return item.destination == destination;
-            });
-            if (existing == next.end() && gain > 0.0f)
-                next.push_back({ destination, gain });
-            else if (existing != next.end() && gain == 0.0f)
-                next.erase(existing);
-            else if (existing != next.end() && gain != existing->gain)
-                existing->gain = gain;
-            else
-                return;
-
-            std::vector<int> order;
-            if (!engine::routingOrder(buses, order))
-            {
-                if (safe->onStatus) safe->onStatus("That send would create a feedback loop.");
-                return;
-            }
-            safe->project.buses = std::move(buses);
-            safe->refresh();
-            if (safe->onEdit) safe->onEdit(true);
+            safe->changeRoute(source, destination, RouteEdit::route, gain);
         }), true);
-}
-
-void MixerComponent::resized()
-{
-    auto space = getLocalBounds().reduced(10, 4);
-    for (auto& track : tracks)
-    {
-        track->card = space.removeFromLeft(stripWidth).reduced(3, 0);
-        auto area = track->card.reduced(9, 4);
-        track->name.setBounds(area.removeFromTop(22));
-        track->effects.setBounds(area.removeFromTop(24).reduced(0, 2));
-        auto switches = area.removeFromBottom(24);
-        track->mute.setBounds(switches.removeFromLeft(53));
-        track->sends.setBounds(switches.reduced(1, 1));
-        track->pan.setBounds(area.removeFromBottom(23));
-        area.reduce(1, 2);
-        track->meter = area.removeFromRight(37);
-        track->gain.setBounds(area);
-    }
 }
 
 void MixerComponent::paint(juce::Graphics& g)
 {
-    const auto& [background, panel, canvas, raised, line, text, muted, accent, audio, signal] = workspace::colours(*this);
-    g.fillAll(canvas);
-    for (std::size_t i = 0; i < tracks.size(); ++i)
-    {
-        const auto& track = *tracks[i];
-        if (!g.clipRegionIntersects(track.card))
-            continue;
-        const auto bounds = track.meter;
-        g.setColour(i == 0 ? raised : panel);
-        g.fillRoundedRectangle(track.card.toFloat(), 6.0f);
-        g.setColour(i == 0 ? accent.withAlpha(0.5f) : line);
-        g.drawRoundedRectangle(track.card.toFloat().reduced(0.5f), 6.0f, 1.0f);
+    g.fillAll(workspace::colours(*this).canvas);
+}
 
-        const float peak = sequencer.meter(static_cast<int>(i));
-        const auto db = juce::Decibels::gainToDecibels(peak, -60.0f);
-        const auto label = db <= -60.0f ? juce::String("-inf") : juce::String(db, 1);
-        const auto bar = bounds.withTrimmedBottom(16).reduced(9, 2);
-        g.setColour(background);
-        g.fillRoundedRectangle(bar.toFloat(), 3.0f);
-        const auto amount = static_cast<int>(std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f) * bar.getHeight());
-        g.setColour(peak > 1.0f ? juce::Colour(0xfff6877c) : db > -6.0f ? accent : signal);
-        g.fillRoundedRectangle(bar.withTop(bar.getBottom() - amount).toFloat(), 2.0f);
-
-        g.setColour(line);
-        for (int tick = 1; tick <= 4; ++tick)
-        {
-            const auto y = bar.getY() + bar.getHeight() * tick / 5;
-            g.drawHorizontalLine(y, static_cast<float>(bar.getRight() + 2), static_cast<float>(bar.getRight() + 6));
-        }
-        g.setFont(workspace::font(10.0f));
-        g.setColour(muted);
-        g.drawText(label, bounds.withTop(bounds.getBottom() - 15), juce::Justification::centred, false);
-    }
+void MixerComponent::resized()
+{
+    auto area = getLocalBounds();
+    const auto wide = area.getWidth() >= wideLayout;
+    inspector->back.setVisible(!wide);
+    inspector->setVisible(wide || narrowInspector);
+    stripView.setVisible(wide || !narrowInspector);
+    if (wide)
+        inspector->setBounds(area.removeFromRight(inspectorWidth));
+    else if (narrowInspector)
+        inspector->setBounds(area);
+    if (inspector->isVisible())
+        inspector->resized();
+    if (!stripView.isVisible())
+        return;
+    stripView.setBounds(area);
+    fillViewport(stripContents, stripView, 8 + static_cast<int>(tracks.size()) * stripWidth, 184);
+    auto row = stripContents.getLocalBounds().reduced(4, 3);
+    for (auto& track : tracks)
+        track->setBounds(row.removeFromLeft(stripWidth).reduced(3, 0));
 }
 }

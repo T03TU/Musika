@@ -61,7 +61,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
     for (auto& bus : offline.buses)
         for (auto& slot : bus.effects)
         {
-            if (slot.bypass)
+            if (bus.bypassEffects || slot.bypass)
             {
                 slot.runtime.reset();
                 continue;

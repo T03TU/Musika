@@ -38,6 +38,7 @@ struct MixSettings
 };
 
 inline constexpr int maxEffects = 10;
+inline constexpr float maxBusGain = 1.9054607f; // +5.6 dB
 
 struct ProcessorSlot
 {
@@ -47,12 +48,13 @@ struct ProcessorSlot
     bool bypass {};
     std::shared_ptr<plugins::HostedProcessor> runtime;
     std::optional<EffectParameters> parameters;
+    int sidechainSource { -1 };
 
     bool operator==(const ProcessorSlot& other) const
     {
         return kind == other.kind && name == other.name && description == other.description
             && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass
-            && parameters == other.parameters;
+            && parameters == other.parameters && sidechainSource == other.sidechainSource;
     }
 };
 
@@ -111,6 +113,7 @@ struct Send
 {
     int destination {};
     float gain { 1.0f };
+    bool sidechain {};
     bool operator==(const Send&) const = default;
 };
 
@@ -118,6 +121,9 @@ struct Bus : MixSettings
 {
     std::vector<Send> sends { { 0, 1.0f } };
     std::vector<ProcessorSlot> effects;
+    bool invertPolarity {}, swapStereo {}, circularPan {}, bypassEffects {};
+    float stereoWidth { 1.0f };
+    std::optional<EffectParameters> trackEQ;
     bool operator==(const Bus&) const = default;
 };
 
@@ -240,14 +246,14 @@ inline bool routingOrder(const std::vector<Bus>& buses, std::vector<int>& order)
     if (count < 1 || count > maxBusCount || !buses.front().sends.empty())
         return false;
     std::array<int, maxBusCount> incoming {};
-    for (const auto& bus : buses)
+    for (int source = 0; source < count; ++source)
     {
         std::array<bool, maxBusCount> seen {};
-        for (const auto& send : bus.sends)
+        for (const auto& send : buses[static_cast<std::size_t>(source)].sends)
         {
             const auto target = send.destination;
-            if (!juce::isPositiveAndBelow(target, count) || seen[static_cast<std::size_t>(target)]
-                || !std::isfinite(send.gain) || send.gain <= 0.0f || send.gain > 1.25f)
+            if (!juce::isPositiveAndBelow(target, count) || target == source || seen[static_cast<std::size_t>(target)]
+                || !std::isfinite(send.gain) || (send.sidechain ? send.gain != 0.0f : send.gain <= 0.0f || send.gain > 1.25f))
                 return false;
             seen[static_cast<std::size_t>(target)] = true;
             ++incoming[static_cast<std::size_t>(target)];
@@ -262,5 +268,58 @@ inline bool routingOrder(const std::vector<Bus>& buses, std::vector<int>& order)
             if (--incoming[static_cast<std::size_t>(send.destination)] == 0)
                 order.push_back(send.destination);
     return order.size() == buses.size();
+}
+
+inline bool hasSidechain(const std::vector<Bus>& buses, int source, int destination)
+{
+    return juce::isPositiveAndBelow(source, static_cast<int>(buses.size()))
+        && std::any_of(buses[static_cast<std::size_t>(source)].sends.begin(),
+                       buses[static_cast<std::size_t>(source)].sends.end(), [destination](const auto& send)
+        { return send.sidechain && send.destination == destination; });
+}
+
+enum class RouteEdit { route, routeOnly, sidechain, remove };
+enum class RouteResult { changed, unchanged, invalid, feedback };
+
+inline RouteResult editRoute(std::vector<Bus>& buses, int source, int destination, RouteEdit edit, float gain = 1.0f)
+{
+    const auto count = static_cast<int>(buses.size());
+    const auto audible = edit == RouteEdit::route || edit == RouteEdit::routeOnly;
+    if (source <= 0 || !juce::isPositiveAndBelow(source, count) || !juce::isPositiveAndBelow(destination, count)
+        || source == destination || (audible && (!std::isfinite(gain) || gain <= 0.0f || gain > 1.25f)))
+        return RouteResult::invalid;
+
+    auto candidate = buses;
+    auto& sends = candidate[static_cast<std::size_t>(source)].sends;
+    auto existing = std::find_if(sends.begin(), sends.end(), [destination](const auto& send)
+    { return send.destination == destination; });
+    if (edit == RouteEdit::remove)
+    {
+        if (existing == sends.end())
+            return RouteResult::unchanged;
+        sends.erase(existing);
+    }
+    else
+    {
+        const Send next { destination, audible ? gain : 0.0f, !audible };
+        if (existing == sends.end())
+            sends.push_back(next);
+        else
+            *existing = next;
+        if (edit == RouteEdit::routeOnly)
+            std::erase_if(sends, [destination](const auto& send) { return !send.sidechain && send.destination != destination; });
+    }
+    if (sends == buses[static_cast<std::size_t>(source)].sends)
+        return RouteResult::unchanged;
+
+    std::vector<int> order;
+    if (!routingOrder(candidate, order))
+        return RouteResult::feedback;
+    if (!hasSidechain(candidate, source, destination))
+        for (auto& slot : candidate[static_cast<std::size_t>(destination)].effects)
+            if (slot.sidechainSource == source)
+                slot.sidechainSource = -1;
+    buses = std::move(candidate);
+    return RouteResult::changed;
 }
 }

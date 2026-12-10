@@ -58,7 +58,7 @@ private:
     void updateChannelMix();
     void showInstruments(juce::Component& anchor);
     void openInstrument();
-    void showEffects(int bus, juce::Component& anchor);
+    void showEffects(int bus, int slot, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
     void showBuiltInEffect(int bus, const engine::ProcessorSlot&);
     void scanPlugins(bool chooseFolder);
@@ -125,7 +125,7 @@ private:
     PianoRollComponent piano;
     MixerComponent mixer;
     PlaylistComponent playlist;
-    juce::Viewport rackView, mixerView;
+    juce::Viewport rackView;
     PianoNoteLane noteLane { piano };
     PianoRuler pianoRuler { piano };
     struct PaneToolbar : juce::Viewport
@@ -145,7 +145,7 @@ private:
     juce::TextButton fileButton { "File" }, playButton { "Play" }, stopButton { "Stop" },
                      modeButton { "Pattern mode" }, audioButton { "Audio Settings" };
     juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
-    juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, cancelExport { "Cancel export" };
+    juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, clearMixerSolo { "Clear Solo" }, cancelExport { "Cancel export" };
     juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
                      addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
     juce::TextButton addRackAudio { "Add audio" }, stepParameters { "Step parameters" };

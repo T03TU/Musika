@@ -6,6 +6,10 @@
 - Added step painting and erasing, fill and rotation commands, and an inline step velocity and pan editor. The Rack and Piano Roll share the same note values.
 - Added channel gain and mixer routing to instrument rows in the Rack. The controls stay in sync with the Channel panel.
 - Fixed an intermittent shutdown hang after opening streamed audio.
+- Added a selected-track Mixer inspector with ten effect slots, wet/dry and bypass controls, and a switch to bypass the whole effects rack.
+- Added Mixer controls for routing exclusively to a bus and feeding an external detector signal to Musika's Compressor. Solo follows the audible routes and sidechains you need for monitoring. WAV exports use the saved mix.
+- Added track EQ, polarity inversion, left/right swap, stereo width, and optional circular panning, plus dB faders and stereo meters with peak hold.
+- Projects use schema v6 when they use new Mixer settings, sidechains, or fader gain above the previous limit. Older projects retain their sound on open.
 
 ## 0.3.2
 

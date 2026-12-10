@@ -1,4 +1,5 @@
 #include "ui/Workspace.h"
+#include "ui/MixerComponent.h"
 #include <catch2/catch_test_macros.hpp>
 
 using musika::ui::Pane;
@@ -13,6 +14,88 @@ juce::MouseEvent pointerEvent(juce::Component& component, juce::Point<int> posit
     return { pointer, position.toFloat(), juce::ModifierKeys(buttons), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
              &component, &component, now, position.toFloat(), now, 1, dragged };
 }
+
+template <typename Control, typename Match>
+Control* findControl(juce::Component& component, const Match& match)
+{
+    if (auto* control = dynamic_cast<Control*>(&component); control && match(*control))
+        return control;
+    for (auto* child : component.getChildren())
+        if (auto* control = findControl<Control>(*child, match))
+            return control;
+    return nullptr;
+}
+
+bool showsWithin(const juce::Component& child, const juce::Component& ancestor)
+{
+    for (auto* item = &child; item != &ancestor; item = item->getParentComponent())
+        if (item == nullptr || !item->isVisible())
+            return false;
+    return true;
+}
+}
+
+TEST_CASE("The Mixer inspector remains reachable when docking and floating the workspace pane")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    musika::engine::Project project;
+    auto& slot = project.buses[1].effects.emplace_back();
+    slot.kind = musika::engine::ProcessorKind::vst3;
+    slot.name = "Test VST3";
+    musika::engine::Sequencer sequencer;
+    Workspace workspace;
+    musika::ui::MixerComponent mixer(project, sequencer);
+    workspace.setSize(1000, 720);
+    workspace.content(Pane::mixer).addAndMakeVisible(mixer);
+    workspace.setContentLayout(Pane::mixer, [&](auto area) { mixer.setBounds(area); });
+    workspace.resized();
+
+    const auto button = [&](const juce::String& text)
+    {
+        return findControl<juce::Button>(mixer, [&](const auto& control) { return control.getButtonText() == text; });
+    };
+    auto* insert = button("Insert 1");
+    auto* back = button("Back to Mixer");
+    auto* track = button("Track");
+    auto* invert = button("Invert polarity");
+    REQUIRE(insert != nullptr);
+    REQUIRE(back != nullptr);
+    REQUIRE(track != nullptr);
+    REQUIRE(invert != nullptr);
+    CHECK_FALSE(showsWithin(*back, mixer));
+    insert->onClick();
+    int edits = 0;
+    mixer.onEdit = [&](bool commit) { if (commit) ++edits; };
+    auto* wet = findControl<juce::Slider>(mixer, [](const auto& control) { return control.getTitle() == "Slot 1 wet mix"; });
+    REQUIRE(wet != nullptr);
+    REQUIRE(showsWithin(*wet, mixer));
+    wet->onDragStart();
+    wet->setValue(40.0, juce::sendNotificationSync);
+    wet->setValue(50.0, juce::sendNotificationSync);
+    CHECK(slot.mix == 0.5f);
+    CHECK(edits == 0);
+    wet->onDragEnd();
+    CHECK(edits == 1);
+
+    track->onClick();
+    REQUIRE(showsWithin(*invert, mixer));
+    invert->setToggleState(true, juce::dontSendNotification);
+    invert->onClick();
+    CHECK(project.buses[1].invertPolarity);
+    CHECK_FALSE(project.buses[0].invertPolarity);
+    CHECK(edits == 2);
+
+    workspace.floatPane(Pane::mixer);
+    workspace.setSize(530, 450);
+    CHECK_FALSE(workspace.isDocked(Pane::mixer));
+    REQUIRE(showsWithin(*back, mixer));
+    CHECK_FALSE(showsWithin(*insert, mixer));
+    back->onClick();
+    CHECK(showsWithin(*insert, mixer));
+    CHECK_FALSE(showsWithin(*track, mixer));
+    insert->onClick();
+    CHECK(showsWithin(*invert, mixer));
+    CHECK(invert->getToggleState());
 }
 
 TEST_CASE("Workspace keeps editor components alive when docking, floating and closing panes")
