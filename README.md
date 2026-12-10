@@ -2,6 +2,10 @@
 
 Musika is a Windows-first digital audio workstation for sample-based music. It uses C++20 and JUCE for the desktop interface, audio devices, and media decoding.
 
+[Download Musika 0.5.0 for Windows x64](https://github.com/T03TU/Musika/releases/download/v0.5.0/Musika-0.5.0-Windows-x64-Setup.exe)
+
+Run Setup on Windows 10 or 11 x64, then open **Musika** from the Start menu. See [GitHub Releases](https://github.com/T03TU/Musika/releases) for release notes and checksums.
+
 | Component | Implementation |
 | --- | --- |
 | Browser | Owner-drawn 6-tab Browser (`ALL`, `PROJECT`, `PLUGINS`, `PRESETS`, `SOUNDS`, `STARRED`) unifying sample/preset/project folders with live `Current project` state and `Recent files`, left-edge micro-scrollbar, visual plugin & `.nfo`/`.png` thumbnails, tag/substring search, reactive metadata & waveform scrubber, and drag and drop into the Rack, Playlist, and Mixer. |
