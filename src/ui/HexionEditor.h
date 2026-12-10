@@ -1,0 +1,86 @@
+#pragma once
+
+#include "../hexion/Patch.h"
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace musika::ui
+{
+class HexionEditor final : public juce::Component, private juce::Timer, private juce::MidiKeyboardState::Listener
+{
+public:
+    explicit HexionEditor(std::shared_ptr<const hexion::Patch>, double sampleRate);
+    ~HexionEditor() override;
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void finishGesture();
+    void releaseKeys();
+    bool isEditing() const noexcept { return dragging; }
+    std::function<void(std::shared_ptr<const hexion::Patch>, bool)> onEdit;
+    std::function<void(int pitch, int velocity)> onPreview;
+
+private:
+    class Plot;
+    class Matrix;
+    class Pad;
+    struct Field;
+    enum class Graph { wave, harmonics, response, transfer, curve };
+    void timerCallback() override;
+    void handleNoteOn(juce::MidiKeyboardState*, int, int, float) override;
+    void handleNoteOff(juce::MidiKeyboardState*, int, int, float) override;
+    void beginGesture();
+    void change(bool custom = true);
+    void submit(bool commit);
+    void rebuild();
+    void layoutPage();
+    void refreshFields();
+    void setModule(int);
+    void setPreset(int);
+    Field& field(const hexion::Control&, std::function<float()>, std::function<void(float)>);
+    void section(juce::String);
+    void selector(juce::String, juce::String, int, std::function<void(int)>);
+    void graph(Graph, int height);
+    void articulation();
+    void editCurvePoint(int, float x, float y);
+    void removeCurvePoint(int);
+    void setMarker(int type);
+    hexion::Articulation& currentArt();
+    hexion::Curve& currentCurve();
+    hexion::PointList& points(Graph);
+    float graphSpan(Graph) const noexcept;
+    void syncPresetBox();
+
+    std::shared_ptr<const hexion::Patch> published;
+    hexion::Patch model;
+    const double rate;
+    juce::Label title, patchLabel, pageTitle;
+    juce::ComboBox presets;
+    std::array<juce::TextButton, 11> tabs;
+    juce::Viewport viewport;
+    juce::Component page;
+    std::unique_ptr<Matrix> matrix;
+    std::unique_ptr<Pad> pad;
+    juce::MidiKeyboardState keys;
+    juce::MidiKeyboardComponent keyboard { keys, juce::MidiKeyboardComponent::horizontalKeyboard };
+    std::vector<std::unique_ptr<juce::Component>> pageItems;
+    std::vector<std::unique_ptr<Field>> fields;
+    std::vector<std::pair<juce::Component*, int>> layout;
+    std::vector<Plot*> plots;
+    int module { 1 }, pane {}, artTarget { 1 }, source {}, partial {}, point { -1 };
+    unsigned viewRevision {};
+    float envelopeSpan { 1.f };
+    bool phaseBars {}, dragging {}, pending {}, changed {};
+};
+
+class HexionWindow final : public juce::DocumentWindow
+{
+public:
+    HexionWindow(const juce::String&, std::unique_ptr<HexionEditor>);
+    ~HexionWindow() override;
+    void closeButtonPressed() override;
+    void activeWindowStatusChanged() override;
+    bool keyPressed(const juce::KeyPress&) override;
+    HexionEditor& editor();
+    std::function<bool(const juce::KeyPress&)> onShortcut;
+};
+}

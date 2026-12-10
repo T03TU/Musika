@@ -229,7 +229,8 @@ void MainContentComponent::finishRecording()
 
 bool MainContentComponent::canPlayTypingKeys(juce::Component* focus) const
 {
-    return focus != nullptr && (focus == this || isParentOf(focus))
+    return focus != nullptr && (focus == this || isParentOf(focus)
+                               || (hexionWindow && (focus == hexionWindow.get() || hexionWindow->isParentOf(focus))))
         && !isCurrentlyBlockedByAnotherModalComponent()
         && dynamic_cast<juce::TextEditor*>(focus) == nullptr
         && dynamic_cast<juce::ComboBox*>(focus) == nullptr;

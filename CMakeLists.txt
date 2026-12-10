@@ -27,6 +27,9 @@ FetchContent_MakeAvailable(Catch2)
 
 # Core Engine Library (shared between App and Tests)
 add_library(MusikaCore STATIC
+    src/hexion/Patch.cpp
+    src/hexion/Engine.cpp
+    src/hexion/Effects.cpp
     src/engine/TransportController.cpp
     src/engine/TransportController.h
     src/engine/AudioEngine.cpp
@@ -72,6 +75,7 @@ target_link_libraries(MusikaCore PUBLIC
     juce::juce_audio_utils
     juce::juce_core
     juce::juce_data_structures
+    juce::juce_dsp
     juce::juce_events
     juce::juce_graphics
     juce::juce_gui_basics
@@ -142,6 +146,8 @@ target_sources(Musika PRIVATE
     src/ui/MixerComponent.h
     src/ui/EffectEditor.cpp
     src/ui/EffectEditor.h
+    src/ui/HexionEditor.cpp
+    src/ui/HexionEditor.h
     src/ui/PlaylistComponent.cpp
     src/ui/PlaylistComponent.h
 )
@@ -168,6 +174,7 @@ add_executable(MusikaTests
     tests/LiveMidiTests.cpp
     tests/ProductionWorkflowTests.cpp
     tests/EffectTests.cpp
+    tests/HexionTests.cpp
     tests/PianoRollComponentTests.cpp
     tests/PlaylistComponentTests.cpp
     tests/WorkspaceTests.cpp

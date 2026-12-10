@@ -43,6 +43,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
             return juce::Result::fail("Relink audio clip source " + asset.file.getFileName() + " before exporting.");
         asset.stream = std::move(stream);
     }
+    std::array<bool, maxChannels> usedHexion {};
     for (const auto& pattern : project.patterns)
         if (usedPatterns.contains(pattern.id))
             for (std::size_t i = 0; i < project.channels.size(); ++i)
@@ -56,7 +57,24 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
                     return juce::Result::fail("Load an offline instance of " + channel.name + " before exporting.");
                 if (used && channel.instrument.kind == ProcessorKind::none && (!channel.sample || !channel.file.existsAsFile()))
                     return juce::Result::fail("Relink sampler channel " + channel.name + " before exporting.");
+                usedHexion[i] |= used && channel.instrument.kind == ProcessorKind::hexion;
             }
+    for (std::size_t i = 0; i < offline.channels.size(); ++i)
+    {
+        auto& channel = offline.channels[i];
+        if (channel.instrument.kind != ProcessorKind::hexion)
+            continue;
+        channel.instrument.runtime.reset();
+        if (!usedHexion[i])
+            continue;
+        if (cancel.stop_requested())
+            return cancelled;
+        juce::String error;
+        auto& slot = channel.instrument;
+        slot.runtime = plugins::HostedProcessor::create(slot, nullptr, sampleRate, true, error);
+        if (!slot.runtime)
+            return juce::Result::fail("Could not prepare " + channel.name + ". " + error);
+    }
 
     for (auto& bus : offline.buses)
         for (auto& slot : bus.effects)

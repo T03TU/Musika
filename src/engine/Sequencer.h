@@ -101,19 +101,29 @@ private:
         float leftGain {}, rightGain {};
         bool loop {};
     };
-    struct MidiVoice { std::size_t channel {}; int pitch {}; double remaining {}; };
+    struct MidiVoice
+    {
+        std::size_t channel {};
+        int pitch {};
+        double remaining {};
+        std::uint32_t token {};
+        float velocity {}, pan {};
+        double duration {};
+    };
     struct LiveVoice
     {
         LiveMidiEvent note;
         Voice sample;
         std::size_t channel {};
         double releaseSeconds {};
+        std::uint32_t token {};
     };
     struct MixBlock;
 
     void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
     void handleLive(const LiveMidiEvent&, double sampleRate) noexcept;
     void releaseLive(LiveVoice&) noexcept;
+    std::uint32_t nextHexionNote() noexcept;
 
     static constexpr unsigned playingBit = 1;
     static constexpr unsigned songBit = 2;
@@ -141,6 +151,7 @@ private:
     bool restoreVoices {}, panicMidi { true }, wasPlaying {};
     std::array<MidiVoice, 2048> midiVoices {};
     std::size_t midiVoiceCount {};
+    std::uint32_t hexionNoteSerial { 128 };
     std::array<LiveVoice, 256> liveVoices {};
     std::array<std::array<unsigned short, 128>, maxChannels> liveMidiCounts {};
     double liveTailSeconds {};

@@ -2,6 +2,7 @@
 
 #include "PluginManager.h"
 #include "EffectDSP.h"
+#include "../hexion/Engine.h"
 #include "../engine/Project.h"
 #include <array>
 
@@ -22,7 +23,8 @@ public:
     float gainReduction() const noexcept { return builtIn ? builtIn->gainReduction() : 0.0f; }
 
     bool beginMidi(bool panic);
-    void note(int pitch, float velocity, int frame);
+    void note(int pitch, float velocity, int frame, std::uint32_t id = 0, float pan = 0, double elapsedBeats = 0);
+    bool hasHexionTail() const noexcept { return hexionActive.load(std::memory_order_relaxed); }
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
 
@@ -35,6 +37,15 @@ private:
     juce::Optional<PositionInfo> getPosition() const override { return position; }
 
     std::unique_ptr<EffectDSP> builtIn;
+    struct HexionRuntime
+    {
+        hexion::Engine synth;
+        std::array<hexion::NoteEvent, 4096> queue;
+        std::size_t count {};
+        bool panic {};
+    };
+    std::unique_ptr<HexionRuntime> hexionInstrument;
+    std::atomic<bool> hexionActive {}, reprepareMidi {};
     std::unique_ptr<juce::AudioPluginInstance> instance;
     juce::CriticalSection configuration;
     double preparedRate {};

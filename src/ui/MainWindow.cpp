@@ -265,7 +265,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     }
     relink.onClick = [this]
     {
-        if (selectedChannel >= 0 && project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind == ProcessorKind::vst3)
+        if (selectedChannel >= 0 && isHostedInstrument(project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind))
             openInstrument();
         else
             relinkSample();
@@ -523,6 +523,7 @@ MainContentComponent::~MainContentComponent()
     juce::Desktop::getInstance().removeFocusChangeListener(this);
     audioEngine.getLiveMidi().reset();
     effectWindow.reset();
+    hexionWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
     mediaWorker.request_stop();
@@ -689,6 +690,8 @@ void MainContentComponent::timerCallback()
     prepareProcessorRates();
     if (effectWindow && !effectWindow->isVisible())
         effectWindow.reset();
+    if (hexionWindow && !hexionWindow->isVisible())
+        hexionWindow.reset();
     if (pluginWindow && !pluginWindow->isVisible())
     {
         capturePluginState();
@@ -917,13 +920,13 @@ void MainContentComponent::refreshChannel()
     pan.setValue(source.mix.pan, juce::dontSendNotification);
     mute.setToggleState(source.mix.muted, juce::dontSendNotification);
     routing.setSelectedId(source.destination + 1, juce::dontSendNotification);
-    const bool vst = source.instrument.kind == ProcessorKind::vst3;
+    const bool hosted = isHostedInstrument(source.instrument.kind);
     const bool sampler = source.instrument.kind == ProcessorKind::none;
-    sampleStatus.setText(vst && !source.instrument.runtime ? "Plugin unavailable"
+    sampleStatus.setText(hosted && !source.instrument.runtime ? "Instrument unavailable"
                          : sampler && !source.sample ? "Missing sample" : "", juce::dontSendNotification);
-    relink.setButtonText(vst ? "Open instrument" : "Relink");
-    relink.setEnabled(vst || sampler);
-    relink.setTooltip(vst ? "Open the selected VST3 instrument" : source.file.getFullPathName());
+    relink.setButtonText(hosted ? "Open instrument" : "Relink");
+    relink.setEnabled(hosted || sampler);
+    relink.setTooltip(hosted ? "Open the selected instrument" : source.file.getFullPathName());
 }
 
 void MainContentComponent::updateChannelMix()
@@ -1009,7 +1012,8 @@ void MainContentComponent::updateTitle()
 
 void MainContentComponent::undo(bool redo)
 {
-    if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing()))
+    if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing())
+        || (hexionWindow && hexionWindow->editor().isEditing()))
         return;
     finishRecording();
     flushMidiControlChanges(true);
@@ -1021,6 +1025,8 @@ void MainContentComponent::undo(bool redo)
 
     const auto patternId = project.patterns[static_cast<std::size_t>(activePattern)].id;
     const auto channelId = selectedChannel >= 0 ? project.channels[static_cast<std::size_t>(selectedChannel)].id : 0;
+    const auto reopenHexion = hexionWindow ? editingHexionChannel : 0;
+    hexionWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
     history.restore(project, redo);
@@ -1036,6 +1042,10 @@ void MainContentComponent::undo(bool redo)
     mixer.invalidateMenus(false);
     playlist.clearSelection();
     refreshProject(patternId, channelId);
+    if (reopenHexion != 0)
+        for (const auto& channel : project.channels)
+            if (channel.id == reopenHexion && channel.instrument.kind == ProcessorKind::hexion)
+                openHexion(channel.id, channel.name, channel.instrument.hexionPatch);
     updateTitle();
     syncBrowser();
 }
@@ -1149,6 +1159,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     rackFilter.setSelectedId(static_cast<int>(rack.getFilter()), juce::dontSendNotification);
     browser.stopPreview();
     effectWindow.reset();
+    hexionWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
     project = std::move(next);

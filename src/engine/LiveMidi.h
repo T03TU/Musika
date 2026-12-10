@@ -12,6 +12,7 @@ struct LiveMidiEvent
 {
     enum class Kind { note, control, releaseSource, reset };
     static constexpr unsigned keyboard = 1;
+    static constexpr unsigned audition = static_cast<unsigned>(-1);
 
     Kind kind { Kind::note };
     unsigned source {};
@@ -52,6 +53,7 @@ public:
     void setPitchScale(int root, std::uint16_t scale);
     void setAudioAvailable(bool available) noexcept { audioAvailable.store(available); reset(); }
     void submit(LiveMidiEvent event, const juce::String& device = {});
+    void preview(int channelId, int pitch, int velocity);
     void setRoutes(std::vector<MidiRoute> next);
     void reset() noexcept { generation.fetch_add(1, std::memory_order_acq_rel); }
     bool readAudio(LiveMidiEvent& event) noexcept { return read(audio, event); }

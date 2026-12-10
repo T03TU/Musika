@@ -92,7 +92,7 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
         setStatus("This project already has 128 channels.");
         return -1;
     }
-    if (slot.kind == ProcessorKind::vst3 && !loadProcessor(slot))
+    if (isHostedInstrument(slot.kind) && !loadProcessor(slot))
         return -1;
     if (slot.runtime)
         slot.state = slot.runtime->saveState();
@@ -259,6 +259,7 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
 {
     juce::PopupMenu menu;
     menu.addItem(1, "Basic Synth");
+    menu.addItem(4, "Hexion");
     const auto descriptions = pluginManager.getInstruments();
     juce::PopupMenu vst;
     for (std::size_t i = 0; i < descriptions.size(); ++i)
@@ -281,6 +282,15 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
             }
             else if (id == 2)
                 safe->scanPlugins(false);
+            else if (id == 4)
+            {
+                ProcessorSlot slot;
+                slot.kind = ProcessorKind::hexion;
+                slot.name = "Hexion";
+                slot.hexionPatch = hexion::compile(hexion::factoryPatch(0));
+                if (safe->addInstrument(std::move(slot), true) >= 0)
+                    safe->openInstrument();
+            }
             else if (id >= 100 && static_cast<std::size_t>(id - 100) < descriptions.size())
             {
                 const int index = safe->addInstrument(vstSlot(descriptions[static_cast<std::size_t>(id - 100)]), true);
@@ -294,8 +304,9 @@ void MainContentComponent::openInstrument()
 {
     if (selectedChannel < 0)
         return;
-    auto& slot = project.channels[static_cast<std::size_t>(selectedChannel)].instrument;
-    if (slot.kind != ProcessorKind::vst3)
+    auto& channel = project.channels[static_cast<std::size_t>(selectedChannel)];
+    auto& slot = channel.instrument;
+    if (!isHostedInstrument(slot.kind))
         return;
     if (!slot.runtime)
     {
@@ -304,7 +315,53 @@ void MainContentComponent::openInstrument()
         publishEdit(false);
         refreshChannel();
     }
-    showPluginEditor(slot);
+    if (slot.kind == ProcessorKind::hexion)
+        openHexion(channel.id, channel.name, slot.hexionPatch);
+    else
+        showPluginEditor(slot);
+}
+
+void MainContentComponent::openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch> patch)
+{
+    if (!patch)
+        return;
+    if (!hexionWindow || editingHexionChannel != channelId)
+    {
+        if (hexionWindow)
+            hexionWindow->editor().finishGesture();
+        hexionWindow.reset();
+        editingHexionChannel = channelId;
+        auto editor = std::make_unique<HexionEditor>(std::move(patch), deviceRate());
+        editor->onEdit = [safe = SafePointer(this), epoch = projectEpoch, channelId](auto current, bool commit)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || channel->instrument.kind != ProcessorKind::hexion)
+                return;
+            channel->instrument.hexionPatch = std::move(current);
+            safe->publishEdit(commit);
+        };
+        editor->onPreview = [safe = SafePointer(this), channelId](int pitch, int velocity)
+        {
+            if (safe) safe->audioEngine.getLiveMidi().preview(channelId, pitch, velocity);
+        };
+        hexionWindow = std::make_unique<HexionWindow>("HEXION  ·  " + name, std::move(editor));
+        hexionWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+        {
+            if (!safe) return false;
+            if (key == juce::KeyPress::escapeKey)
+            {
+                if (safe->hexionWindow) safe->hexionWindow->closeButtonPressed();
+                return true;
+            }
+            return safe->keyPressed(key);
+        };
+    }
+    hexionWindow->setVisible(true);
+    hexionWindow->toFront(true);
 }
 
 void MainContentComponent::showPluginEditor(ProcessorSlot& slot)
@@ -324,6 +381,8 @@ void MainContentComponent::showPluginEditor(ProcessorSlot& slot)
 
 void MainContentComponent::capturePluginState()
 {
+    if (hexionWindow && hexionWindow->editor().isEditing())
+        hexionWindow->editor().finishGesture();
     if (!editingPlugin)
         return;
     const auto capture = [&](ProcessorSlot& slot)

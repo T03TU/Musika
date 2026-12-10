@@ -114,12 +114,14 @@ juce::var processorData(const ProcessorSlot& slot)
         entry.getDynamicObject()->setProperty("parameters", parameterData(slot.kind, *slot.parameters));
     if (slot.sidechainSource >= 0)
         entry.getDynamicObject()->setProperty("sidechainSource", slot.sidechainSource);
+    if (slot.hexionPatch)
+        entry.getDynamicObject()->setProperty("hexionPatch", hexion::encode(*slot.hexionPatch));
     return entry;
 }
 
 bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, int version)
 {
-    const auto lastKind = version >= 4 ? ProcessorKind::equalizer : ProcessorKind::vst3;
+    const auto lastKind = version >= 8 ? ProcessorKind::hexion : version >= 4 ? ProcessorKind::equalizer : ProcessorKind::vst3;
     const auto kind = integer(item.getProperty("kind", {}), 1, static_cast<int>(lastKind));
     const auto amount = number(item.getProperty("amount", {}), 0, 1, -1);
     const auto mix = number(item.getProperty("mix", {}), 0, 1, -1);
@@ -127,7 +129,7 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, 
     if (kind < 1 || amount < 0 || mix < 0 || !bypass.isBool())
         return false;
     slot.kind = static_cast<ProcessorKind>(kind);
-    if (slot.kind != ProcessorKind::vst3 && instrument != (slot.kind == ProcessorKind::tone))
+    if (slot.kind != ProcessorKind::vst3 && instrument != (slot.kind == ProcessorKind::tone || slot.kind == ProcessorKind::hexion))
         return false;
     slot.name = item.getProperty("name", {}).toString().substring(0, 200);
     slot.description = item.getProperty("description", {}).toString();
@@ -148,6 +150,12 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, 
     }
     else if (slot.kind == ProcessorKind::equalizer)
         return false;
+    if (slot.kind == ProcessorKind::hexion)
+    {
+        slot.hexionPatch = hexion::decode(item.getProperty("hexionPatch", {}));
+        if (!slot.hexionPatch)
+            return false;
+    }
     return slot.name.isNotEmpty() && (slot.kind != ProcessorKind::vst3 || slot.description.isNotEmpty());
 }
 
@@ -488,10 +496,12 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     }
 
     const bool usesMidi = !state.midiRoutes.empty() || !state.midiLinks.empty();
-    const auto root = object({ { "schemaVersion", usesMidi ? 7 : version }, { "bpm", state.bpm }, { "channels", channels },
+    const bool usesHexion = std::any_of(state.channels.begin(), state.channels.end(),
+        [](const auto& channel) { return channel.instrument.kind == ProcessorKind::hexion; });
+    const auto root = object({ { "schemaVersion", usesHexion ? 8 : usesMidi ? 7 : version }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
-    if (usesMidi)
+    if (usesMidi || usesHexion)
     {
         Array routes, links;
         for (const auto& route : state.midiRoutes)
@@ -516,7 +526,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 7);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 8);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 

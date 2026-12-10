@@ -32,3 +32,4 @@ ctest --test-dir build -C Debug --output-on-failure
 ```
 
 See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [browser specification](docs/BROWSER_SPEC.md) for the 6-zone architecture and `.nfo` sidecar format, and the [changelog](CHANGELOG.md) for release history. Automation, direct Song-mode recording, and time-stretching are future milestones.
+See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [Hexion synthesizer specification](docs/HEXION_SYNTH_SPEC.md) for its controls and DSP, and the [changelog](CHANGELOG.md) for release history. Automation, direct Song-mode recording, and time-stretching are future milestones.

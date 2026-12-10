@@ -29,6 +29,8 @@ The **Output volume** knob beside **Stop** adjusts what you hear from playback a
 
 Use the checkbox at the far left of a Rack row to enable or mute the channel. Drag the adjacent pan knob to change its stereo position, or double-click to centre it. Both controls use the same settings as the Channel panel.
 
+Choose **Hexion** from the instrument menu to add the six-operator synthesizer. Use the editor keyboard or the Piano Roll to audition the factory patches. Reopen the editor with **Open instrument** in the Channel panel. See the [Hexion synthesizer specification](HEXION_SYNTH_SPEC.md) for the routing matrix, sound-design controls, and Draft and Render settings.
+
 ### Play and record with MIDI
 
 - Open the **Settings** gear and choose **MIDI**, or press **F10** to go directly there. Enable your controller and play a key to check that **Notes received** increases. Choose an instrument in the Rack to hear it through its mixer route. Musika remembers enabled inputs and reconnects when Windows reports the same device identifier.

@@ -3,6 +3,7 @@
 #include "Pattern.h"
 #include "EffectParameters.h"
 #include "MidiMapping.h"
+#include "../hexion/Patch.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <memory>
@@ -50,12 +51,14 @@ struct ProcessorSlot
     std::shared_ptr<plugins::HostedProcessor> runtime;
     std::optional<EffectParameters> parameters;
     int sidechainSource { -1 };
+    std::shared_ptr<const hexion::Patch> hexionPatch;
 
     bool operator==(const ProcessorSlot& other) const
     {
         return kind == other.kind && name == other.name && description == other.description
             && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass
-            && parameters == other.parameters && sidechainSource == other.sidechainSource;
+            && parameters == other.parameters && sidechainSource == other.sidechainSource
+            && (hexionPatch == other.hexionPatch || (hexionPatch && other.hexionPatch && *hexionPatch == *other.hexionPatch));
     }
 };
 

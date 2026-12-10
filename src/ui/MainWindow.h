@@ -9,6 +9,7 @@
 #include "ChannelRackComponent.h"
 #include "PianoRollComponent.h"
 #include "EffectEditor.h"
+#include "HexionEditor.h"
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
 #include "Workspace.h"
@@ -86,6 +87,7 @@ private:
     void updateChannelMix();
     void showInstruments(juce::Component& anchor);
     void openInstrument();
+    void openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch>);
     void showEffects(int bus, int slot, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
     void showBuiltInEffect(int bus, const engine::ProcessorSlot&);
@@ -148,6 +150,8 @@ private:
     std::shared_ptr<plugins::HostedProcessor> editingPlugin;
     std::unique_ptr<plugins::PluginWindow> pluginWindow;
     std::unique_ptr<EffectWindow> effectWindow;
+    std::unique_ptr<HexionWindow> hexionWindow;
+    int editingHexionChannel {};
     double preparedProcessorRate {};
     BrowserPanel browser;
     ChannelRackComponent rack;

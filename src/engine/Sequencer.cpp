@@ -367,6 +367,19 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         return;
     const auto& channel = current->channels[event.channel];
     const auto noteDuration = event.duration == 0.0 ? 0.25 : event.duration;
+    if (channel.instrument.kind == ProcessorKind::hexion)
+    {
+        if (auto* processor = channel.instrument.runtime.get(); processor && event.velocity > 0
+            && noteDuration > elapsedBeats && midiVoiceCount < midiVoices.size())
+        {
+            const auto token = nextHexionNote();
+            processor->note(event.pitch, event.velocity, frame, token, event.pan, elapsedBeats);
+            midiVoices[midiVoiceCount++] = {
+                event.channel, event.pitch, noteDuration - elapsedBeats, token, event.velocity, event.pan, noteDuration
+            };
+        }
+        return;
+    }
     if (channel.instrument.kind == ProcessorKind::vst3)
     {
         auto* processor = channel.instrument.runtime.get();
@@ -408,6 +421,13 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
     voices[slot] = { sample, event.channel, position, increment, remaining, leftGain, rightGain, loop };
 }
 
+std::uint32_t Sequencer::nextHexionNote() noexcept
+{
+    if (++hexionNoteSerial <= 128)
+        hexionNoteSerial = 129;
+    return hexionNoteSerial;
+}
+
 void Sequencer::releaseLive(LiveVoice& voice) noexcept
 {
     if (voice.note.source == 0)
@@ -417,6 +437,12 @@ void Sequencer::releaseLive(LiveVoice& voice) noexcept
     else if (const auto& runtime = current->channels[voice.channel].instrument.runtime)
     {
         const auto pitch = voice.note.pitch;
+        if (voice.token != 0)
+        {
+            runtime->note(pitch, 0.0f, 0, voice.token);
+            voice.note.source = 0;
+            return;
+        }
         auto& count = liveMidiCounts[voice.channel][static_cast<std::size_t>(pitch)];
         const auto scheduled = std::any_of(midiVoices.begin(), midiVoices.begin() + midiVoiceCount,
             [&](const auto& note) { return note.channel == voice.channel && note.pitch == pitch; });
@@ -459,7 +485,14 @@ void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexce
     *slot = {};
     const auto channel = static_cast<std::size_t>(target - current->channels.begin());
     const auto velocity = static_cast<float>(event.value) / 127.0f;
-    if (target->instrument.kind == ProcessorKind::vst3)
+    if (target->instrument.kind == ProcessorKind::hexion)
+    {
+        if (!target->instrument.runtime)
+            return;
+        slot->token = nextHexionNote();
+        target->instrument.runtime->note(event.pitch, velocity, 0, slot->token);
+    }
+    else if (target->instrument.kind == ProcessorKind::vst3)
     {
         if (!target->instrument.runtime)
             return;
@@ -516,7 +549,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                             || !sameInstrument(current->channels[voice.channel], next->channels[voice.channel])
                             || voice.sample.sample != next->channels[voice.channel].sample.get()))
                     {
-                        if (voice.note.source != 0 && voice.sample.sample == nullptr)
+                        if (voice.note.source != 0 && voice.sample.sample == nullptr && voice.token == 0)
                             --liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.note.pitch)];
                         voice = {};
                     }
@@ -598,7 +631,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         {
             const auto endOfRange = after(items, previousFrameBeat + epsilon - start);
             for (auto event = after(items, beat - start - lookback); event < endOfRange; ++event)
-                if (!midiOnly || current->channels[event->channel].instrument.kind == ProcessorKind::vst3)
+                if (!midiOnly || isHostedInstrument(current->channels[event->channel].instrument.kind))
                     trigger(*event, sampleRate, beat - start - event->beat);
         };
         if (song)
@@ -641,10 +674,18 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     std::bitset<128> restored;
                     for (const auto& voice : liveVoices)
                         if (voice.note.source != 0 && voice.channel == index && voice.sample.sample == nullptr
-                            && !restored.test(static_cast<std::size_t>(voice.note.pitch)))
+                            && (voice.token != 0 || !restored.test(static_cast<std::size_t>(voice.note.pitch))))
                         {
-                            runtime->note(voice.note.pitch, static_cast<float>(voice.note.value) / 127.0f, 0);
+                            runtime->note(voice.note.pitch, static_cast<float>(voice.note.value) / 127.0f, 0, voice.token);
                             restored.set(static_cast<std::size_t>(voice.note.pitch));
+                        }
+                    if (!sendPanic && current->channels[index].instrument.kind == ProcessorKind::hexion)
+                        for (std::size_t i = 0; i < midiVoiceCount; ++i)
+                        {
+                            const auto& voice = midiVoices[i];
+                            if (voice.channel == index && voice.token != 0)
+                                runtime->note(voice.pitch, voice.velocity, 0, voice.token, voice.pan,
+                                              voice.duration - voice.remaining);
                         }
                 }
 
@@ -655,7 +696,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             for (int i = 0; i < 2048 && live->readAudio(event); ++i)
                 if (current)
                 {
-                    if (take != 0)
+                    if (take != 0 && event.source != LiveMidiEvent::audition)
                     {
                         const auto latency = event.time == 0.0 ? 0.0 : std::max(0.0, callbackTime - event.time);
                         const auto elapsed = std::clamp(latency, 0.0, 1000.0 * frames / sampleRate);
@@ -770,8 +811,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     if (voice.remaining <= epsilon)
                     {
                         if (auto& runtime = current->channels[voice.channel].instrument.runtime;
-                            runtime && liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.pitch)] == 0)
-                            runtime->note(voice.pitch, 0.0f, frame);
+                            runtime && (voice.token != 0 || liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.pitch)] == 0))
+                            runtime->note(voice.pitch, 0.0f, frame, voice.token);
                         voice = midiVoices[--midiVoiceCount];
                     }
                     else
@@ -840,7 +881,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 }
             }
 
-        const int mixFrames = monitoring ? count : activeFrames;
+        const bool instrumentTail = live && current && !sendPanic && !playing
+            && std::any_of(current->channels.begin(), current->channels.end(), [](const auto& channel)
+                { return channel.instrument.runtime && channel.instrument.runtime->hasHexionTail(); });
+        const int mixFrames = monitoring || instrumentTail ? count : activeFrames;
         if (current)
         {
             for (const auto& channel : current->channels)

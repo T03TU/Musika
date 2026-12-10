@@ -10,6 +10,15 @@ std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::Processor
 {
     auto runtime = std::shared_ptr<HostedProcessor>(new HostedProcessor(slot.kind));
     runtime->offlineInstance = offline;
+    if (slot.kind == ProcessorKind::hexion)
+    {
+        if (!slot.hexionPatch)
+        {
+            error = "Missing Hexion patch.";
+            return {};
+        }
+        runtime->hexionInstrument = std::make_unique<HexionRuntime>();
+    }
     if (slot.kind == ProcessorKind::vst3)
     {
         auto xml = juce::parseXML(slot.description);
@@ -79,6 +88,13 @@ void HostedProcessor::prepare(double rate)
     }
     else if (builtIn)
         builtIn->prepare(rate, blockSize);
+    else if (hexionInstrument)
+    {
+        hexionInstrument->synth.prepare(rate);
+        hexionActive.store(false, std::memory_order_relaxed);
+        if (preparedRate > 0.0)
+            reprepareMidi.store(true, std::memory_order_release);
+    }
     preparedRate = rate;
 }
 
@@ -104,6 +120,14 @@ void HostedProcessor::restoreState(const juce::String& encoded)
 
 bool HostedProcessor::beginMidi(bool panic)
 {
+    if (hexionInstrument)
+    {
+        hexionInstrument->count = 0;
+        const auto wasReprepared = reprepareMidi.exchange(false, std::memory_order_acquire);
+        const auto recovering = std::exchange(recoverMidi, false);
+        hexionInstrument->panic = panic || wasReprepared || recovering;
+        return hexionInstrument->panic;
+    }
     midi.clear();
     midiEvents = 0;
     const bool recover = std::exchange(recoverMidi, false);
@@ -116,8 +140,21 @@ bool HostedProcessor::beginMidi(bool panic)
     return false;
 }
 
-void HostedProcessor::note(int pitch, float velocity, int frame)
+void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t id, float pan, double elapsedBeats)
 {
+    if (hexionInstrument)
+    {
+        auto& h = *hexionInstrument;
+        if (h.count < h.queue.size())
+            h.queue[h.count++] = { id != 0 ? id : static_cast<std::uint32_t>(pitch + 1), pitch, frame, velocity, pan, elapsedBeats };
+        else
+        {
+            h.count = 0;
+            h.panic = true;
+            recoverMidi = true;
+        }
+        return;
+    }
     if (++midiEvents <= 2400)
         midi.addEvent(velocity > 0.0f ? juce::MidiMessage::noteOn(1, pitch, velocity)
                                      : juce::MidiMessage::noteOff(1, pitch), frame);
@@ -130,7 +167,7 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
     const juce::ScopedTryLock lock(configuration);
     if (!lock.isLocked() || preparedRate != rate || frames <= 0)
     {
-        recoverMidi = instance != nullptr;
+        recoverMidi = instance != nullptr || hexionInstrument != nullptr;
         return;
     }
 
@@ -169,6 +206,14 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
         return;
     }
 
+    if (hexionInstrument && slot.hexionPatch)
+    {
+        auto& h = *hexionInstrument;
+        h.synth.render(left, right, frames, bpm, *slot.hexionPatch, offlineInstance,
+                       std::span(h.queue.data(), h.count), h.panic);
+        hexionActive.store(h.synth.sounding(), std::memory_order_relaxed);
+        return;
+    }
     if (builtIn)
         builtIn->process(left, right, frames, bpm, slot, detector);
 }
