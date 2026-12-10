@@ -47,6 +47,8 @@ add_library(MusikaCore STATIC
     src/engine/Pattern.h
     src/storage/DirectoryManager.cpp
     src/storage/DirectoryManager.h
+    src/storage/NfoSidecar.cpp
+    src/storage/NfoSidecar.h
     src/storage/ProjectSerializer.cpp
     src/storage/ProjectSerializer.h
     src/storage/WavExport.cpp
@@ -126,6 +128,10 @@ target_sources(Musika PRIVATE
     src/ui/ViewportLayout.h
     src/ui/ChordPresets.h
     src/ui/MainWindow.h
+    src/ui/BrowserModel.cpp
+    src/ui/BrowserModel.h
+    src/ui/BrowserThumbnails.cpp
+    src/ui/BrowserThumbnails.h
     src/ui/BrowserPanel.cpp
     src/ui/BrowserPanel.h
     src/ui/ChannelRackComponent.cpp
@@ -165,6 +171,10 @@ add_executable(MusikaTests
     tests/PianoRollComponentTests.cpp
     tests/PlaylistComponentTests.cpp
     tests/WorkspaceTests.cpp
+    tests/BrowserTests.cpp
+    src/ui/BrowserModel.cpp
+    src/ui/BrowserThumbnails.cpp
+    src/ui/BrowserPanel.cpp
     src/ui/ChannelRackComponent.cpp
     src/ui/PianoRollComponent.cpp
     src/ui/MixerComponent.cpp

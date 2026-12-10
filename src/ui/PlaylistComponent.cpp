@@ -512,7 +512,9 @@ void PlaylistComponent::commit()
 bool PlaylistComponent::isInterestedInDragSource(const SourceDetails& details)
 {
     const auto description = details.description.toString();
-    return description.startsWith("musika-file:") || description.startsWith("musika-audio-source:");
+    return description.startsWith("musika-file:")
+        || description.startsWith("musika-audio-source:")
+        || description.startsWith("musika-pattern:");
 }
 
 void PlaylistComponent::itemDropped(const SourceDetails& details)
@@ -523,6 +525,11 @@ void PlaylistComponent::itemDropped(const SourceDetails& details)
     {
         if (onPlaceAudio && isAudioDropPosition(x, y))
             onPlaceAudio(description.fromFirstOccurrenceOf(":", false, false).getIntValue(), laneAt(y), tickAt(x));
+    }
+    else if (description.startsWith("musika-pattern:"))
+    {
+        if (onPlacePattern && isAudioDropPosition(x, y))
+            onPlacePattern(description.fromFirstOccurrenceOf(":", false, false).getIntValue(), laneAt(y), tickAt(x));
     }
     else if (description.startsWith("musika-file:"))
         filesDropped({ description.fromFirstOccurrenceOf("musika-file:", false, false) }, x, y);

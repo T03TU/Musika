@@ -755,6 +755,30 @@ void MixerComponent::paint(juce::Graphics& g)
     g.fillAll(workspace::colours(*this).canvas);
 }
 
+bool MixerComponent::isInterestedInDragSource(const SourceDetails& details)
+{
+    return details.description.toString().startsWith("musika-effect:");
+}
+
+void MixerComponent::itemDropped(const SourceDetails& details)
+{
+    const auto desc = details.description.toString();
+    if (!desc.startsWith("musika-effect:") || !onDropEffect)
+        return;
+
+    int targetBus = selected;
+    if (stripView.isVisible() && stripView.getBounds().contains(details.localPosition))
+    {
+        const int contentX = details.localPosition.x - stripView.getX() + stripView.getViewPositionX() - 4;
+        const int idx = contentX / stripWidth;
+        if (juce::isPositiveAndBelow(idx, static_cast<int>(project.buses.size())))
+            targetBus = idx;
+    }
+
+    select(targetBus);
+    onDropEffect(targetBus, desc.fromFirstOccurrenceOf("musika-effect:", false, false));
+}
+
 void MixerComponent::resized()
 {
     auto area = getLocalBounds();

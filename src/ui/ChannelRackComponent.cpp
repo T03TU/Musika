@@ -730,13 +730,21 @@ void ChannelRackComponent::seekFromHeader(int x)
 
 bool ChannelRackComponent::isInterestedInDragSource(const SourceDetails& details)
 {
-    return details.description.toString().startsWith("musika-file:");
+    const auto desc = details.description.toString();
+    return desc.startsWith("musika-file:") || desc.startsWith("musika-instrument:");
 }
 
 void ChannelRackComponent::itemDropped(const SourceDetails& details)
 {
-    if (isInterestedInDragSource(details))
-        filesDropped({ details.description.toString().fromFirstOccurrenceOf("musika-file:", false, false) },
+    const auto desc = details.description.toString();
+    if (desc.startsWith("musika-instrument:"))
+    {
+        if (onAddInstrument)
+            onAddInstrument(desc.fromFirstOccurrenceOf("musika-instrument:", false, false));
+        return;
+    }
+    if (desc.startsWith("musika-file:"))
+        filesDropped({ desc.fromFirstOccurrenceOf("musika-file:", false, false) },
                      details.localPosition.x, details.localPosition.y);
 }
 

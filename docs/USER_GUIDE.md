@@ -11,8 +11,12 @@ Open **Settings** in the transport to choose Slate, Midnight, or Warm Studio. En
 ## Set up sound and load samples
 
 1. Open **Audio Settings** and choose your Windows output device. Enable two output channels for stereo.
-2. In the **Library**, choose **+ Folder** to index a sample library. Search by filename and click a file to preview it. Use **Stop preview** in the Library or **Stop** in the transport to end the preview.
-3. Drag a sample into the **Channel Rack**, or select **Add to Rack**. Sampler channels load up to 8 million frames per file. For longer mono or stereo files, drop them directly onto the **Playlist** to stream from disk.
+2. In the **Library** Browser, click **+** in the bottom-right footer (or right-click the tree) to add a Sample, Preset, or Project folder. Drag the divider between the Library and the workspace to resize the sidebar.
+3. Switch between the six saved view tabs (**ALL**, **PROJECT**, **PLUGINS**, **PRESETS**, **SOUNDS**, **STARRED**) at the top. Each tab remembers its own expanded folders, scroll position, and visual thumbnail setting (right-click a tab to toggle thumbnails or reset the view).
+4. Expand **Current project** to inspect live session **History** (double-click to restore a revision), **Patterns**, **Effects**, **Generators**, **Remote control** MIDI links, and in-use **Samples**. Expand **Recent files** for recently used samples, plugins, and projects.
+5. Use **TAGS** at the bottom-left to filter by category pills and type in **Search browser...** to narrow the tree—matching subtrees expand automatically. Click the star icon on any item to pin it to **STARRED**.
+6. Click an audio file to preview it and inspect its metadata and interactive waveform scrubber in the bottom inspector pane. Click or drag across the waveform to seek, and use **Stop** in the inspector or transport to silence the preview.
+7. Scroll with the mouse wheel or the **left-edge micro-scrollbar rail** so rightward drags stay unobstructed. Drag samples into the **Channel Rack** (up to 8 million frames per sampler) or **Playlist** (disk-streamed audio), drag instruments into the **Channel Rack**, drag patterns from **Current project** onto **Playlist** lanes, and drag built-in or VST3 effects onto **Mixer** tracks.
 
 The **Output volume** knob beside **Stop** adjusts what you hear from playback and Library previews. Double-click it to return to 100%. Use the Mixer Master fader to set the level of WAV exports.
 

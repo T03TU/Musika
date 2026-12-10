@@ -92,6 +92,12 @@ private:
     void scanPlugins(bool chooseFolder);
     void scanPluginFolder(const juce::String& folder);
     int addInstrument(engine::ProcessorSlot, bool commit);
+    void addBrowserInstrument(const juce::String& payload);
+    void addBrowserEffect(int bus, const juce::String& payload);
+    void placePatternClip(int patternId, int lane, engine::Tick start);
+    void restoreHistoryRevision(std::uint64_t revision);
+    void syncBrowser();
+    juce::File browserStateFile() const;
     bool loadProcessor(engine::ProcessorSlot&, bool offline = false, double rate = 0.0);
     void hydrateProcessors();
     void prepareProcessorRates();
@@ -245,6 +251,18 @@ private:
     double stepInputSince {};
     PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
     bool libraryExpanded { true }, channelExpanded { true }, noteControlsExpanded { true };
+    int libraryWidth { 276 };
+    struct LibrarySplitter final : juce::Component
+    {
+        std::function<void(int)> onDrag;
+        std::function<void()> onDragEnd;
+        LibrarySplitter() { setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); }
+        void paint(juce::Graphics& g) override;
+        void mouseDown(const juce::MouseEvent& e) override { startX = e.getScreenX(); }
+        void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(e.getScreenX() - startX); startX = e.getScreenX(); }
+        void mouseUp(const juce::MouseEvent&) override { if (onDragEnd) onDragEnd(); }
+        int startX {};
+    } librarySplitter;
     bool draggingOutputVolume {};
     engine::ProjectHistory history;
     std::uint64_t projectEpoch {};

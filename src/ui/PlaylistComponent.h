@@ -35,6 +35,7 @@ public:
     std::function<void(double)> onSeek;
     std::function<void(const juce::File&, int, engine::Tick)> onImport;
     std::function<void(int, int, engine::Tick)> onPlaceAudio;
+    std::function<void(int, int, engine::Tick)> onPlacePattern;
     std::function<void(int)> onRelink;
     std::function<void(const juce::String&)> onStatus;
 

@@ -4,7 +4,7 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 
 | Component | Implementation |
 | --- | --- |
-| Browser | Indexes sample folders, filters filenames, previews audio, and supports drag and drop into the Rack or Playlist. |
+| Browser | Owner-drawn 6-tab Browser (`ALL`, `PROJECT`, `PLUGINS`, `PRESETS`, `SOUNDS`, `STARRED`) unifying sample/preset/project folders with live `Current project` state and `Recent files`, left-edge micro-scrollbar, visual plugin & `.nfo`/`.png` thumbnails, tag/substring search, reactive metadata & waveform scrubber, and drag and drop into the Rack, Playlist, and Mixer. |
 | Channel Rack and Piano Roll | Share sampler, Basic Synth, and VST3 instrument channels across reusable patterns of up to 16 bars. Edit steps, notes, snap, and velocities. |
 | MIDI and typing piano | Play instruments from USB MIDI or a QWERTY keyboard, enter notes and chords one step at a time, and overdub into the active pattern. Set musical layouts, route controllers, and learn CC mappings for mix controls. |
 | Playlist | Arrange overlapping pattern instances and streamed audio clips on independent lanes. Move, trim, split, slip, fade, duplicate, or relink audio. |
@@ -31,4 +31,4 @@ ctest --test-dir build -C Debug --output-on-failure
 & .\build\Musika_artefacts\Debug\Musika.exe
 ```
 
-See the [user guide](docs/USER_GUIDE.md) for the first-song workflow and the [changelog](CHANGELOG.md) for release history. Automation, direct Song-mode recording, and time-stretching are future milestones.
+See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [browser specification](docs/BROWSER_SPEC.md) for the 6-zone architecture and `.nfo` sidecar format, and the [changelog](CHANGELOG.md) for release history. Automation, direct Song-mode recording, and time-stretching are future milestones.

@@ -110,13 +110,20 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlistView.onScroll = [this] { playlist.repaint(); };
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
-        &browser, &editorsWorkspace, &fileButton, &playButton, &stopButton, &modeButton,
+        &browser, &librarySplitter, &editorsWorkspace, &fileButton, &playButton, &stopButton, &modeButton,
         &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
         &typingPiano, &typingOptions, &midiActivity, &recordNotes, &midiMappings,
         &channelPicker, &routing, &mute, &gain, &pan, &relink, &sampleStatus, &status,
         &bars, &cancelExport, &workspaceButton, &inspectorTitle, &outputStatus, &settingsButton, &libraryPanel,
         &channelPanel, &routingTitle, &outputVolume, &maximiseEditor })
         addAndMakeVisible(*component);
+
+    librarySplitter.onDrag = [this](int dx)
+    {
+        libraryWidth = juce::jlimit(220, 380, libraryWidth + dx);
+        resized();
+    };
+    librarySplitter.onDragEnd = [this] { saveWorkspaceSettings(); };
 
     for (const auto pane : Workspace::panes)
     {
@@ -348,7 +355,47 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     clearMixerSolo.setEnabled(false);
     mixer.onStatus = playlist.onStatus = [this](const juce::String& message) { setStatus(message); };
     rack.onImport = browser.onAddSample = [this](const juce::File& file) { importSample(file); };
-    rack.onImportAudio = [this](const juce::File& file) { importAudio(file); };
+    rack.onImportAudio = browser.onAddAudioSource = [this](const juce::File& file) { importAudio(file); };
+    rack.onAddInstrument = browser.onAddInstrument = [this](const juce::String& payload) { addBrowserInstrument(payload); };
+    browser.onAddEffect = [this](const juce::String& payload) { addBrowserEffect(mixer.selectedBus(), payload); };
+    mixer.onDropEffect = [this](int bus, const juce::String& payload) { addBrowserEffect(bus, payload); };
+    browser.onOpenProject = [this](const juce::File& file)
+    {
+        confirmDiscard([safe = SafePointer(this), file]
+        {
+            if (safe) safe->loadProjectFile(file);
+        });
+    };
+    browser.onSelectPattern = [this](int patternId)
+    {
+        for (int i = 0; i < static_cast<int>(project.patterns.size()); ++i)
+            if (project.patterns[static_cast<std::size_t>(i)].id == patternId)
+            {
+                selectPattern(i);
+                showEditor(Pane::rack);
+                return;
+            }
+    };
+    browser.onSelectChannel = [this](int channelId)
+    {
+        for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+            if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+            {
+                selectChannel(i);
+                showEditor(Pane::rack);
+                return;
+            }
+    };
+    browser.onOpenEffect = [this](int bus, int slot)
+    {
+        if (juce::isPositiveAndBelow(bus, static_cast<int>(project.buses.size()))
+            && juce::isPositiveAndBelow(slot, static_cast<int>(project.buses[static_cast<std::size_t>(bus)].effects.size())))
+        {
+            showEditor(Pane::mixer);
+            editEffect(bus, static_cast<std::size_t>(slot));
+        }
+    };
+    browser.onRestoreHistory = [this](std::uint64_t rev) { restoreHistoryRevision(rev); };
     rack.onRemoveAudio = [this](int id)
     {
         if (project.removeUnusedAudioSource(id))
@@ -356,6 +403,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     };
     playlist.onImport = [this](const juce::File& file, int lane, Tick tick) { importAudio(file, AudioPlacement { lane, tick }); };
     playlist.onPlaceAudio = [this](int id, int lane, Tick tick) { placeRackAudio(id, lane, tick); };
+    playlist.onPlacePattern = [this](int patId, int lane, Tick tick) { placePatternClip(patId, lane, tick); };
     rack.onRelinkAudio = playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
     playlist.onSeek = [this](double beat)
     {
@@ -450,8 +498,9 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     cancelExport.setVisible(false);
     pluginManager.loadKnownPlugins(pluginCatalog());
     directoryManager.loadConfig(libraryConfig());
-    directoryManager.rescanSamples();
-    browser.refreshList();
+    directoryManager.rescanAll();
+    browser.loadBrowserState(browserStateFile());
+    syncBrowser();
 
     setupWorkspace();
     setSize(1300, 800);
@@ -490,6 +539,44 @@ juce::File MainContentComponent::libraryConfig() const
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("Musika").getChildFile("config.json");
+}
+
+juce::File MainContentComponent::browserStateFile() const
+{
+    return libraryConfig().getSiblingFile("browser_state.json");
+}
+
+void MainContentComponent::syncBrowser()
+{
+    browser.syncDawState({ &project, &history, &pluginManager, &globalMidiLinks, projectFile });
+}
+
+void MainContentComponent::placePatternClip(int patId, int lane, Tick start)
+{
+    const auto* pat = project.findPattern(patId);
+    if (pat == nullptr || !juce::isPositiveAndBelow(lane, project.lanes.size())
+        || start < 0 || project.clips.size() >= maxClips
+        || start + pat->data.length() > timelineLimit)
+    {
+        setStatus("This pattern clip could not be placed there.");
+        return;
+    }
+    project.clips.push_back({ nextId(project.clips), lane, start, patId });
+    playlist.fit();
+    publishEdit();
+    playlist.repaint();
+    setStatus("Placed " + pat->data.getName() + " on the Playlist.");
+}
+
+void MainContentComponent::restoreHistoryRevision(std::uint64_t rev)
+{
+    const int steps = history.stepsToRevision(rev);
+    if (steps == 0)
+        return;
+    const bool redo = steps > 0;
+    const int count = std::abs(steps);
+    for (int i = 0; i < count; ++i)
+        undo(redo);
 }
 
 juce::File MainContentComponent::projectFolder() const
@@ -910,6 +997,7 @@ void MainContentComponent::publishEdit(bool commit)
     updateMoveSequenceControl();
     refreshRack();
     updateTitle();
+    syncBrowser();
 }
 
 void MainContentComponent::updateTitle()
@@ -949,6 +1037,7 @@ void MainContentComponent::undo(bool redo)
     playlist.clearSelection();
     refreshProject(patternId, channelId);
     updateTitle();
+    syncBrowser();
 }
 
 bool MainContentComponent::keyPressed(const juce::KeyPress& key)
@@ -1074,6 +1163,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     playlistView.setViewPosition(0, 0);
     pianoView.setViewPosition(0, (127 - rackStepPitch) * PianoRollComponent::rowHeight - 75);
     updateTitle();
+    syncBrowser();
 
     const auto missingSamples = std::count_if(project.channels.begin(), project.channels.end(),
                                                [](const auto& channel) { return channel.instrument.kind == ProcessorKind::none && !channel.sample; });
@@ -1213,6 +1303,19 @@ void MainContentComponent::writeProject(const juce::File& file, Action after)
     projectFile = file;
     history.markSaved();
     updateTitle();
+    browser.recordRecentItem({
+        "fs:" + file.getFullPathName(),
+        file.getFileNameWithoutExtension(),
+        NodeKind::projectFile,
+        IconType::projectFile,
+        {},
+        {},
+        file,
+        { PayloadKind::projectFile, file.getFullPathName() },
+        { "Project" },
+        juce::Time::getCurrentTime()
+    });
+    syncBrowser();
     setStatus("Saved " + file.getFileName());
     if (after)
         after();

@@ -252,6 +252,7 @@ void MainContentComponent::loadWorkspaceSettings()
     themePreset = juce::jlimit(0, static_cast<int>(workspace::palettes.size()) - 1, settings->getIntAttribute("theme"));
     customAccent = parseAccent(settings->getStringAttribute("accent"));
     libraryExpanded = settings->getBoolAttribute("library", true);
+    libraryWidth = juce::jlimit(220, 380, settings->getIntAttribute("libraryWidth", 276));
     channelExpanded = settings->getBoolAttribute("channel", true);
     if (const auto* layout = settings->getChildByName("layout"))
     {
@@ -329,6 +330,7 @@ void MainContentComponent::saveWorkspaceSettings()
     if (customAccent)
         settings.setAttribute("accent", customAccent->toDisplayString(false));
     settings.setAttribute("library", libraryExpanded);
+    settings.setAttribute("libraryWidth", libraryWidth);
     settings.setAttribute("channel", channelExpanded);
     settings.addChildElement(editorsWorkspace.save().release());
     settings.setAttribute("noteLane", noteControlsExpanded);

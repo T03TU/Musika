@@ -36,6 +36,18 @@ void MainContentComponent::importSample(const juce::File& file)
             if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio)
                 safe->setRackFilter(ChannelRackComponent::Filter::all);
             safe->revealRackRow(safe->rack.instrumentRowY(index));
+            safe->browser.recordRecentItem({
+                "fs:" + file.getFullPathName(),
+                file.getFileName(),
+                NodeKind::audioSample,
+                IconType::waveform,
+                {},
+                {},
+                file,
+                { PayloadKind::audioFile, file.getFullPathName() },
+                { "Sample" },
+                juce::Time::getCurrentTime()
+            });
             safe->setStatus("Added " + file.getFileName());
         };
     });
