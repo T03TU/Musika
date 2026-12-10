@@ -1,5 +1,6 @@
 #include "DirectoryManager.h"
 #include <algorithm>
+#include <optional>
 
 namespace musika::storage
 {
@@ -25,6 +26,110 @@ DirectoryCategory stringToCategory(const juce::String& str)
     if (str == "Presets")  return DirectoryCategory::Presets;
     return DirectoryCategory::Samples;
 }
+
+juce::StringArray inferTagsForFile(const juce::File& file, DirectoryCategory category, const NfoMetadata& sidecar)
+{
+    juce::StringArray tags;
+    switch (category)
+    {
+        case DirectoryCategory::Samples:  tags.add("Sample"); break;
+        case DirectoryCategory::Projects: tags.add("Project"); break;
+        case DirectoryCategory::Plugins:  tags.add("Plugin"); break;
+        case DirectoryCategory::Presets:  tags.add("Preset"); break;
+    }
+
+    const auto lowerName = (file.getParentDirectory().getFileName() + " " + file.getFileNameWithoutExtension()).toLowerCase();
+    if (lowerName.contains("kick") || lowerName.contains("snare") || lowerName.contains("hat")
+        || lowerName.contains("clap") || lowerName.contains("drum") || lowerName.contains("perc"))
+        tags.addIfNotAlreadyThere("Drums");
+    if (lowerName.contains("loop"))
+        tags.addIfNotAlreadyThere("Loop");
+    if (lowerName.contains("bass") || lowerName.contains("808") || lowerName.contains("sub"))
+        tags.addIfNotAlreadyThere("Bass");
+    if (lowerName.contains("synth") || lowerName.contains("lead") || lowerName.contains("pad") || lowerName.contains("keys"))
+        tags.addIfNotAlreadyThere("Synth");
+
+    for (const auto& tag : sidecar.tags)
+        tags.addIfNotAlreadyThere(tag);
+
+    return tags;
+}
+
+DirectoryTreeEntry scanDirectoryRecursive(const juce::File& folder, DirectoryCategory category, int depth,
+                                          std::vector<IndexedSample>& sampleSink)
+{
+    DirectoryTreeEntry node;
+    node.name = folder.getFileName();
+    node.file = folder;
+    node.category = category;
+    node.kind = DirectoryItemKind::Folder;
+    node.modifiedTime = folder.getLastModificationTime();
+    node.sidecar = NfoSidecar::parseFile(folder.getParentDirectory().getChildFile(folder.getFileName() + ".nfo"));
+
+    if (depth > 8 || !folder.isDirectory())
+        return node;
+
+    std::vector<juce::File> subDirs;
+    std::vector<juce::File> files;
+    for (const auto& entry : juce::RangedDirectoryIterator(folder, false, "*", juce::File::findFilesAndDirectories))
+    {
+        const auto f = entry.getFile();
+        if (f.isHidden())
+            continue;
+        if (f.isDirectory())
+            subDirs.push_back(f);
+        else
+            files.push_back(f);
+    }
+
+    auto naturalSort = [](const juce::File& a, const juce::File& b)
+    {
+        return a.getFileName().compareNatural(b.getFileName()) < 0;
+    };
+    std::sort(subDirs.begin(), subDirs.end(), naturalSort);
+    std::sort(files.begin(), files.end(), naturalSort);
+
+    for (const auto& sub : subDirs)
+    {
+        auto child = scanDirectoryRecursive(sub, category, depth + 1, sampleSink);
+        if (!child.children.empty() || category == DirectoryCategory::Samples || category == DirectoryCategory::Presets
+            || category == DirectoryCategory::Projects)
+            node.children.push_back(std::move(child));
+    }
+
+    for (const auto& f : files)
+    {
+        std::optional<DirectoryItemKind> kind;
+        if (DirectoryManager::isSupportedAudioFile(f))
+        {
+            kind = DirectoryItemKind::AudioSample;
+            if (category == DirectoryCategory::Samples)
+                sampleSink.push_back({ f.getFileName(), f, f.getFileExtension().toLowerCase(), f.getSize() });
+        }
+        else if (DirectoryManager::isSupportedProjectFile(f))
+            kind = DirectoryItemKind::ProjectFile;
+        else if (DirectoryManager::isSupportedPresetFile(f))
+            kind = DirectoryItemKind::PresetFile;
+
+        if (!kind)
+            continue;
+
+        DirectoryTreeEntry leaf;
+        leaf.name = (*kind == DirectoryItemKind::PresetFile || *kind == DirectoryItemKind::ProjectFile)
+            ? f.getFileNameWithoutExtension() : f.getFileName();
+        leaf.file = f;
+        leaf.category = category;
+        leaf.kind = *kind;
+        leaf.sizeBytes = f.getSize();
+        leaf.modifiedTime = f.getLastModificationTime();
+        leaf.sidecar = NfoSidecar::resolveForAsset(f);
+        leaf.inferredTags = inferTagsForFile(f, category, leaf.sidecar);
+        node.sizeBytes += leaf.sizeBytes;
+        node.children.push_back(std::move(leaf));
+    }
+
+    return node;
+}
 } // namespace
 
 bool DirectoryManager::isSupportedAudioFile(const juce::File& file)
@@ -34,6 +139,19 @@ bool DirectoryManager::isSupportedAudioFile(const juce::File& file)
 
     const auto ext = file.getFileExtension().toLowerCase();
     return ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".aiff" || ext == ".aif";
+}
+
+bool DirectoryManager::isSupportedProjectFile(const juce::File& file)
+{
+    return file.existsAsFile() && file.getFileExtension().toLowerCase() == ".musika";
+}
+
+bool DirectoryManager::isSupportedPresetFile(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return false;
+    const auto ext = file.getFileExtension().toLowerCase();
+    return ext == ".fst" || ext == ".musikapreset";
 }
 
 void DirectoryManager::addDirectory(const juce::File& path, DirectoryCategory category, const juce::String& displayName)
@@ -63,26 +181,23 @@ bool DirectoryManager::removeDirectory(const juce::File& path)
 
 void DirectoryManager::rescanSamples()
 {
+    rescanAll();
+}
+
+void DirectoryManager::rescanAll()
+{
     indexedSamples.clear();
+    directoryTrees.clear();
 
     for (const auto& dir : directories)
     {
-        if (dir.category != DirectoryCategory::Samples || !dir.path.isDirectory())
+        if (!dir.path.isDirectory())
             continue;
 
-        for (const auto& entry : juce::RangedDirectoryIterator(dir.path, true, "*", juce::File::findFiles))
-        {
-            const auto file = entry.getFile();
-            if (isSupportedAudioFile(file))
-            {
-                IndexedSample sample;
-                sample.fileName = file.getFileName();
-                sample.file = file;
-                sample.extension = file.getFileExtension().toLowerCase();
-                sample.sizeBytes = file.getSize();
-                indexedSamples.push_back(std::move(sample));
-            }
-        }
+        auto root = scanDirectoryRecursive(dir.path, dir.category, 0, indexedSamples);
+        if (dir.name.isNotEmpty())
+            root.name = dir.name;
+        directoryTrees.push_back(std::move(root));
     }
 }
 

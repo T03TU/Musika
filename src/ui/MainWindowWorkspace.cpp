@@ -123,6 +123,14 @@ void MainContentComponent::setupWorkspace()
     editorsWorkspace.onFocusChanged = [this] { updateWorkspaceNavigation(); };
 }
 
+void MainContentComponent::LibrarySplitter::paint(juce::Graphics& g)
+{
+    const auto& palette = workspace::colours(*this);
+    const float cx = static_cast<float>(getWidth()) * 0.5f;
+    g.setColour(palette.line.withAlpha(0.75f));
+    g.drawLine(cx, 12.0f, cx, static_cast<float>(getHeight() - 12), 1.5f);
+}
+
 void MainContentComponent::resized()
 {
     constexpr int gap = 10;
@@ -171,11 +179,14 @@ void MainContentComponent::resized()
     space.reduce(12, gap);
     sidebarBounds = {};
     browser.setVisible(showLibrary);
+    librarySplitter.setVisible(showLibrary);
     if (showLibrary)
     {
-        sidebarBounds = space.removeFromLeft(getWidth() < 1040 ? 194 : 224);
-        browser.setBounds(sidebarBounds.reduced(8));
-        space.removeFromLeft(gap);
+        const int maxSidebar = std::max(220, std::min(380, getWidth() / 3));
+        const int width = juce::jlimit(220, maxSidebar, getWidth() < 1040 ? std::min(libraryWidth, 248) : libraryWidth);
+        sidebarBounds = space.removeFromLeft(width);
+        browser.setBounds(sidebarBounds.reduced(4));
+        librarySplitter.setBounds(space.removeFromLeft(gap));
     }
 
     headerBounds = space.removeFromTop(35);

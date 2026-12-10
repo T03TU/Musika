@@ -44,6 +44,7 @@ public:
     std::function<void(double)> onSeek;
     std::function<void(const juce::File&)> onImport;
     std::function<void(const juce::File&)> onImportAudio;
+    std::function<void(const juce::String&)> onAddInstrument;
     std::function<void(int)> onRelinkAudio, onRemoveAudio;
     std::function<bool()> canEditSequence;
     bool isInterestedInDragSource(const SourceDetails&) override;

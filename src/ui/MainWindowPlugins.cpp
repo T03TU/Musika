@@ -113,6 +113,148 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
     return index;
 }
 
+void MainContentComponent::addBrowserInstrument(const juce::String& payload)
+{
+    if (payload == "builtin:tone")
+    {
+        ProcessorSlot tone;
+        tone.kind = ProcessorKind::tone;
+        tone.name = "Basic Synth";
+        if (addInstrument(std::move(tone), true) >= 0)
+        {
+            browser.recordRecentItem({
+                "plugin:builtin:basic_synth",
+                "Basic Synth",
+                NodeKind::pluginEntry,
+                IconType::gear,
+                "builtin:basic_synth",
+                {},
+                {},
+                { PayloadKind::instrument, "builtin:tone" },
+                { "Plugin", "Synth", "Generator" },
+                juce::Time::getCurrentTime()
+            });
+            showEditor(Pane::rack);
+        }
+        return;
+    }
+    if (payload.startsWith("vst3:"))
+    {
+        const auto identifier = payload.fromFirstOccurrenceOf("vst3:", false, false);
+        for (const auto& desc : pluginManager.getInstruments())
+        {
+            if (desc.createIdentifierString() == identifier || desc.name == identifier)
+            {
+                if (addInstrument(vstSlot(desc), true) >= 0)
+                {
+                    browser.recordRecentItem({
+                        "plugin:vst3:inst:" + desc.fileOrIdentifier + ":" + desc.name,
+                        desc.name,
+                        NodeKind::pluginEntry,
+                        IconType::gear,
+                        "vst3:inst:" + desc.name + "|" + desc.manufacturerName,
+                        {},
+                        {},
+                        { PayloadKind::instrument, "vst3:" + desc.createIdentifierString() },
+                        { "Plugin", "Synth", "Generator", "VST3" },
+                        juce::Time::getCurrentTime()
+                    });
+                    openInstrument();
+                }
+                return;
+            }
+        }
+        setStatus("VST3 instrument not found in the scanned plugin catalog.");
+    }
+}
+
+void MainContentComponent::addBrowserEffect(int bus, const juce::String& payload)
+{
+    if (!validBus(project, bus))
+        return;
+    auto& effectsNow = project.buses[static_cast<std::size_t>(bus)].effects;
+    if (effectsNow.size() >= maxEffects)
+    {
+        setStatus("This mixer track already has 10 effects.");
+        return;
+    }
+
+    ProcessorSlot slot;
+    juce::String thumbKey;
+    juce::String recentId;
+    if (payload.startsWith("builtin:"))
+    {
+        const auto key = payload.fromFirstOccurrenceOf("builtin:", false, false);
+        const std::array<const char*, 5> keys { "equalizer", "filter", "compressor", "reverb", "delay" };
+        for (std::size_t i = 0; i < keys.size(); ++i)
+        {
+            if (key == keys[i])
+            {
+                slot.kind = effectKinds[i];
+                slot.name = effectNames[i];
+                slot.parameters = defaultEffectParameters(slot.kind);
+                if (slot.kind == ProcessorKind::reverb || slot.kind == ProcessorKind::delay)
+                    slot.mix = 0.35f;
+                thumbKey = "builtin:" + key;
+                recentId = "plugin:builtin:" + key;
+                break;
+            }
+        }
+        if (slot.kind == ProcessorKind::none)
+            return;
+    }
+    else if (payload.startsWith("vst3:"))
+    {
+        const auto identifier = payload.fromFirstOccurrenceOf("vst3:", false, false);
+        bool found = false;
+        for (const auto& desc : pluginManager.getEffects())
+        {
+            if (desc.createIdentifierString() == identifier || desc.name == identifier)
+            {
+                slot = vstSlot(desc);
+                thumbKey = "vst3:fx:" + desc.name + "|" + desc.manufacturerName;
+                recentId = "plugin:vst3:fx:" + desc.fileOrIdentifier + ":" + desc.name;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            setStatus("VST3 effect not found in the scanned plugin catalog.");
+            return;
+        }
+    }
+    else
+        return;
+
+    if (!loadProcessor(slot))
+        return;
+    if (slot.runtime && slot.runtime->plugin())
+        slot.state = slot.runtime->saveState();
+    const auto addedName = slot.name;
+    const auto addedKind = slot.kind;
+    effectsNow.push_back(std::move(slot));
+    mixer.refreshEffects();
+    publishEdit();
+    browser.recordRecentItem({
+        recentId,
+        addedName,
+        NodeKind::pluginEntry,
+        IconType::plug,
+        thumbKey,
+        {},
+        {},
+        { PayloadKind::effect, payload },
+        { "Plugin", "Effect" },
+        juce::Time::getCurrentTime()
+    });
+    showEditor(Pane::mixer);
+    if (addedKind != ProcessorKind::vst3)
+        showBuiltInEffect(bus, effectsNow.back());
+    else
+        setStatus("Added " + addedName + " to the mixer.");
+}
+
 void MainContentComponent::showInstruments(juce::Component& anchor)
 {
     juce::PopupMenu menu;
@@ -474,6 +616,7 @@ void MainContentComponent::scanPluginFolder(const juce::String& folder)
             safe->publishEdit(false);
             safe->mixer.refresh();
             safe->refreshChannel();
+            safe->syncBrowser();
             safe->setStatus("VST3 scan found " + juce::String(found.getNumTypes()) + " plugin(s)."
                             + (saved ? juce::String() : " The catalog could not be saved."));
         };

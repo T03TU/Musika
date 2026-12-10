@@ -5,7 +5,8 @@
 
 namespace musika::ui
 {
-class MixerComponent : public juce::Component
+class MixerComponent : public juce::Component,
+                       public juce::DragAndDropTarget
 {
 public:
     MixerComponent(engine::Project& state, engine::Sequencer& source);
@@ -18,11 +19,15 @@ public:
     void revealLastInsert();
     void invalidateMenus(bool newProject);
     void clearSolo();
+    int selectedBus() const noexcept { return selected; }
     bool isEditing() const { return dragging != nullptr; }
     engine::SoloTracks soloTracks() const { return solo; }
+    bool isInterestedInDragSource(const SourceDetails&) override;
+    void itemDropped(const SourceDetails&) override;
     std::function<void(bool commit)> onEdit;
     std::function<void()> onSoloChange;
     std::function<void(int bus, int slot, juce::Component&)> onEffects;
+    std::function<void(int bus, const juce::String& payload)> onDropEffect;
     std::function<void(const juce::String&)> onStatus;
 
 private:

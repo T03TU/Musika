@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Browser
+
+- Replaced the flat sample list with an owner-drawn FL Studio-inspired 6-zone Browser combining a multi-folder Virtual File System (Samples, Presets, Projects) with live DAW project introspection under **Current project** (History, Patterns, Effects, Generators, Remote control, Samples) and an MRU **Recent files** section.
+- Added six saved view tabs (**ALL**, **PROJECT**, **PLUGINS**, **PRESETS**, **SOUNDS**, **STARRED**) with independent expansion states, thumbnail toggles, and scroll offsets persisted in `browser_state.json`.
+- Moved tree scrolling to a 15 px **left-edge micro-scrollbar rail** so rightward drag-and-drop gestures from samples, instruments, effects, and patterns into the Channel Rack, Playlist, and Mixer never collide with a right-hand scrollbar.
+- Added variable-height virtualized rows (`23 px` standard text rows with 1 px vertical trunk & L-connector guide lines, and `88 px` visual plugin/preset thumbnail rows) backed by prefix-sum Y-offset layout and `O(log N)` binary-search viewport culling.
+- Added FL Studio-compatible `.nfo` + `.png` sidecar thumbnail parsing alongside DPI-independent procedural GUI thumbnails for Basic Synth, built-in Mixer effects, and scanned VST3 plugins, decoded asynchronously in a bounded LRU cache.
+- Added a reactive bottom metadata inspector (`Title`, `Date`, `Size`, `Path` over category vector watermarks) that switches to an interactive audio waveform scrubber with sample stats and **Stop** control when an audio file is selected.
+- Added a collapsible **TAGS** filter pill drawer, instant incremental search with automatic ancestor expansion, starring/favorites, and a draggable Library sidebar splitter persisted in `workspace.xml`.
+- Extended drag-and-drop across editors so instruments drop into the Channel Rack, patterns from **Current project** drop onto Playlist lanes, and built-in/VST3 effects drop onto Mixer tracks.
+
 ## 0.4.0
 
 ### MIDI and recording
