@@ -1,4 +1,4 @@
-# Musika 0.3.2
+# Musika 0.4.0
 
 Musika is a Windows-first digital audio workstation for sample-based music. It uses C++20 and JUCE for the desktop interface, audio devices, and media decoding.
 

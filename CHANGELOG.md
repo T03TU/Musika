@@ -1,19 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+### MIDI and recording
 
 - Added USB MIDI input and live monitoring through the Mixer. Select devices in **Settings → MIDI** (**F10**) and play a sampler, Basic Synth, or VST3 instrument with the transport stopped or running. The MIDI settings show connection status, received note counts, and Windows USB device errors, and can rescan for inputs.
 - Added **Typing piano** (**Ctrl+T**) with octave and velocity settings, scale and chord layouts, drum pads, and optional snapping of incoming notes to the Piano Roll scale.
 - Added **Step entry** (**Ctrl+E**) for notes, chords, rests, and ties. Added live **Record notes** in Pattern mode with optional onset quantization and loop overdub.
-- Added **MIDI mappings** (**Ctrl+J**) for device and channel routing, project and focus-aware global CC learn, ordered batch learn, and pickup. Projects with MIDI assignments use schema v7.
-- Added All, Instruments, and Audio filters to the Channel Rack. Add streamed audio sources before arranging them, drag them into the Playlist as reusable clips, and relink missing source files from the Rack. Projects use schema v5 when they contain audio sources kept in the Rack.
+- Added **MIDI mappings** (**Ctrl+J**) for device and channel routing, project and focus-aware global CC learn, ordered batch learn, and pickup.
+
+### Channel Rack and audio
+
+- Added All, Instruments, and Audio filters to the Channel Rack. Add streamed audio sources before arranging them, drag them into the Playlist as reusable clips, and relink missing source files from the Rack.
 - Added step painting and erasing, fill and rotation commands, and an inline step velocity and pan editor. The Rack and Piano Roll share the same note values.
 - Added channel gain and mixer routing to instrument rows in the Rack. The controls stay in sync with the Channel panel.
 - Fixed an intermittent shutdown hang after opening streamed audio.
+
+### Mixer
+
 - Added a selected-track Mixer inspector with ten effect slots, wet/dry and bypass controls, and a switch to bypass the whole effects rack.
 - Added Mixer controls for routing exclusively to a bus and feeding an external detector signal to Musika's Compressor. Solo follows the audible routes and sidechains you need for monitoring. WAV exports use the saved mix.
 - Added track EQ, polarity inversion, left/right swap, stereo width, and optional circular panning, plus dB faders and stereo meters with peak hold.
-- Projects use schema v6 when they use new Mixer settings, sidechains, or fader gain above the previous limit. Older projects retain their sound on open.
+
+### Interface and project files
+
+- Grouped Workspace, Audio, and MIDI in one Settings window. Added icons with hover labels to the transport, MIDI controls, and Mixer inspector tabs.
+- Musika writes the newest project format required by the features you use. Reusable Rack audio requires schema v5, new Mixer settings such as sidechains require v6, and project-saved MIDI assignments require v7. Older projects retain their sound on open.
 
 ## 0.3.2
 
