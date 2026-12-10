@@ -71,6 +71,7 @@ private:
     bool handleMidiKey(const juce::KeyPress&);
     bool firstMidiCommandPress(int key);
     void applyWorkspaceTheme();
+    void updateHeaderLogo();
     void loadWorkspaceSettings();
     void saveWorkspaceSettings();
     void updatePianoControls();
@@ -136,6 +137,7 @@ private:
     engine::Pattern workingPattern;
     storage::DirectoryManager directoryManager;
     WorkspaceTheme theme;
+    juce::Image headerLogo;
     plugins::PluginManager pluginManager;
     std::shared_ptr<plugins::HostedProcessor> editingPlugin;
     std::unique_ptr<plugins::PluginWindow> pluginWindow;
