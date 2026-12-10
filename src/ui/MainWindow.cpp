@@ -128,7 +128,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     }
 
     newPattern.setButtonText("+ Pattern");
-    settingsButton.onClick = [this] { showWorkspaceSettings(); };
+    settingsButton.onClick = [this] { showSettings(SettingsPage::workspace); };
     maximiseEditor.onClick = [this] { editorsWorkspace.toggleMaximise(); };
     libraryPanel.onClick = [this] { togglePanel(libraryExpanded); };
     channelPanel.onClick = [this] { togglePanel(channelExpanded); };
@@ -171,9 +171,9 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         finishRecording();
         disarmStepEntry();
         sequencer().setSongMode(!sequencer().isSongMode());
-        modeButton.setButtonText(sequencer().isSongMode() ? "Song mode" : "Pattern mode");
+        updateTransport();
     };
-    audioButton.onClick = [this] { showAudioSettings(); };
+    audioButton.onClick = [this] { showSettings(SettingsPage::audio); };
     typingPiano.onClick = [this] { toggleTypingPiano(); };
     typingOptions.onClick = [this] { showTypingOptions(); };
     stepEntryButton.onClick = [this] { toggleStepEntry(); };
@@ -181,9 +181,6 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     stepForward.onClick = [this] { navigateStepEntry(true); };
     recordNotes.onClick = [this] { toggleRecording(); };
     midiMappings.onClick = [this] { showMidiMappings(); };
-    recordNotes.setTooltip("Arm MIDI or typing piano recording into the active pattern.");
-    typingPiano.setTooltip("Play the selected instrument with the computer keyboard.");
-    typingOptions.setTooltip("Set typing piano octave and velocity.");
     stepEntryButton.setTooltip("Enter notes and chords with the transport stopped.");
     stepBack.setTooltip("Move the step cursor back one step. Numpad /");
     stepForward.setTooltip("Insert a rest or extend held notes. Numpad *");
@@ -468,6 +465,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    if (auto* window = settingsWindow.getComponent())
+    {
+        window->setContentOwned(nullptr, false);
+        window->setLookAndFeel(nullptr);
+        window->exitModalState(0);
+    }
     juce::Desktop::getInstance().removeFocusChangeListener(this);
     audioEngine.getLiveMidi().reset();
     effectWindow.reset();
@@ -596,9 +599,10 @@ void MainContentComponent::updateTransport()
     const bool playing = sequencer().isPlaying();
     const bool song = sequencer().isSongMode();
     const double beat = sequencer().position();
-    playButton.setButtonText(playing ? "Pause" : "Play");
+    using Icon = WorkspaceIconButton::Icon;
+    playButton.setPresentation(playing ? Icon::pause : Icon::play, playing ? "Pause" : "Play");
     playButton.setToggleState(playing, juce::dontSendNotification);
-    modeButton.setButtonText(song ? "Song mode" : "Pattern mode");
+    modeButton.setPresentation(song ? Icon::songMode : Icon::patternMode, song ? "Song mode" : "Pattern mode");
     position.setText(juce::String(static_cast<int>(beat / 4.0) + 1) + " : "
                      + juce::String(static_cast<int>(beat) % 4 + 1), juce::dontSendNotification);
     playlist.playhead = song ? beat : -1.0;
@@ -977,7 +981,7 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
             if (inPiano) piano.pasteNotes();
             return inPiano;
         case Shortcut::midiSettings:
-            if (firstMidiCommandPress(key.getKeyCode())) showDeviceSettings(true);
+            if (firstMidiCommandPress(key.getKeyCode())) showSettings(SettingsPage::midi);
             return true;
         case Shortcut::typingPiano:
             if (firstMidiCommandPress(key.getKeyCode())) toggleTypingPiano();
@@ -1182,11 +1186,6 @@ void MainContentComponent::writeProject(const juce::File& file, Action after)
     setStatus("Saved " + file.getFileName());
     if (after)
         after();
-}
-
-void MainContentComponent::showAudioSettings()
-{
-    showDeviceSettings(false);
 }
 
 void MainContentComponent::requestQuit()

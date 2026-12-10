@@ -134,15 +134,16 @@ void MainContentComponent::resized()
     auto transport = space.removeFromTop(56).reduced(11, 9);
     transport.removeFromLeft(120);
     place(transport, fileButton, 58);
-    settingsButton.setBounds(transport.removeFromRight(81).reduced(3, 3));
-    audioButton.setBounds(transport.removeFromRight(110).reduced(3, 3));
-    auto controls = transport.removeFromRight(460);
-    place(controls, playButton, 77);
-    place(controls, stopButton, 50);
-    outputVolume.setBounds(controls.removeFromLeft(78));
-    place(controls, modeButton, 98);
-    place(controls, bpm, 96);
-    place(controls, position, 61);
+    constexpr int iconWidth = 40, playWidth = 46, volumeWidth = 78, tempoWidth = 96, positionWidth = 61;
+    auto controls = transport.removeFromRight(playWidth + 4 * iconWidth + volumeWidth + tempoWidth + positionWidth);
+    place(controls, playButton, playWidth);
+    place(controls, stopButton, iconWidth);
+    outputVolume.setBounds(controls.removeFromLeft(volumeWidth));
+    place(controls, modeButton, iconWidth);
+    place(controls, bpm, tempoWidth);
+    place(controls, position, positionWidth);
+    place(controls, audioButton, iconWidth);
+    place(controls, settingsButton, iconWidth);
     projectTitle.setBounds(transport.reduced(7, 0));
 
     navigationBounds = space.removeFromTop(43);
@@ -184,10 +185,8 @@ void MainContentComponent::resized()
     place(header, duplicate, 78);
     place(header, rename, 66);
     place(header, bars, 77);
-    place(header, typingPiano, 100);
-    place(header, typingOptions, 113);
-    place(header, recordNotes, 111);
-    place(header, midiMappings, 118);
+    for (auto* button : { &typingPiano, &typingOptions, &recordNotes, &midiMappings })
+        place(header, *button, 40);
     space.removeFromTop(gap);
 
     inspectorBounds = {};

@@ -27,7 +27,8 @@ Use the checkbox at the far left of a Rack row to enable or mute the channel. Dr
 
 ### Play and record with MIDI
 
-- Open **Audio Settings → MIDI Inputs** (**F10**) and enable an input. Choose an instrument in the Rack to play it through its mixer route. Musika remembers enabled devices and reconnects when Windows reports the same device identifier.
+- Open the **Settings** gear and choose **MIDI**, or press **F10** to go directly there. Enable your controller and play a key to check that **Notes received** increases. Choose an instrument in the Rack to hear it through its mixer route. Musika remembers enabled inputs and reconnects when Windows reports the same device identifier.
+- If the controller is missing, reconnect it and select **Rescan**. If Musika finds the input but cannot open it, close other MIDI apps using the device and rescan. If Windows reports a device problem, use **Device Manager** in the MIDI tab to inspect the device.
 - Turn on **Typing piano** (**Ctrl+T**) to use the computer keyboard. The `Z` row starts at C4 and the `Q` row at C5 by default. Use Numpad `2`–`8` or **Piano input** to set the octave. The input menu also provides velocity, chromatic and scale layouts, major and minor triads, and drum pads on `1234`, `QWER`, `ASDF`, and `ZXCV`. With typing piano on, the default Split shortcut is **Shift+S**.
 - Open **Piano input** to choose a root and scale. The Piano Roll highlights in-scale pitches, and **Snap incoming notes to scale** constrains external MIDI and the chromatic typing layout to that scale.
 - While stopped or paused, arm **Step entry** (**Ctrl+E**) in the Piano Roll. Play and release a note or chord to enter it. Use **Forward / tie** or Numpad `*` to skip an empty step or extend the pitches still held. Use **Back** or Numpad `/` to move back. Click the ruler to set the cursor. **Free** snap uses sixteenth-note steps.

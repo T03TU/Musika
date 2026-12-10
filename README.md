@@ -14,7 +14,7 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 ## Play and record notes
 
 1. Add a sampler, Basic Synth, or VST3 instrument in the Channel Rack and select it.
-2. Press **F10** and enable your controller in **Audio Settings → MIDI Inputs**, or press **Ctrl+T** to play with your computer keyboard. `Z` starts at C4 and `Q` at C5. Open **Piano input** for octave, velocity, scale, chord, and pad options.
+2. Open **Settings → MIDI** or press **F10**. Enable your controller and play a key to check the note count. Use **Rescan** after reconnecting a device. Press **Ctrl+T** to play with your computer keyboard. `Z` starts at C4 and `Q` at C5. Open **Piano input** for octave, velocity, scale, chord, and pad options.
 3. Press **Ctrl+E** while paused to enter notes or chords on the Piano Roll grid. Use **Forward / tie** (`Numpad *`) to add a rest or extend held notes and **Back** (`Numpad /`) to move back a step.
 4. To record a live take, switch to **Pattern mode**, click **Record notes**, then press **Play**. New notes layer into the active pattern. Press **Stop** to commit the take.
 

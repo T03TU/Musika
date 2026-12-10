@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "MidiSettingsPanel.h"
 #include <algorithm>
 
 namespace musika::ui
@@ -373,12 +374,29 @@ void MainContentComponent::applyWorkspaceTheme()
         label->setColour(juce::Label::textColourId, palette.muted);
     sampleStatus.setColour(juce::Label::textColourId, palette.accent);
     sendLookAndFeelChange();
+    if (auto* window = settingsWindow.getComponent())
+    {
+        if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(window->getContentComponent()))
+            for (int tab = 0; tab < tabs->getNumTabs(); ++tab)
+                tabs->getTabbedButtonBar().setTabBackgroundColour(tab, palette.background);
+        window->sendLookAndFeelChange();
+    }
     if (effectWindow)
         effectWindow->sendLookAndFeelChange();
 }
 
-void MainContentComponent::showWorkspaceSettings()
+void MainContentComponent::showSettings(SettingsPage page)
 {
+    releaseTypingKeys(true);
+    const auto index = static_cast<int>(page);
+    if (auto* window = settingsWindow.getComponent())
+    {
+        if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(window->getContentComponent()))
+            tabs->setCurrentTabIndex(index);
+        window->toFront(true);
+        return;
+    }
+
     auto settings = std::make_unique<WorkspaceSettingsPanel>(themePreset, customAccent, keyBindings);
     settings->onAppearanceChanged = [safe = SafePointer(this)](int preset, std::optional<juce::Colour> accent)
     {
@@ -399,14 +417,31 @@ void MainContentComponent::showWorkspaceSettings()
         }
     };
 
+    auto tabs = std::make_unique<juce::TabbedComponent>(juce::TabbedButtonBar::TabsAtTop);
+    const auto colour = theme.colours().background;
+    tabs->addTab("Workspace", colour, settings.release(), true);
+    tabs->addTab("Audio", colour, new juce::AudioDeviceSelectorComponent(audioEngine.getDeviceManager(), 0, 0, 1, 2,
+                                                                       false, false, true, false), true);
+    tabs->addTab("MIDI", colour, new MidiSettingsPanel(audioEngine.getLiveMidi(), [safe = SafePointer(this)]
+    {
+        if (safe)
+            safe->saveWorkspaceSettings();
+    }), true);
+    tabs->setCurrentTabIndex(index);
+    tabs->setSize(658, 550);
+
     juce::DialogWindow::LaunchOptions dialog;
-    dialog.dialogTitle = "Workspace Settings";
-    dialog.dialogBackgroundColour = theme.colours().background;
-    dialog.content.setOwned(settings.release());
+    dialog.dialogTitle = "Settings";
+    dialog.dialogBackgroundColour = colour;
+    dialog.content.setOwned(tabs.release());
     dialog.componentToCentreAround = this;
     dialog.escapeKeyTriggersCloseButton = true;
     dialog.useNativeTitleBar = true;
     dialog.resizable = false;
-    dialog.launchAsync();
+    if (auto* window = dialog.launchAsync())
+    {
+        window->setLookAndFeel(&theme);
+        settingsWindow = window;
+    }
 }
 }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added USB MIDI input and live monitoring through the Mixer. Select devices in **MIDI Inputs** (**F10**) and play a sampler, Basic Synth, or VST3 instrument with the transport stopped or running.
+- Added USB MIDI input and live monitoring through the Mixer. Select devices in **Settings → MIDI** (**F10**) and play a sampler, Basic Synth, or VST3 instrument with the transport stopped or running. The MIDI settings show connection status, received note counts, and Windows USB device errors, and can rescan for inputs.
 - Added **Typing piano** (**Ctrl+T**) with octave and velocity settings, scale and chord layouts, drum pads, and optional snapping of incoming notes to the Piano Roll scale.
 - Added **Step entry** (**Ctrl+E**) for notes, chords, rests, and ties. Added live **Record notes** in Pattern mode with optional onset quantization and loop overdub.
 - Added **MIDI mappings** (**Ctrl+J**) for device and channel routing, project and focus-aware global CC learn, ordered batch learn, and pickup. Projects with MIDI assignments use schema v7.

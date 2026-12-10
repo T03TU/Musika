@@ -36,6 +36,15 @@ public:
         double beat {};
     };
 
+    struct InputStatus
+    {
+        enum class State { disabled, connected, openFailed, disconnected };
+        juce::String identifier, name;
+        State state {};
+        unsigned notesReceived {};
+        bool isEnabled() const noexcept { return state != State::disabled; }
+    };
+
     LiveMidi();
     ~LiveMidi();
 
@@ -58,8 +67,9 @@ public:
 
     void setEnabled(const juce::String& identifier, bool enabled);
     void restoreEnabled(juce::StringArray identifiers);
+    void refreshDevices();
     const juce::StringArray& enabledIdentifiers() const noexcept { return enabled; }
-    bool isConnected(const juce::String& identifier) const;
+    std::vector<InputStatus> inputStatuses() const;
     juce::String identifierFor(unsigned source) const;
 
 private:
@@ -76,7 +86,7 @@ private:
     };
 
     bool read(Queue&, LiveMidiEvent&) noexcept;
-    void refreshDevices();
+    const Input* findInput(const juce::String& identifier) const;
 
     juce::SpinLock producer;
     Queue audio, editor;
@@ -91,6 +101,8 @@ private:
     std::atomic<unsigned> take {}, failedRecording {};
     std::atomic<double> takeBeat {};
     juce::StringArray enabled;
+    juce::Array<juce::MidiDeviceInfo> availableInputs;
+    juce::StringPairArray rememberedNames;
     std::vector<std::unique_ptr<Input>> inputs;
     unsigned nextSource { LiveMidiEvent::keyboard + 1 };
     juce::MidiDeviceListConnection devicesChanged;

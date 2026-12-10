@@ -110,11 +110,14 @@ target_sources(Musika PRIVATE
     src/ui/MainWindowMedia.cpp
     src/ui/MainWindowMidi.cpp
     src/ui/MainWindowMidiMapping.cpp
+    src/ui/MidiSettingsPanel.cpp
+    src/ui/MidiSettingsPanel.h
     src/ui/MainWindowPlugins.cpp
     src/ui/MainWindowSettings.cpp
     src/ui/MainWindowWorkspace.cpp
     src/ui/Workspace.cpp
     src/ui/Workspace.h
+    src/ui/WorkspaceIconButton.h
     src/ui/WorkspaceTheme.h
     src/ui/WorkspaceShortcuts.h
     src/ui/StepEntry.h
@@ -144,6 +147,10 @@ target_link_libraries(Musika PRIVATE
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+
+if(WIN32)
+    target_link_libraries(Musika PRIVATE setupapi cfgmgr32)
+endif()
 
 # Unit Tests
 enable_testing()

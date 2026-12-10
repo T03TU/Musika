@@ -15,8 +15,10 @@ struct LiveMidi::Input final : juce::MidiInputCallback
         if (message.isNoteOnOrOff())
         {
             const auto pitch = message.getNoteNumber();
-            owner.submit({ Kind::note, source, message.getChannel(), pitch, pitch,
-                           message.isNoteOn() ? message.getVelocity() : 0 }, identifier);
+            const int velocity = message.isNoteOn() ? message.getVelocity() : 0;
+            if (velocity > 0)
+                notesReceived.fetch_add(1, std::memory_order_relaxed);
+            owner.submit({ Kind::note, source, message.getChannel(), pitch, pitch, velocity }, identifier);
         }
         else if (message.isController())
         {
@@ -32,6 +34,7 @@ struct LiveMidi::Input final : juce::MidiInputCallback
     LiveMidi& owner;
     juce::String identifier;
     unsigned source;
+    std::atomic<unsigned> notesReceived {};
     std::unique_ptr<juce::MidiInput> device;
 };
 
@@ -157,7 +160,10 @@ void LiveMidi::setEnabled(const juce::String& identifier, bool enable)
     if (enable)
         enabled.addIfNotAlreadyThere(identifier);
     else
+    {
         enabled.removeString(identifier);
+        rememberedNames.remove(juce::StringRef(identifier));
+    }
     refreshDevices();
 }
 
@@ -167,9 +173,27 @@ void LiveMidi::restoreEnabled(juce::StringArray identifiers)
     refreshDevices();
 }
 
-bool LiveMidi::isConnected(const juce::String& identifier) const
+const LiveMidi::Input* LiveMidi::findInput(const juce::String& identifier) const
 {
-    return std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) { return input->identifier == identifier; });
+    const auto input = std::find_if(inputs.begin(), inputs.end(), [&](const auto& item) { return item->identifier == identifier; });
+    return input == inputs.end() ? nullptr : input->get();
+}
+
+std::vector<LiveMidi::InputStatus> LiveMidi::inputStatuses() const
+{
+    using State = InputStatus::State;
+    std::vector<InputStatus> result;
+    for (const auto& device : availableInputs)
+    {
+        const auto* input = findInput(device.identifier);
+        const auto state = input ? State::connected : enabled.contains(device.identifier) ? State::openFailed : State::disabled;
+        result.push_back({ device.identifier, device.name, state,
+                           input ? input->notesReceived.load(std::memory_order_relaxed) : 0 });
+    }
+    for (const auto& identifier : enabled)
+        if (std::none_of(result.begin(), result.end(), [&](const auto& status) { return status.identifier == identifier; }))
+            result.push_back({ identifier, rememberedNames.getValue(identifier, "Saved MIDI input"), State::disconnected });
+    return result;
 }
 
 juce::String LiveMidi::identifierFor(unsigned source) const
@@ -180,19 +204,22 @@ juce::String LiveMidi::identifierFor(unsigned source) const
 
 void LiveMidi::refreshDevices()
 {
-    const auto available = juce::MidiInput::getAvailableDevices();
+    availableInputs = juce::MidiInput::getAvailableDevices();
     std::erase_if(inputs, [&](const auto& input)
     {
-        if (enabled.contains(input->identifier) && std::any_of(available.begin(), available.end(),
+        if (enabled.contains(input->identifier) && std::any_of(availableInputs.begin(), availableInputs.end(),
             [&](const auto& device) { return device.identifier == input->identifier; }))
             return false;
         input->device.reset();
         submit({ LiveMidiEvent::Kind::releaseSource, input->source });
         return true;
     });
-    for (const auto& device : available)
-        if (enabled.contains(device.identifier) && !isConnected(device.identifier))
+    for (const auto& device : availableInputs)
+        if (enabled.contains(device.identifier))
         {
+            rememberedNames.set(device.identifier, device.name);
+            if (findInput(device.identifier))
+                continue;
             auto input = std::make_unique<Input>(*this, device.identifier, nextSource++);
             input->device = juce::MidiInput::openDevice(device.identifier, input.get());
             if (input->device)

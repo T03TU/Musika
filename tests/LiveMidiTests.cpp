@@ -22,6 +22,27 @@ juce::AudioBuffer<float> renderLive(Sequencer& sequencer, LiveMidi& midi)
 }
 }
 
+TEST_CASE("Rescanning preserves a saved MIDI input when its device is disconnected")
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    LiveMidi midi;
+    const juce::String identifier = "musika-test-disconnected-input";
+    midi.restoreEnabled({ identifier });
+    midi.refreshDevices();
+    const auto inputs = midi.inputStatuses();
+    const auto saved = std::find_if(inputs.begin(), inputs.end(),
+        [&](const auto& input) { return input.identifier == identifier; });
+    REQUIRE(saved != inputs.end());
+    CHECK(saved->state == LiveMidi::InputStatus::State::disconnected);
+    CHECK(saved->isEnabled());
+    CHECK(saved->notesReceived == 0);
+
+    midi.setEnabled(identifier, false);
+    const auto remaining = midi.inputStatuses();
+    CHECK(std::none_of(remaining.begin(), remaining.end(),
+        [&](const auto& input) { return input.identifier == identifier; }));
+}
+
 TEST_CASE("Typing piano resolves the chromatic layout, triads, pads and pitch bounds")
 {
     const auto mapped = [](int code)

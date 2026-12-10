@@ -13,6 +13,7 @@
 #include "PlaylistComponent.h"
 #include "Workspace.h"
 #include "WorkspaceTheme.h"
+#include "WorkspaceIconButton.h"
 #include "WorkspaceShortcuts.h"
 #include "StepEntry.h"
 #include "TypingPiano.h"
@@ -46,8 +47,8 @@ private:
     void updateWorkspaceNavigation();
     void openChannelPiano(int channel, engine::Tick tick);
     void showFileMenu();
-    void showAudioSettings();
-    void showDeviceSettings(bool midiTab);
+    enum class SettingsPage { workspace, audio, midi };
+    void showSettings(SettingsPage);
     void showTypingOptions();
     void applyMidiScale();
     void toggleTypingPiano();
@@ -69,7 +70,6 @@ private:
     bool canPlayTypingKeys(juce::Component*) const;
     bool handleMidiKey(const juce::KeyPress&);
     bool firstMidiCommandPress(int key);
-    void showWorkspaceSettings();
     void applyWorkspaceTheme();
     void loadWorkspaceSettings();
     void saveWorkspaceSettings();
@@ -168,19 +168,26 @@ private:
     std::array<PaneToolbar, Workspace::panes.size()> paneTools;
     Workspace editorsWorkspace;
     juce::TooltipWindow tooltips { this };
+    juce::Component::SafePointer<juce::DialogWindow> settingsWindow;
     std::array<juce::TextButton, 4> editors;
-    juce::TextButton fileButton { "File" }, playButton { "Play" }, stopButton { "Stop" },
-                     modeButton { "Pattern mode" }, audioButton { "Audio Settings" };
+    juce::TextButton fileButton { "File" };
+    WorkspaceIconButton playButton { "Play", WorkspaceIconButton::Icon::play },
+                        stopButton { "Stop", WorkspaceIconButton::Icon::stop },
+                        modeButton { "Pattern mode", WorkspaceIconButton::Icon::patternMode },
+                        audioButton { "Audio Settings", WorkspaceIconButton::Icon::audioSettings },
+                        settingsButton { "Settings", WorkspaceIconButton::Icon::settings };
     juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
-    juce::TextButton typingPiano { "Typing piano" }, typingOptions { "Piano input..." },
-                     stepEntryButton { "Step entry" }, stepBack { "Back" }, stepForward { "Forward / tie" },
-                     recordNotes { "Record notes" }, midiMappings { "MIDI mappings" };
+    WorkspaceIconButton typingPiano { "Typing piano", WorkspaceIconButton::Icon::piano },
+                        typingOptions { "Piano input", WorkspaceIconButton::Icon::inputSettings },
+                        recordNotes { "Record notes", WorkspaceIconButton::Icon::record },
+                        midiMappings { "MIDI mappings", WorkspaceIconButton::Icon::midiLink };
+    juce::TextButton stepEntryButton { "Step entry" }, stepBack { "Back" }, stepForward { "Forward / tie" };
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, clearMixerSolo { "Clear Solo" }, cancelExport { "Cancel export" };
     juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
                      addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
     juce::TextButton addRackAudio { "Add audio" }, stepParameters { "Step parameters" };
     juce::ComboBox rackFilter, stepParameter;
-    juce::TextButton settingsButton { "Settings" }, maximiseEditor { "Maximise" };
+    juce::TextButton maximiseEditor { "Maximise" };
     juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, workspaceButton { "Workspace" };
     class NoteToolButton : public juce::TextButton
     {

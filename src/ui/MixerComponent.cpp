@@ -1,5 +1,6 @@
 #include "MixerComponent.h"
 #include "ViewportLayout.h"
+#include "WorkspaceIconButton.h"
 #include "WorkspaceTheme.h"
 
 namespace musika::ui
@@ -541,7 +542,10 @@ struct MixerComponent::Inspector final : juce::Component
     juce::Viewport view;
     juce::Label heading, panLawLabel { {}, "Pan law" }, widthLabel { {}, "Stereo width" }, eqLabel { {}, "Track EQ" };
     juce::Label incoming, outgoing;
-    juce::TextButton back { "Back to Mixer" }, effectsTab { "Effects" }, trackTab { "Track" }, routingTab { "Routing" };
+    juce::TextButton back { "Back to Mixer" };
+    WorkspaceIconButton effectsTab { "Effects", WorkspaceIconButton::Icon::effects },
+                        trackTab { "Track", WorkspaceIconButton::Icon::track },
+                        routingTab { "Routing", WorkspaceIconButton::Icon::routing };
     juce::TextButton addEffect { "+ Effect" }, resetEQ { "Reset EQ" }, chooseRoute { "Route…" };
     juce::ToggleButton rackBypass { "Bypass FX rack" }, polarity { "Invert polarity" }, swap { "Swap L/R" };
     juce::ComboBox panLaw, destination;
