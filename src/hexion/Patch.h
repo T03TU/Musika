@@ -117,8 +117,9 @@ struct Patch
     int preset {};
     uint64_t revision {};
     std::array<std::shared_ptr<const Wavetable>, operators> tables;
-    std::array<bool, operators> activeOsc {};
-    std::array<bool, filters> activeFilter {};
+    unsigned operatorMask {}, filterMask {};
+    std::array<unsigned, operators> fmMask {}, rmMask {}, oscArtMask {};
+    std::array<unsigned, filters> filterInputMask {}, filterArtMask {};
 };
 
 inline constexpr std::array presetNames {

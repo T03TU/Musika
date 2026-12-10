@@ -1,6 +1,7 @@
 #include "Engine.h"
 #include "Effects.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <numbers>
@@ -11,6 +12,12 @@ namespace
 {
 constexpr float tau = 2 * std::numbers::pi_v<float>;
 constexpr int maxNotes = 16, subvoices = 36, maxHeld = 256, controlPeriod = 24;
+
+void forActive(unsigned mask, auto visit) noexcept
+{
+    for (; mask != 0; mask &= mask - 1)
+        visit(std::countr_zero(mask));
+}
 
 float wrap(float phase) noexcept { return phase - std::floor(phase); }
 float random(std::uint32_t& seed) noexcept
@@ -324,14 +331,16 @@ struct Modulation
     std::array<std::array<float, 6>, operators> osc {};
     std::array<std::array<float, 4>, filters> filt {};
 
-    void approach(const Modulation& goal, float fraction) noexcept
+    void approach(const Modulation& goal, float fraction, const Patch& patch) noexcept
     {
-        for (int i = 0; i < operators; ++i)
-            for (int j = 0; j < 6; ++j)
-                osc[i][j] = std::lerp(osc[i][j], goal.osc[i][j], fraction);
-        for (int i = 0; i < filters; ++i)
-            for (int j = 0; j < 4; ++j)
-                filt[i][j] = std::lerp(filt[i][j], goal.filt[i][j], fraction);
+        forActive(patch.operatorMask, [&](int i)
+        {
+            forActive(patch.oscArtMask[i], [&](int j) { osc[i][j] = std::lerp(osc[i][j], goal.osc[i][j], fraction); });
+        });
+        forActive(patch.filterMask, [&](int i)
+        {
+            forActive(patch.filterArtMask[i], [&](int j) { filt[i][j] = std::lerp(filt[i][j], goal.filt[i][j], fraction); });
+        });
     }
 };
 
@@ -341,16 +350,32 @@ struct SubVoice
     std::array<FractionalString, operators> string;
     std::array<FilterState, filters> filter;
     Modulation modulation {}, goal {};
+    float unison {}, rateScale { 1 }, detune {}, weight {}, pan {};
+    float cachedPitch { std::numeric_limits<float>::infinity() }, baseHz {};
     bool active {};
     int untilControl {};
     std::uint32_t seed { 1 };
+
+    void configure(const Patch& patch, float spread, int index, int count) noexcept
+    {
+        const auto& g = patch.global;
+        unison = spread;
+        rateScale = 1.f + unison * g[main::env] * .6f;
+        const bool subOctave = index % 2 != 0 && g[main::sub] > 0;
+        detune = unison * g[main::detune] / 100 - (subOctave ? 12.f : 0.f);
+        weight = (1 - .65f * std::abs(unison) * (1 - g[main::volume]))
+            * (subOctave ? g[main::sub] : 1) / std::sqrt(static_cast<float>(count));
+        pan = unison * g[main::pan];
+        cachedPitch = std::numeric_limits<float>::infinity();
+        modulation = goal = {};
+        untilControl = 0;
+    }
 
     void start(const Patch& patch, float spread, double globalSeconds, float noteHz, std::uint32_t noiseSeed) noexcept
     {
         active = true;
         previous = soften = {};
         filter = {};
-        untilControl = 0;
         seed = noiseSeed;
         for (int i = 0; i < operators; ++i)
         {
@@ -367,6 +392,7 @@ struct Buses
     Stereo out, fx;
     void add(float value, float pan, const Route& route) noexcept
     {
+        if (route.out == 0 && route.fx == 0) return;
         pan = std::clamp(pan + route.pan, -1.f, 1.f);
         const Stereo stereo { value * (1 - std::max(pan, 0.f)), value * (1 + std::min(pan, 0.f)) };
         out += stereo * route.out;
@@ -387,6 +413,7 @@ struct Engine::State
     std::uint32_t seed { 0xe9c4d631u };
     unsigned order {};
     int logFactor {}, factor { 1 };
+    int decimatorTail {};
     float hostRate { 48000 }, internalRate { 48000 }, x {}, y {};
     double elapsed {}, elapsedBeats {}, pitchClock {}, pitchBeats {};
     float master {}, masterGoal {};
@@ -407,6 +434,7 @@ struct Engine::State
         voices = {};
         heldCount = 0;
         decimators = {};
+        decimatorTail = 0;
         effects.reset();
         anyVoice = false;
     }
@@ -461,6 +489,7 @@ struct Engine::State
             note.sub[taken] = i;
             random(seed);
             const auto phaseSpread = spread(taken, count) * .5f * static_cast<float>(count - 1) / static_cast<float>(count);
+            sub.configure(patch, spread(taken, count), taken, count);
             sub.start(patch, phaseSpread, elapsed, midiHz(event.pitch), seed);
             ++taken;
         }
@@ -511,8 +540,8 @@ struct Engine::State
             return;
         if (quality != logFactor)
         {
-            for (auto& sub : subs) sub.untilControl = 0;
             decimators = {};
+            decimatorTail = 0;
         }
         logFactor = quality;
         factor = factors[static_cast<std::size_t>(quality)];
@@ -546,6 +575,9 @@ struct Engine::State
         };
         for (const auto& osc : patch.osc) addRelease(osc.articulation);
         for (const auto& filter : patch.filter) addRelease(filter.articulation);
+        for (const auto& voice : voices)
+            for (int i = 0; i < voice.count; ++i)
+                subs[static_cast<std::size_t>(voice.sub[i])].configure(patch, spread(i, voice.count), i, voice.count);
         if (switchedMode && heldCount > 0)
         {
             for (auto& voice : voices) remove(voice);
@@ -556,38 +588,39 @@ struct Engine::State
         lastBpm = bpm;
     }
 
-    Modulation controls(const Patch& patch, ArtTime time) const noexcept
+    void controls(Modulation& result, const Patch& patch, ArtTime time) const noexcept
     {
-        Modulation result;
-        for (int i = 0; i < operators; ++i)
-            if (patch.activeOsc[i])
-                for (int j = 0; j < 6; ++j)
-                {
-                    const bool pitch = j == target::pitch;
-                    const bool shared = pitch && patch.global[main::globalPitch] != 0;
-                    if (shared) { time.global = pitchClock; time.globalBeats = pitchBeats; }
-                    else { time.global = elapsed; time.globalBeats = elapsedBeats; }
-                    result.osc[i][j] = evaluate(patch.osc[i].articulation[j], time, shared, pitch);
-                }
+        forActive(patch.operatorMask, [&](int i)
+        {
+            forActive(patch.oscArtMask[i], [&](int j)
+            {
+                const bool pitch = j == target::pitch;
+                const bool shared = pitch && patch.global[main::globalPitch] != 0;
+                if (shared) { time.global = pitchClock; time.globalBeats = pitchBeats; }
+                else { time.global = elapsed; time.globalBeats = elapsedBeats; }
+                result.osc[i][j] = evaluate(patch.osc[i].articulation[j], time, shared, pitch);
+            });
+        });
         time.global = elapsed; time.globalBeats = elapsedBeats;
-        for (int i = 0; i < filters; ++i)
-            if (patch.activeFilter[i])
-                for (int j = 0; j < 4; ++j)
-                    result.filt[i][j] = evaluate(patch.filter[i].articulation[j], time);
-        return result;
+        forActive(patch.filterMask, [&](int i)
+        {
+            forActive(patch.filterArtMask[i], [&](int j)
+            {
+                result.filt[i][j] = evaluate(patch.filter[i].articulation[j], time);
+            });
+        });
     }
 
-    void renderSub(Buses& result, SubVoice& sub, const Note& note, int index, int slice, const Patch& patch) noexcept
+    void renderSub(Buses& result, SubVoice& sub, const Note& note, int slice, const Patch& patch) noexcept
     {
         const auto& g = patch.global;
-        const auto unison = spread(index, note.count);
-        const auto rateScale = 1.f + unison * g[main::env] * .6f;
+        const auto rateScale = sub.rateScale;
         const ArtTime time { note.age * rateScale, note.beats * rateScale,
             note.release * rateScale, note.releaseBeats * rateScale, elapsed, elapsedBeats,
-            static_cast<float>(note.event.pitch) / 127, note.event.velocity, .5f * (unison + 1),
+            static_cast<float>(note.event.pitch) / 127, note.event.velocity, .5f * (sub.unison + 1),
             x, y, note.random, note.releasing };
         if (hq)
-            sub.modulation = controls(patch, time);
+            controls(sub.modulation, patch, time);
         else
         {
             if (sub.untilControl == 0)
@@ -602,32 +635,31 @@ struct Engine::State
                     future.releaseAge += rateScale * controlPeriod / internalRate;
                     future.releaseBeats += rateScale * controlPeriod * beatIncrement;
                 }
-                sub.modulation = controls(patch, time);
-                sub.goal = controls(patch, future);
+                controls(sub.modulation, patch, time);
+                controls(sub.goal, patch, future);
                 sub.untilControl = controlPeriod;
             }
-            sub.modulation.approach(sub.goal, 1.f / static_cast<float>(sub.untilControl--));
+            sub.modulation.approach(sub.goal, 1.f / static_cast<float>(sub.untilControl--), patch);
         }
 
         const auto& m = sub.modulation;
-        const auto alternate = note.count > 1 && index % 2 != 0;
-        const auto scaledPitch = note.currentPitch + unison * g[main::detune] / 100 - (alternate && g[main::sub] > 0 ? 12.f : 0.f);
-        const auto hz = 440.f * std::exp2((scaledPitch - 69.f) / 12);
-        const auto weight = (1 - .65f * std::abs(unison) * (1 - g[main::volume]))
-            * (alternate && g[main::sub] > 0 ? g[main::sub] : 1)
-            / std::sqrt(static_cast<float>(note.count));
-        const auto pan = note.event.pan + unison * g[main::pan];
+        if (note.currentPitch != sub.cachedPitch)
+        {
+            sub.cachedPitch = note.currentPitch;
+            sub.baseHz = 440.f * std::exp2((note.currentPitch + sub.detune - 69.f) / 12);
+        }
+        const auto pan = note.event.pan + sub.pan;
         const auto releaseGate = note.releasing
             ? std::clamp((releaseLimit - static_cast<float>(note.release)) / .02f, 0.f, 1.f) : 1.f;
         const auto onset = g[main::soften] * std::max(0.f, 1.f - static_cast<float>(note.age) * 38.f);
         std::array<float, operators> base {}, audio {};
 
-        for (int i = 0; i < operators; ++i)
+        forActive(patch.operatorMask, [&](int i)
         {
-            if (!patch.activeOsc[i]) continue;
             const auto& p = patch.osc[i].values;
             const auto& a = m.osc[i];
-            const auto f = std::clamp(hz * std::exp2(a[target::pitch]) * p[op::ratio] + p[op::offset],
+            const auto pitch = a[target::pitch] == 0 ? 1.f : std::exp2(a[target::pitch]);
+            const auto f = std::clamp(sub.baseHz * pitch * p[op::ratio] + p[op::offset],
                                       -.49f * internalRate, .49f * internalRate);
             if (p[op::mode] == 2)
                 base[i] = sub.string[i].render(f, std::clamp(p[op::damp] + a[target::damp], 0.f, 1.f),
@@ -635,28 +667,29 @@ struct Engine::State
             else
             {
                 auto phase = sub.phase[i] + a[target::phase] * .5f;
-                for (int j = 0; j < operators; ++j)
-                    if (patch.fm[i][j] != 0)
-                        phase += patch.fm[i][j] * std::clamp(1 + m.osc[j][target::mod], 0.f, 2.f) * sub.previous[j];
+                forActive(patch.fmMask[i], [&](int j)
+                {
+                    phase += patch.fm[i][j] * std::clamp(1 + m.osc[j][target::mod], 0.f, 2.f) * sub.previous[j];
+                });
                 sub.phase[i] = wrap(sub.phase[i] + f / internalRate);
                 base[i] = patch.tables[i]->sample(phase, .48f * internalRate / std::max(1.f, std::abs(f)),
                                                   p[op::bandLimit] != 0);
             }
             if (p[op::noise] != 0)
                 base[i] = std::lerp(base[i], random(sub.seed), p[op::noise]);
-        }
+        });
 
-        for (int i = 0; i < operators; ++i)
+        forActive(patch.operatorMask, [&](int i)
         {
-            if (!patch.activeOsc[i]) continue;
             auto signal = base[i];
-            for (int j = 0; j < operators; ++j)
-                if (patch.rm[i][j] != 0)
-                    signal *= 1 + patch.rm[i][j] * std::clamp(1 + m.osc[j][target::mod], 0.f, 2.f) * (base[j] - 1);
+            forActive(patch.rmMask[i], [&](int j)
+            {
+                signal *= 1 + patch.rm[i][j] * std::clamp(1 + m.osc[j][target::mod], 0.f, 2.f) * (base[j] - 1);
+            });
             const auto declick = patch.osc[i].values[op::declick] != 0 ? std::min(1.f, static_cast<float>(note.age) * 500.f) : 1.f;
             const auto volume = std::clamp(1 + m.osc[i][target::volume], 0.f, 2.f);
             sub.previous[i] = std::clamp(signal, -4.f, 4.f);
-            signal = sub.previous[i] * volume * declick * releaseGate * note.event.velocity * weight;
+            signal = sub.previous[i] * volume * declick * releaseGate * note.event.velocity * sub.weight;
             if (onset > 0)
             {
                 sub.soften[i] += softenPole * (signal - sub.soften[i]);
@@ -664,19 +697,18 @@ struct Engine::State
             }
             audio[i] = signal;
             result.add(signal, pan + m.osc[i][target::pan], patch.route[i]);
-        }
+        });
 
         float serial = 0;
-        for (int i = 0; i < filters; ++i)
+        forActive(patch.filterMask, [&](int i)
         {
-            if (!patch.activeFilter[i]) continue;
             auto signal = serial;
             const auto& filter = patch.filter[i];
             const auto& p = filter.values;
             const auto& a = m.filt[i];
-            for (int j = 0; j < operators; ++j)
-                signal += patch.filterInput[i][j] * audio[j];
-            const auto cutoff = std::clamp(p[filt::cut] * std::exp2(6 * a[filterTarget::cut]), 5.f, .45f * internalRate);
+            forActive(patch.filterInputMask[i], [&](int j) { signal += patch.filterInput[i][j] * audio[j]; });
+            const auto rawCutoff = a[filterTarget::cut] == 0 ? p[filt::cut] : p[filt::cut] * std::exp2(6 * a[filterTarget::cut]);
+            const auto cutoff = std::clamp(rawCutoff, 5.f, .45f * internalRate);
             const auto res = std::clamp(p[filt::res] + a[filterTarget::res], 0.f, 1.f);
             const auto stages = sections(p[filt::slope]);
             auto& state = sub.filter[i];
@@ -692,13 +724,18 @@ struct Engine::State
             signal *= p[filt::volume] * std::clamp(1 + a[filterTarget::volume], 0.f, 2.f);
             serial = i + 1 < filters ? signal * p[filt::next] : 0.f;
             result.add(signal, pan + a[filterTarget::pan], patch.route[i + operators]);
-        }
+        });
     }
 
     std::array<float, 4> frame(const Patch& patch) noexcept
     {
         std::array<float, 4> buses {};
-        for (int slice = 0; slice < factor; ++slice)
+        if (anyVoice)
+            decimatorTail = logFactor != 0 ? HalfBand::length : 0;
+        else if (decimatorTail > 0)
+            --decimatorTail;
+        const int slices = anyVoice || decimatorTail > 0 ? factor : 0;
+        for (int slice = 0; slice < slices; ++slice)
         {
             Buses summed;
             anyVoice = false;
@@ -708,7 +745,7 @@ struct Engine::State
                 anyVoice = true;
                 note.currentPitch += glidePole * (static_cast<float>(note.event.pitch) - note.currentPitch);
                 for (int i = 0; i < note.count; ++i)
-                    renderSub(summed, subs[static_cast<std::size_t>(note.sub[i])], note, i, slice, patch);
+                    renderSub(summed, subs[static_cast<std::size_t>(note.sub[i])], note, slice, patch);
                 note.age += 1.f / internalRate;
                 note.beats += beatIncrement;
                 if (!note.releasing) continue;
@@ -748,7 +785,7 @@ void Engine::prepare(double sampleRate)
 
 bool Engine::sounding() const noexcept
 {
-    return state->anyVoice || state->effects.sounding();
+    return state->anyVoice || state->decimatorTail > 0 || state->effects.sounding();
 }
 
 void Engine::render(float* left, float* right, int frames, double bpm, const Patch& patch, bool offline,

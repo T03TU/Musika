@@ -365,10 +365,10 @@ struct MixerComponent::Inspector final : juce::Component
             row.detector.clear(noNotify);
             if (slot && slot->kind == ProcessorKind::compressor)
             {
-                row.detector.addItem("Detector · Track input", 1);
+                row.detector.addItem(L"Detector \u00b7 Track input", 1);
                 for (int source = 1; source < static_cast<int>(owner.project.buses.size()); ++source)
                     if (hasSidechain(owner.project.buses, source, owner.selected))
-                        row.detector.addItem("Detector · " + busName(source), source + 2);
+                        row.detector.addItem(L"Detector \u00b7 " + busName(source), source + 2);
                 row.detector.setSelectedId(slot->sidechainSource + 2, noNotify);
             }
         }
@@ -393,9 +393,9 @@ struct MixerComponent::Inspector final : juce::Component
             if (owner.selected != 0)
                 destination.addItem(busName(other), other + 1);
             if (const auto* send = routeTo(owner.project.buses[static_cast<std::size_t>(other)], owner.selected))
-                add(routesIn, other, owner.selected, busName(other) + " · " + routeDescription(*send));
+                add(routesIn, other, owner.selected, busName(other) + L" \u00b7 " + routeDescription(*send));
             if (const auto* send = routeTo(settings(), other))
-                add(routesOut, owner.selected, other, busName(other) + " · " + routeDescription(*send));
+                add(routesOut, owner.selected, other, busName(other) + L" \u00b7 " + routeDescription(*send));
         }
         destination.setSelectedId(previous, noNotify);
         chooseRoute.setEnabled(destination.getSelectedId() > 0);
@@ -546,7 +546,7 @@ struct MixerComponent::Inspector final : juce::Component
     WorkspaceIconButton effectsTab { "Effects", WorkspaceIconButton::Icon::effects },
                         trackTab { "Track", WorkspaceIconButton::Icon::track },
                         routingTab { "Routing", WorkspaceIconButton::Icon::routing };
-    juce::TextButton addEffect { "+ Effect" }, resetEQ { "Reset EQ" }, chooseRoute { "Route…" };
+    juce::TextButton addEffect { "+ Effect" }, resetEQ { "Reset EQ" }, chooseRoute { L"Route\u2026" };
     juce::ToggleButton rackBypass { "Bypass FX rack" }, polarity { "Invert polarity" }, swap { "Swap L/R" };
     juce::ComboBox panLaw, destination;
     juce::Slider width;
@@ -692,7 +692,7 @@ void MixerComponent::showRoutes(int source, int destination, juce::Component& an
     menu.addItem(1, "Route at unity", true, current != nullptr && !current->sidechain);
     menu.addItem(2, "Route only to this track");
     menu.addItem(3, "Sidechain to this track", true, current != nullptr && current->sidechain);
-    menu.addItem(4, "Send level…", current != nullptr && !current->sidechain);
+    menu.addItem(4, L"Send level\u2026", current != nullptr && !current->sidechain);
     menu.addItem(5, "Remove route", current != nullptr);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
         [safe = SafePointer(this), source, destination, epoch = menuEpoch](int id)

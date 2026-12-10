@@ -356,7 +356,8 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     mixer.onStatus = playlist.onStatus = [this](const juce::String& message) { setStatus(message); };
     rack.onImport = browser.onAddSample = [this](const juce::File& file) { importSample(file); };
     rack.onImportAudio = browser.onAddAudioSource = [this](const juce::File& file) { importAudio(file); };
-    rack.onAddInstrument = browser.onAddInstrument = [this](const juce::String& payload) { addBrowserInstrument(payload); };
+    editorsWorkspace.onAddInstrument = rack.onAddInstrument = browser.onAddInstrument =
+        [this](const juce::String& payload) { addBrowserInstrument(payload); };
     browser.onAddEffect = [this](const juce::String& payload) { addBrowserEffect(mixer.selectedBus(), payload); };
     mixer.onDropEffect = [this](int bus, const juce::String& payload) { addBrowserEffect(bus, payload); };
     browser.onOpenProject = [this](const juce::File& file)

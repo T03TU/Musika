@@ -2,6 +2,8 @@
 
 Add **Hexion** from the Channel Rack instrument menu. The editor opens with **Neuro FM Bass** loaded. Play the on-screen keyboard, draw notes in the Piano Roll, or use Musika’s typing piano or a MIDI controller. Reopen the editor with **Open instrument** in the Channel panel. Hexion’s stereo output follows the channel’s gain, pan, mute, and Mixer destination.
 
+In the Browser, open **PLUGINS → Generators** or search for **Hexion**. Drag it into the workspace or Channel Rack to add a channel and open its editor.
+
 ## Editor
 
 | Tab | Controls |
@@ -98,5 +100,7 @@ Modulation, spread, diffusion, and wet levels use normalized amounts unless anot
 ## Playback quality, project state, and export
 
 The voice graph uses 1×, 2×, 4×, 8×, 16×, 32×, or 64× oversampling. **Draft** applies to playback and defaults to 4×. **Render** applies to WAV export and defaults to 8×. The HQ envelope switches default on and evaluate articulators at the oversampled rate. With HQ disabled, the engine interpolates across 24 internal samples. Stereo OUT and FX sends are decimated before host-rate effects.
+
+The editor header shows **Audio CPU**, the percentage of the audio buffer deadline consumed by Musika, and **RAM**, Musika’s resident memory on Windows. If Audio CPU approaches 100% while playing chords, try a lower Draft factor, disable HQ Draft envelopes, or reduce unison. Render quality has its own settings.
 
 Projects with Hexion use Musika schema v8 and store a version 1 patch payload in each Hexion channel. It includes the complete controls, harmonics, curves, matrix, and quality settings. WAV export creates independent Hexion runtimes and uses the saved arrangement and Mixer. The export ends at the final Playlist clip. To capture a release or effects tail, leave enough space within the arrangement after the final note.

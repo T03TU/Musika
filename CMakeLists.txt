@@ -161,7 +161,7 @@ target_link_libraries(Musika PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(Musika PRIVATE setupapi cfgmgr32)
+    target_link_libraries(Musika PRIVATE setupapi cfgmgr32 psapi)
 endif()
 
 # Unit Tests
@@ -179,6 +179,7 @@ add_executable(MusikaTests
     tests/PlaylistComponentTests.cpp
     tests/WorkspaceTests.cpp
     tests/BrowserTests.cpp
+    src/ui/HexionEditor.cpp
     src/ui/BrowserModel.cpp
     src/ui/BrowserThumbnails.cpp
     src/ui/BrowserPanel.cpp

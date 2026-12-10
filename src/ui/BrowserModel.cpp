@@ -843,7 +843,7 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
                 item.metadata = {
                     slot.name,
                     nowText,
-                    busLabel + " • Slot " + juce::String(s + 1) + (slot.bypass ? " (Bypassed)" : ""),
+                    busLabel + L" \u2022 Slot " + juce::String(s + 1) + (slot.bypass ? " (Bypassed)" : ""),
                     "DAW://ActiveSession/CurrentProject/Effects/" + busLabel + "/" + slot.name,
                     WatermarkType::synthPlugin,
                     std::nullopt
@@ -891,7 +891,7 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
             item.metadata = {
                 ch.name,
                 nowText,
-                (ch.instrument.kind == engine::ProcessorKind::none ? "Sampler" : ch.instrument.name) + " • " + routeName,
+                (ch.instrument.kind == engine::ProcessorKind::none ? "Sampler" : ch.instrument.name) + L" \u2022 " + routeName,
                 ch.file != juce::File() ? ch.file.getFullPathName() : ("DAW://ActiveSession/CurrentProject/Generators/" + ch.name),
                 ch.instrument.kind == engine::ProcessorKind::none ? WatermarkType::audioWave : WatermarkType::synthPlugin,
                 std::nullopt
@@ -1116,25 +1116,25 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
     pluginGens.starred = state.isStarred(pluginGens.id);
     pluginGens.metadata = { "Generator Plugins", nowText, "Built-in & VST3", "DAW://Plugins/Generators/", WatermarkType::synthPlugin, std::nullopt };
 
-    // Built-in Basic Synth
+    for (const auto& generator : builtInGenerators)
     {
         BrowserNode synth;
-        synth.id = "plugin:builtin:basic_synth";
+        synth.id = generator.nodeId;
         synth.parentId = pluginGens.id;
-        synth.label = "Basic Synth";
-        synth.lowerLabel = "basic synth";
+        synth.label = generator.name;
+        synth.lowerLabel = synth.label.toLowerCase();
         synth.kind = NodeKind::pluginEntry;
         synth.icon = IconType::gear;
         synth.hasThumbnail = true;
-        synth.thumbnailKey = "builtin:basic_synth";
-        synth.payload = { PayloadKind::instrument, "builtin:tone" };
+        synth.thumbnailKey = generator.thumbnail;
+        synth.payload = { PayloadKind::instrument, generator.payload };
         synth.tags = { "Plugin", "Synth", "Generator" };
         synth.starred = state.isStarred(synth.id);
         synth.metadata = {
-            "Basic Synth",
+            synth.label,
             "Built-in Instrument",
-            "Internal DSP",
-            "DAW://Plugins/Generators/Basic Synth",
+            generator.kind == engine::ProcessorKind::hexion ? "Six-operator synthesizer" : "Internal DSP",
+            "DAW://Plugins/Generators/" + synth.label,
             WatermarkType::synthPlugin,
             std::nullopt
         };
