@@ -9,6 +9,22 @@ RequestExecutionLevel user
 !include "LogicLib.nsh"
 !include "${MUSIKA_PAYLOAD}"
 
+!ifdef MUSIKA_EXPORT_UNINST
+  !ifdef MUSIKA_SIGNED_UNINST
+    !error "Cannot define both MUSIKA_EXPORT_UNINST and MUSIKA_SIGNED_UNINST."
+  !endif
+  !if "${MUSIKA_EXPORT_UNINST}" == ""
+    !error "MUSIKA_EXPORT_UNINST must not be empty."
+  !endif
+  !uninstfinalize 'cmd /c copy /Y "%1" "${MUSIKA_EXPORT_UNINST}"'
+!endif
+
+!ifdef MUSIKA_SIGNED_UNINST
+  !if "${MUSIKA_SIGNED_UNINST}" == ""
+    !error "MUSIKA_SIGNED_UNINST must not be empty."
+  !endif
+!endif
+
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Musika"
 !define CLASSES "Software\Classes"
 !define PROG_ID "Musika.Project"
@@ -33,8 +49,10 @@ VIAddVersionKey "LegalCopyright" ""
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
+!ifndef MUSIKA_SIGNED_UNINST
+  !insertmacro MUI_UNPAGE_CONFIRM
+  !insertmacro MUI_UNPAGE_INSTFILES
+!endif
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Musika"
@@ -42,14 +60,18 @@ Section "Musika"
   ClearErrors
   File /oname=Musika.exe "${MUSIKA_EXE}"
   !insertmacro InstallPayload
+  SetOutPath "$INSTDIR"
+!ifdef MUSIKA_SIGNED_UNINST
+  File /oname=Uninstall.exe "${MUSIKA_SIGNED_UNINST}"
+!else
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+!endif
   ${If} ${Errors}
     MessageBox MB_OK|MB_ICONSTOP "Musika setup could not write its files. Close Musika and try again." /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
 
-  SetOutPath "$INSTDIR"
   CreateShortcut "$SMPROGRAMS\Musika.lnk" "$INSTDIR\Musika.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Musika"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${MUSIKA_VERSION}"
@@ -72,6 +94,7 @@ Section "Musika"
   System::Call "shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)"
 SectionEnd
 
+!ifndef MUSIKA_SIGNED_UNINST
 Section "Uninstall"
   SetOutPath "$TEMP"
   ${If} ${FileExists} "$INSTDIR\Musika.exe"
@@ -103,3 +126,4 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd
+!endif
