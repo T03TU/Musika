@@ -6,6 +6,8 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 
 Run Setup on Windows 10 or 11 x64, then open **Musika** from the Start menu. See [GitHub Releases](https://github.com/T03TU/Musika/releases) for release notes and checksums.
 
+Free code signing for official releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
 | Component | Implementation |
 | --- | --- |
 | Browser | Owner-drawn 6-tab Browser (`ALL`, `PROJECT`, `PLUGINS`, `PRESETS`, `SOUNDS`, `STARRED`) unifying sample/preset/project folders with live `Current project` state and `Recent files`, left-edge micro-scrollbar, visual plugin & `.nfo`/`.png` thumbnails, tag/substring search, reactive metadata & waveform scrubber, and drag and drop into the Rack, Playlist, and Mixer. |
@@ -46,7 +48,26 @@ cmake --build build --config Release --target MusikaInstaller
 Get-FileHash .\out\installer\Musika-0.5.0-Windows-x64-Setup.exe -Algorithm SHA256
 ```
 
-CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`. The setup executable is unsigned.
+CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`. Local builds produce an unsigned setup executable.
+
+For official releases signed by **SignPath Foundation**, configure with `-DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON`:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMUSIKA_BUILD_INSTALLER=ON -DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON "-DMUSIKA_MAKENSIS=$nsis"
+cmake --build build --config Release --target MusikaInstallerStageUnsigned
+# Sign out/installer/signpath/unsigned/Musika.exe and Uninstall.exe via SignPath into out/installer/signpath/signed/
+cmake --build build --config Release --target MusikaInstaller
+# Sign out/installer/Musika-0.5.0-Windows-x64-Setup.exe via SignPath, then verify all signatures
+cmake --build build --config Release --target MusikaInstallerVerifySignPath
+```
+
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Signed artifacts:** Official release builds sign `Musika.exe`, `Uninstall.exe`, and `Musika-<version>-Windows-x64-Setup.exe`. Redistributable Microsoft Visual C++ runtime DLLs retain their upstream Microsoft signatures.
+- **Privacy:** Musika runs offline and does not transmit user data or telemetry.
+- **Approvals:** Build submissions and release signing approvals are restricted to the repository maintainer (`T03TU`).
 
 Run Setup on Windows 10 or 11 x64. It installs offline under `%LOCALAPPDATA%\Programs\Musika` for the current Windows user without administrator privileges. Launch Musika from the Start menu. Close Musika before running Setup again to update it or removing it through **Settings → Apps**. The uninstaller removes the installed files, Start menu shortcut, and installer-owned project file registration. Projects, samples, and app settings are kept.
 
