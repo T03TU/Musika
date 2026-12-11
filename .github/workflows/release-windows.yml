@@ -1,0 +1,274 @@
+name: Build and Sign Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      sign_with_signpath:
+        description: 'Sign binaries and installer with SignPath (requires SignPath secrets/vars)'
+        required: true
+        type: boolean
+        default: true
+      signing_policy_slug:
+        description: 'Override SignPath signing policy slug (defaults to SIGNPATH_SIGNING_POLICY_SLUG or release-signing)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-installer:
+    name: Windows x64 Installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release and SignPath configuration
+        id: config
+        shell: pwsh
+        env:
+          INPUT_SIGN: ${{ inputs.sign_with_signpath }}
+          INPUT_POLICY: ${{ inputs.signing_policy_slug }}
+          VAR_ORG_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SECRET_ORG_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SECRET_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          VAR_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          VAR_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          VAR_BINARIES_CONFIG: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_CONFIGURATION_SLUG }}
+          VAR_INSTALLER_CONFIG: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIGURATION_SLUG }}
+          VAR_EXPECTED_SIGNER: ${{ vars.SIGNPATH_EXPECTED_SIGNER }}
+          VAR_TIMEOUT_SECONDS: ${{ vars.SIGNPATH_TIMEOUT_SECONDS }}
+        run: |
+          $cmakeLists = Get-Content -LiteralPath 'CMakeLists.txt' -Raw
+          if ($cmakeLists -notmatch 'project\s*\(\s*Musika\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+            Write-Error 'Could not determine Musika project version from CMakeLists.txt.'
+            exit 1
+          }
+          $version = $Matches[1]
+
+          if ('${{ github.event_name }}' -eq 'push' -and '${{ github.ref_type }}' -eq 'tag') {
+            $tagName = '${{ github.ref_name }}'
+            if ($tagName -match '^v([0-9]+\.[0-9]+\.[0-9]+)(?:-.+)?$') {
+              if ($Matches[1] -ne $version) {
+                Write-Error "Git tag '$tagName' does not match CMakeLists.txt version '$version'."
+                exit 1
+              }
+            }
+            $enableSignPath = 'true'
+          } else {
+            $enableSignPath = if ($env:INPUT_SIGN -eq 'true') { 'true' } else { 'false' }
+          }
+
+          $orgId = if ($env:VAR_ORG_ID) { $env:VAR_ORG_ID } else { $env:SECRET_ORG_ID }
+          $projectSlug = if ($env:VAR_PROJECT_SLUG) { $env:VAR_PROJECT_SLUG } else { 'musika' }
+          $policySlug = if ($env:INPUT_POLICY) {
+            $env:INPUT_POLICY
+          } elseif ($env:VAR_POLICY_SLUG) {
+            $env:VAR_POLICY_SLUG
+          } else {
+            'release-signing'
+          }
+          $binariesConfig = if ($env:VAR_BINARIES_CONFIG) { $env:VAR_BINARIES_CONFIG } else { 'musika-binaries' }
+          $installerConfig = if ($env:VAR_INSTALLER_CONFIG) { $env:VAR_INSTALLER_CONFIG } else { 'musika-installer' }
+          $expectedSigner = if ($env:VAR_EXPECTED_SIGNER) { $env:VAR_EXPECTED_SIGNER } else { 'SignPath Foundation' }
+          $timeoutSeconds = if ($env:VAR_TIMEOUT_SECONDS) { $env:VAR_TIMEOUT_SECONDS } else { '1800' }
+
+          if ($enableSignPath -eq 'true') {
+            $missing = @()
+            if (-not $env:SECRET_API_TOKEN) { $missing += 'secret SIGNPATH_API_TOKEN' }
+            if (-not $orgId) { $missing += 'variable or secret SIGNPATH_ORGANIZATION_ID' }
+            if ($missing.Count -gt 0) {
+              Write-Error ("SignPath signing is enabled, but required GitHub configuration is missing: " + ($missing -join ', ') + ". See docs/SIGNPATH_RELEASE.md.")
+              exit 1
+            }
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "enable_signpath=$enableSignPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "organization_id=$orgId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "project_slug=$projectSlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signing_policy_slug=$policySlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "binaries_artifact_config=$binariesConfig" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "installer_artifact_config=$installerConfig" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "expected_signer=$expectedSigner" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "timeout_seconds=$timeoutSeconds" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Locate or install NSIS
+        id: nsis
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $makensis -and (Test-Path -LiteralPath 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not $makensis) {
+            choco install nsis -y
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not (Test-Path -LiteralPath $makensis -PathType Leaf)) {
+            Write-Error 'Could not locate makensis.exe.'
+            exit 1
+          }
+          "makensis=$makensis" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          $cmakeArgs = @(
+            '-S', '.',
+            '-B', 'build',
+            '-G', 'Visual Studio 17 2022',
+            '-A', 'x64',
+            '-DMUSIKA_BUILD_INSTALLER=ON',
+            "-DMUSIKA_MAKENSIS=${{ steps.nsis.outputs.makensis }}"
+          )
+          if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
+            $cmakeArgs += @(
+              '-DMUSIKA_USE_SIGNPATH=ON',
+              '-DMUSIKA_VERIFY_SIGNPATH=ON',
+              "-DMUSIKA_SIGNPATH_SIGNER=${{ steps.config.outputs.expected_signer }}"
+            )
+          }
+          & cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and run Release unit tests
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target MusikaTests --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage unsigned Musika.exe and Uninstall.exe
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target MusikaInstallerStageUnsigned --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($required in @('out/installer/signpath/unsigned/Musika.exe', 'out/installer/signpath/unsigned/Uninstall.exe')) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              Write-Error "Missing staged unsigned binary: $required"
+              exit 1
+            }
+          }
+
+      - name: Upload unsigned application and uninstaller binaries
+        if: ${{ steps.config.outputs.enable_signpath == 'true' }}
+        id: upload-unsigned-binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: musika-unsigned-binaries
+          path: out/installer/signpath/unsigned
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign Musika.exe and Uninstall.exe with SignPath
+        if: ${{ steps.config.outputs.enable_signpath == 'true' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ steps.config.outputs.organization_id }}
+          project-slug: ${{ steps.config.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.config.outputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ steps.config.outputs.binaries_artifact_config }}
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: ${{ steps.config.outputs.timeout_seconds }}
+          output-artifact-directory: out/installer/signpath/signed
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target MusikaInstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setupPath = "out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe"
+          if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
+            Write-Error "Missing generated installer: $setupPath"
+            exit 1
+          }
+
+          if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
+            New-Item -ItemType Directory -Force -Path 'out/installer/signpath/unsigned-setup' | Out-Null
+            Copy-Item -LiteralPath $setupPath -Destination 'out/installer/signpath/unsigned-setup/' -Force
+          }
+
+      - name: Upload unsigned setup installer
+        if: ${{ steps.config.outputs.enable_signpath == 'true' }}
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: musika-unsigned-setup
+          path: out/installer/signpath/unsigned-setup
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign Windows setup installer with SignPath
+        if: ${{ steps.config.outputs.enable_signpath == 'true' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ steps.config.outputs.organization_id }}
+          project-slug: ${{ steps.config.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.config.outputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ steps.config.outputs.installer_artifact_config }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: ${{ steps.config.outputs.timeout_seconds }}
+          output-artifact-directory: out/installer/signpath/signed-setup
+
+      - name: Verify all SignPath Authenticode signatures
+        if: ${{ steps.config.outputs.enable_signpath == 'true' }}
+        shell: pwsh
+        run: |
+          $setupName = "Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe"
+          $signedSetup = "out/installer/signpath/signed-setup/$setupName"
+          if (-not (Test-Path -LiteralPath $signedSetup -PathType Leaf)) {
+            Write-Error "Missing SignPath-signed installer: $signedSetup"
+            exit 1
+          }
+
+          Move-Item -LiteralPath $signedSetup -Destination "out/installer/$setupName" -Force
+
+          cmake --build build --config Release --target MusikaInstallerVerifySignPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $setupName = "Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe"
+          $setupPath = "out/installer/$setupName"
+          $hash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $setupName" | Set-Content -LiteralPath "$setupPath.sha256" -Encoding ASCII
+          Get-Content -LiteralPath "$setupPath.sha256"
+
+      - name: Upload installer workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musika-windows-x64-installer
+          path: |
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Publish signed installer to GitHub Release
+        if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && steps.config.outputs.enable_signpath == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe.sha256
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

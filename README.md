@@ -50,7 +50,7 @@ Get-FileHash .\out\installer\Musika-0.5.0-Windows-x64-Setup.exe -Algorithm SHA25
 
 CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`. Local builds produce an unsigned setup executable.
 
-For official releases signed by **SignPath Foundation**, configure with `-DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON`:
+For official releases signed by **SignPath Foundation**, see the [automated SignPath release workflow guide](docs/SIGNPATH_RELEASE.md) (implemented in [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml)) or configure locally with `-DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON`:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMUSIKA_BUILD_INSTALLER=ON -DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON "-DMUSIKA_MAKENSIS=$nsis"
