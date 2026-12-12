@@ -143,12 +143,15 @@ void MainContentComponent::resized()
     transport.removeFromLeft(120);
     place(transport, fileButton, 58);
     constexpr int iconWidth = 40, playWidth = 46, volumeWidth = 78, tempoWidth = 96, positionWidth = 61;
-    auto controls = transport.removeFromRight(playWidth + 4 * iconWidth + volumeWidth + tempoWidth + positionWidth);
+    auto controls = transport.removeFromRight(playWidth + 7 * iconWidth + volumeWidth + tempoWidth + positionWidth);
     place(controls, playButton, playWidth);
     place(controls, stopButton, iconWidth);
     outputVolume.setBounds(controls.removeFromLeft(volumeWidth));
     place(controls, modeButton, iconWidth);
+    place(controls, metronomeButton, iconWidth);
+    place(controls, precountButton, iconWidth);
     place(controls, bpm, tempoWidth);
+    place(controls, tapTempoButton, iconWidth);
     place(controls, position, positionWidth);
     place(controls, audioButton, iconWidth);
     place(controls, settingsButton, iconWidth);

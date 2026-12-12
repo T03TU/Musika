@@ -10,3 +10,4 @@ CMakeUserPresets.json
 *.ogg
 *.aif
 *.aiff
+/concepts/

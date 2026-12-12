@@ -202,6 +202,7 @@ struct Sequencer::MixBlock
     std::array<TrackEqualizer, maxBusCount> equalizers;
     std::array<Cursor, maxClips> patterns;
     Plane instrumentLeft {}, instrumentRight {};
+    Plane metroLeft {}, metroRight {};
 };
 
 std::shared_ptr<const Sample> makeTone()
@@ -345,6 +346,80 @@ void Sequencer::setSongMode(bool song) noexcept
     while (!command.compare_exchange_weak(previous, ((previous & ~(playingBit | songBit)) + resetIncrement)
                                                        | (song ? songBit : 0u))) {}
     displayBeat.store(0.0);
+}
+
+void Sequencer::setMetronomeSettings(const MetronomeSettings& settings) noexcept
+{
+    metroEnabled.store(settings.enabled, std::memory_order_relaxed);
+    metroPrecountBars.store(std::clamp(settings.precountBars, 0, 2), std::memory_order_relaxed);
+    metroPrecountOnPlay.store(settings.precountOnPlay, std::memory_order_relaxed);
+    metroPreset.store(static_cast<int>(settings.preset), std::memory_order_relaxed);
+    metroGainDb.store(std::clamp(settings.gainDb, -12.0f, 12.0f), std::memory_order_relaxed);
+    metroPreviewBus.store(std::clamp(settings.previewBus, 0, maxBusCount - 1), std::memory_order_relaxed);
+    const auto num = static_cast<std::uint32_t>(std::clamp(settings.timeSigNum, 1, 16));
+    const auto denom = static_cast<std::uint32_t>(settings.timeSigDenom == 8 ? 8 : 4);
+    metroTimeSig.store((num << 16) | denom, std::memory_order_release);
+}
+
+MetronomeSettings Sequencer::getMetronomeSettings() const noexcept
+{
+    const auto packedSig = metroTimeSig.load(std::memory_order_acquire);
+    return {
+        metroEnabled.load(std::memory_order_relaxed),
+        metroPrecountBars.load(std::memory_order_relaxed),
+        metroPrecountOnPlay.load(std::memory_order_relaxed),
+        static_cast<MetronomePreset>(metroPreset.load(std::memory_order_relaxed)),
+        metroGainDb.load(std::memory_order_relaxed),
+        metroPreviewBus.load(std::memory_order_relaxed),
+        static_cast<int>(packedSig >> 16),
+        static_cast<int>(packedSig & 0xffffu)
+    };
+}
+
+void Sequencer::setTempoNudge(double factor) noexcept
+{
+    if (std::isfinite(factor))
+        tempoNudge.store(std::clamp(factor, 0.90, 1.10), std::memory_order_relaxed);
+}
+
+void Sequencer::triggerMetronomeAudition(bool downbeat) noexcept
+{
+    if (downbeat)
+        auditionDownbeatPending.fetch_add(1, std::memory_order_release);
+    else
+        auditionOffbeatPending.fetch_add(1, std::memory_order_release);
+}
+
+void Sequencer::syncMetronomePhase() noexcept
+{
+    syncPhaseSerial.fetch_add(1, std::memory_order_release);
+}
+
+void Sequencer::setRenderMode(bool offline) noexcept
+{
+    renderMode.store(offline, std::memory_order_release);
+}
+
+void Sequencer::setRecordingArmed(bool armed) noexcept
+{
+    recordingArmed.store(armed, std::memory_order_release);
+}
+
+void Sequencer::triggerMetronomeVoice(const Sample& sample, double sampleRate, bool downbeat) noexcept
+{
+    if (sample.sampleRate <= 0.0 || sample.audio.getNumChannels() <= 0 || sample.audio.getNumSamples() <= 0)
+        return;
+
+    const double pitchRatio = downbeat ? downbeatPitchRatio : 1.0;
+    const float accentGain = downbeat ? 1.0f : offbeatAccentGain;
+    const double increment = (sample.sampleRate / sampleRate) * pitchRatio;
+
+    auto slotIt = std::find_if(metronomeVoices.begin(), metronomeVoices.end(),
+                               [](const MetronomeVoice& v) { return !v.active; });
+    auto& slot = slotIt != metronomeVoices.end()
+        ? *slotIt
+        : metronomeVoices[nextMetronomeVoice++ % metronomeVoices.size()];
+    slot = { &sample, 0.0, increment, accentGain, true };
 }
 
 float Sequencer::meter(int bus) const noexcept
@@ -567,6 +642,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             retired.store(previous);
         }
 
+    const auto metro = getMetronomeSettings();
+    const bool isRender = renderMode.load(std::memory_order_acquire);
+    const double metroBeatStep = 4.0 / static_cast<double>(metro.timeSigDenom);
+    const double metroBarBeats = static_cast<double>(metro.timeSigNum) * metroBeatStep;
+
     const auto requested = command.load();
     if ((requested & ~(playingBit | songBit)) != (lastCommand & ~(playingBit | songBit)))
     {
@@ -577,6 +657,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         nextVoice = 0;
         restoreVoices = beat > 0.0;
         panicMidi = true;
+        precountBeatsLeft = 0.0;
+        precountElapsed = 0.0;
+        precountNextClickBeat = 0.0;
+        precountSubBeat = 0;
+        syncPhaseOffset = 0.0;
+        const double nearestBeat = std::round(beat / metroBeatStep) * metroBeatStep;
+        const auto currentIdx = static_cast<std::int64_t>(std::floor((beat + epsilon) / metroBeatStep));
+        metroLastBeatIndex = std::abs(beat - nearestBeat) < 1.0e-5 ? currentIdx - 1 : currentIdx;
     }
     lastCommand = requested;
 
@@ -587,6 +675,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         for (auto& voice : liveVoices)
             if (voice.sample.sample != nullptr)
                 voice.sample.increment *= previousSampleRate / sampleRate;
+        for (auto& voice : metronomeVoices)
+            if (voice.active)
+                voice.increment *= previousSampleRate / sampleRate;
         smoothedOutputGain.reset(sampleRate, 0.01);
         smoothedOutputGain.setCurrentAndTargetValue(outputGain.load(std::memory_order_relaxed));
     }
@@ -595,7 +686,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 
     const bool song = (requested & songBit) != 0;
     const double end = current == nullptr ? 0.0 : song ? current->songEnd : current->patternEnd;
-    const double step = current == nullptr ? 0.0 : current->bpm / (60.0 * sampleRate);
+    const double nudge = tempoNudge.load(std::memory_order_relaxed);
+    const double effectiveBpm = current == nullptr ? 0.0 : current->bpm * nudge;
+    const double step = current == nullptr ? 0.0 : effectiveBpm / (60.0 * sampleRate);
     bool playing = current != nullptr && end > 0.0 && (requested & playingBit) != 0;
     if (!song && beat > end && current != nullptr)
     {
@@ -615,7 +708,46 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     if (wasPlaying && !playing)
         panicMidi = true;
     const bool restartMidi = playing && !wasPlaying && beat > 0.0 && !restoreVoices;
+    if (playing && !wasPlaying && !isRender && metro.precountBars > 0
+        && (recordingArmed.load(std::memory_order_acquire) || metro.precountOnPlay))
+    {
+        precountBeatsLeft = static_cast<double>(metro.precountBars) * metroBarBeats;
+        precountElapsed = 0.0;
+        precountNextClickBeat = 0.0;
+        precountSubBeat = 0;
+    }
+    if (!playing)
+        precountBeatsLeft = 0.0;
     wasPlaying = playing;
+
+    if (!isRender)
+    {
+        const auto downAudition = auditionDownbeatPending.exchange(0, std::memory_order_acquire);
+        const auto offAudition = auditionOffbeatPending.exchange(0, std::memory_order_acquire);
+        if (downAudition > 0)
+            triggerMetronomeVoice(metronomeBank.sampleFor(metro.preset), sampleRate, true);
+        else if (offAudition > 0)
+            triggerMetronomeVoice(metronomeBank.sampleFor(metro.preset), sampleRate, false);
+
+        const auto syncSerial = syncPhaseSerial.load(std::memory_order_acquire);
+        if (syncSerial != lastSyncPhaseSerial)
+        {
+            lastSyncPhaseSerial = syncSerial;
+            if (playing && precountBeatsLeft <= 0.0)
+            {
+                syncPhaseOffset = std::fmod(beat, metroBarBeats);
+                metroLastBeatIndex = static_cast<std::int64_t>(std::floor((beat - syncPhaseOffset + epsilon) / metroBeatStep));
+                if (metro.enabled)
+                    triggerMetronomeVoice(metronomeBank.sampleFor(metro.preset), sampleRate, true);
+            }
+        }
+    }
+    else
+    {
+        auditionDownbeatPending.store(0, std::memory_order_relaxed);
+        auditionOffbeatPending.store(0, std::memory_order_relaxed);
+        lastSyncPhaseSerial = syncPhaseSerial.load(std::memory_order_acquire);
+    }
 
     const auto* events = current == nullptr ? nullptr : &current->patternEvents;
     const auto after = [](const auto& items, double when)
@@ -696,11 +828,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             for (int i = 0; i < 2048 && live->readAudio(event); ++i)
                 if (current)
                 {
-                    if (take != 0 && event.source != LiveMidiEvent::audition)
+                    if (take != 0 && event.source != LiveMidiEvent::audition && precountBeatsLeft <= 0.0)
                     {
                         const auto latency = event.time == 0.0 ? 0.0 : std::max(0.0, callbackTime - event.time);
                         const auto elapsed = std::clamp(latency, 0.0, 1000.0 * frames / sampleRate);
-                        const auto eventBeat = beat + recordingLoopOffset - elapsed * current->bpm / 60000.0;
+                        const auto eventBeat = beat + recordingLoopOffset - elapsed * effectiveBpm / 60000.0;
                         live->record(event, take, std::max(recordingStart, eventBeat));
                     }
                     handleLive(event, sampleRate);
@@ -714,7 +846,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 liveTailSeconds = std::max(0.0, liveTailSeconds - count / sampleRate);
         }
 
-        if (offset == 0 && playing && (restoreVoices || restartMidi || (sendPanic && beat > 0.0)))
+        if (offset == 0 && playing && precountBeatsLeft <= 0.0 && (restoreVoices || restartMidi || (sendPanic && beat > 0.0)))
             restoreAtPlayhead(!restoreVoices);
 
         for (std::size_t bus = 0; bus < busCount; ++bus)
@@ -722,9 +854,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             std::fill_n(clipMix->left[bus].begin(), count, 0.0f);
             std::fill_n(clipMix->right[bus].begin(), count, 0.0f);
         }
+        std::fill_n(clipMix->metroLeft.begin(), count, 0.0f);
+        std::fill_n(clipMix->metroRight.begin(), count, 0.0f);
 
         std::size_t patternCount = 0;
-        if (song && playing)
+        if (song && playing && precountBeatsLeft <= 0.0)
         {
             const auto frameAt = [&](double when)
             {
@@ -791,70 +925,149 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         };
 
         int activeFrames = 0;
+        bool metroMixedInBlock = false;
         for (int frame = 0; frame < count; ++frame)
         {
-            if (playing && beat + epsilon >= end && !song)
-            {
-                beat = std::max(0.0, beat - end);
-                if (take != 0)
-                    recordingLoopOffset += end;
-                beatRemainder = 0.0;
-                eventIndex = 0;
-            }
-            if (playing && (!song || beat + epsilon < end))
+            if (playing && precountBeatsLeft > 0.0)
             {
                 ++activeFrames;
-                for (std::size_t i = 0; i < midiVoiceCount;)
+                if (!isRender && precountElapsed + epsilon >= precountNextClickBeat)
                 {
-                    auto& voice = midiVoices[i];
-                    voice.remaining -= step;
-                    if (voice.remaining <= epsilon)
+                    const bool isDownbeat = (precountSubBeat % metro.timeSigNum) == 0;
+                    triggerMetronomeVoice(metronomeBank.sampleFor(metro.preset), sampleRate, isDownbeat);
+                    ++precountSubBeat;
+                    precountNextClickBeat += metroBeatStep;
+                }
+                precountElapsed += step;
+                precountBeatsLeft -= step;
+                if (precountBeatsLeft <= epsilon)
+                {
+                    precountBeatsLeft = 0.0;
+                    const double shifted = beat - syncPhaseOffset;
+                    const double nearestBeat = std::round(shifted / metroBeatStep) * metroBeatStep;
+                    const auto currentIdx = static_cast<std::int64_t>(std::floor((shifted + epsilon) / metroBeatStep));
+                    metroLastBeatIndex = std::abs(shifted - nearestBeat) < 1.0e-5 ? currentIdx - 1 : currentIdx;
+                    if (beat > 0.0 && offset == 0)
+                        restoreAtPlayhead(!restoreVoices);
+                }
+            }
+            else
+            {
+                if (playing && beat + epsilon >= end && !song)
+                {
+                    beat = std::max(0.0, beat - end);
+                    if (take != 0)
+                        recordingLoopOffset += end;
+                    beatRemainder = 0.0;
+                    eventIndex = 0;
+                }
+                if (playing && (!song || beat + epsilon < end))
+                {
+                    ++activeFrames;
+                    const double shifted = beat - syncPhaseOffset;
+                    const auto beatIdx = static_cast<std::int64_t>(std::floor((shifted + epsilon) / metroBeatStep));
+                    if (metro.enabled && !isRender)
                     {
-                        if (auto& runtime = current->channels[voice.channel].instrument.runtime;
-                            runtime && (voice.token != 0 || liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.pitch)] == 0))
-                            runtime->note(voice.pitch, 0.0f, frame, voice.token);
-                        voice = midiVoices[--midiVoiceCount];
+                        if (!wasMetroEnabled)
+                        {
+                            const double nearestBeat = std::round(shifted / metroBeatStep) * metroBeatStep;
+                            if (std::abs(shifted - nearestBeat) >= 1.0e-5)
+                                metroLastBeatIndex = beatIdx;
+                        }
+                        if (beatIdx != metroLastBeatIndex)
+                        {
+                            metroLastBeatIndex = beatIdx;
+                            const int beatInBar = static_cast<int>(((beatIdx % metro.timeSigNum) + metro.timeSigNum) % metro.timeSigNum);
+                            triggerMetronomeVoice(metronomeBank.sampleFor(metro.preset), sampleRate, beatInBar == 0);
+                        }
                     }
                     else
-                        ++i;
-                }
-
-                if (song)
-                {
-                    for (std::size_t i = 0; i < patternCount; ++i)
                     {
-                        auto& cursor = clipMix->patterns[i];
-                        while (cursor.next != cursor.end && cursor.offset + cursor.next->beat <= beat + epsilon)
-                            trigger(*cursor.next++, sampleRate, 0.0, frame);
+                        metroLastBeatIndex = beatIdx;
                     }
-                }
-                else
-                    while (eventIndex < events->size() && (*events)[eventIndex].beat <= beat + epsilon)
-                        trigger((*events)[eventIndex++], sampleRate, 0.0, frame);
+                    wasMetroEnabled = metro.enabled;
 
-                for (std::size_t i = 0; i < activeVoices;)
-                {
-                    auto& voice = voices[i];
-                    const auto& audio = voice.sample->audio;
-                    if ((!voice.loop && voice.position >= audio.getNumSamples()) || voice.remainingBeats <= epsilon)
+                    for (std::size_t i = 0; i < midiVoiceCount;)
                     {
-                        voice = voices[--activeVoices];
+                        auto& voice = midiVoices[i];
+                        voice.remaining -= step;
+                        if (voice.remaining <= epsilon)
+                        {
+                            if (auto& runtime = current->channels[voice.channel].instrument.runtime;
+                                runtime && (voice.token != 0 || liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.pitch)] == 0))
+                                runtime->note(voice.pitch, 0.0f, frame, voice.token);
+                            voice = midiVoices[--midiVoiceCount];
+                        }
+                        else
+                            ++i;
+                    }
+
+                    if (song)
+                    {
+                        for (std::size_t i = 0; i < patternCount; ++i)
+                        {
+                            auto& cursor = clipMix->patterns[i];
+                            while (cursor.next != cursor.end && cursor.offset + cursor.next->beat <= beat + epsilon)
+                                trigger(*cursor.next++, sampleRate, 0.0, frame);
+                        }
+                    }
+                    else
+                        while (eventIndex < events->size() && (*events)[eventIndex].beat <= beat + epsilon)
+                            trigger((*events)[eventIndex++], sampleRate, 0.0, frame);
+
+                    for (std::size_t i = 0; i < activeVoices;)
+                    {
+                        auto& voice = voices[i];
+                        const auto& audio = voice.sample->audio;
+                        if ((!voice.loop && voice.position >= audio.getNumSamples()) || voice.remainingBeats <= epsilon)
+                        {
+                            voice = voices[--activeVoices];
+                            continue;
+                        }
+
+                        const auto fade = voice.loop ? static_cast<float>(std::min({ 1.0,
+                            voice.position / (voice.increment * sampleRate * 0.004), voice.remainingBeats / (step * sampleRate * 0.007) })) : 1.0f;
+                        mixVoice(voice, frame, fade);
+                        voice.remainingBeats -= step;
+                        ++i;
+                    }
+
+                    previousFrameBeat = beat;
+                    // Compensate rounding across long arrangements so tick crossings stay aligned.
+                    const auto increment = step - beatRemainder;
+                    const auto nextBeat = beat + increment;
+                    beatRemainder = (nextBeat - beat) - increment;
+                    beat = nextBeat;
+                }
+            }
+
+            if (!isRender)
+            {
+                float metroSum = 0.0f;
+                bool anyMetro = false;
+                for (auto& mv : metronomeVoices)
+                {
+                    if (!mv.active)
+                        continue;
+                    const int numSamples = mv.sample->audio.getNumSamples();
+                    if (mv.position >= numSamples)
+                    {
+                        mv.active = false;
                         continue;
                     }
-
-                    const auto fade = voice.loop ? static_cast<float>(std::min({ 1.0,
-                        voice.position / (voice.increment * sampleRate * 0.004), voice.remainingBeats / (step * sampleRate * 0.007) })) : 1.0f;
-                    mixVoice(voice, frame, fade);
-                    voice.remainingBeats -= step;
-                    ++i;
+                    metroSum += hermiteSample(mv.sample->audio.getReadPointer(0), numSamples, mv.position) * mv.gain;
+                    mv.position += mv.increment;
+                    if (mv.position >= numSamples)
+                        mv.active = false;
+                    anyMetro = true;
                 }
-
-                previousFrameBeat = beat;
-                // Compensate rounding across long arrangements so tick crossings stay aligned.
-                const auto increment = step - beatRemainder;
-                const auto nextBeat = beat + increment;
-                beatRemainder = (nextBeat - beat) - increment;
-                beat = nextBeat;
+                if (anyMetro)
+                {
+                    const float clipped = applyMetronomeGainAndClip(metroSum, metro.gainDb);
+                    clipMix->metroLeft[frame] = clipped;
+                    clipMix->metroRight[frame] = clipped;
+                    metroMixedInBlock = true;
+                }
             }
         }
 
@@ -884,9 +1097,24 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         const bool instrumentTail = live && current && !sendPanic && !playing
             && std::any_of(current->channels.begin(), current->channels.end(), [](const auto& channel)
                 { return channel.instrument.runtime && channel.instrument.runtime->hasHexionTail(); });
-        const int mixFrames = monitoring || instrumentTail ? count : activeFrames;
+        const int mixFrames = (monitoring || instrumentTail || metroMixedInBlock) ? count : activeFrames;
         if (current)
         {
+            if (metroMixedInBlock && mixFrames > 0)
+            {
+                const auto previewBus = static_cast<std::size_t>(
+                    juce::isPositiveAndBelow(metro.previewBus, static_cast<int>(busCount)) ? metro.previewBus : 0);
+                if (current->activeBuses[previewBus])
+                {
+                    juce::FloatVectorOperations::add(clipMix->left[previewBus].data(), clipMix->metroLeft.data(), mixFrames);
+                    juce::FloatVectorOperations::add(clipMix->right[previewBus].data(), clipMix->metroRight.data(), mixFrames);
+                }
+                else if (!current->buses[previewBus].muted && current->activeBuses[0])
+                {
+                    juce::FloatVectorOperations::add(clipMix->left[0].data(), clipMix->metroLeft.data(), mixFrames);
+                    juce::FloatVectorOperations::add(clipMix->right[0].data(), clipMix->metroRight.data(), mixFrames);
+                }
+            }
             for (const auto& channel : current->channels)
                 if (const auto& processor = channel.instrument.runtime; processor && (mixFrames > 0 || sendPanic))
                 {
@@ -894,7 +1122,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     auto& right = clipMix->instrumentRight;
                     std::fill_n(left.begin(), count, 0.0f);
                     std::fill_n(right.begin(), count, 0.0f);
-                    processor->process(left.data(), right.data(), count, sampleRate, current->bpm,
+                    processor->process(left.data(), right.data(), count, sampleRate, effectiveBpm,
                                        blockBeat, playing, channel.instrument, true);
                     const auto bus = static_cast<std::size_t>(channel.destination);
                     if (!current->directInputs[bus])
@@ -935,7 +1163,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                                 detector = { clipMix->left[source].data(), clipMix->right[source].data() };
                             }
                             effect.runtime->beginMidi(false);
-                            effect.runtime->process(left.data(), right.data(), mixFrames, sampleRate, current->bpm,
+                            effect.runtime->process(left.data(), right.data(), mixFrames, sampleRate, effectiveBpm,
                                                     blockBeat, playing, effect, false, detector);
                         }
                 clipMix->equalizers[bus].process(left.data(), right.data(), mixFrames, settings.trackEQ, sampleRate);
@@ -980,7 +1208,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         }
     }
 
-    if (song && (requested & playingBit) != 0 && (end <= 0.0 || beat + epsilon >= end))
+    if (song && (requested & playingBit) != 0 && precountBeatsLeft <= 0.0 && (end <= 0.0 || beat + epsilon >= end))
     {
         auto expected = requested;
         if (command.compare_exchange_strong(expected, requested & ~playingBit))
@@ -1011,5 +1239,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     }
     if ((command.load() & ~(playingBit | songBit)) == (requested & ~(playingBit | songBit)))
         displayBeat.store(beat);
+    inPrecount.store(playing && precountBeatsLeft > 0.0, std::memory_order_release);
+    precountRemaining.store(playing ? precountBeatsLeft : 0.0, std::memory_order_release);
 }
 }

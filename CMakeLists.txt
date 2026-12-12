@@ -32,6 +32,10 @@ add_library(MusikaCore STATIC
     src/hexion/Effects.cpp
     src/engine/TransportController.cpp
     src/engine/TransportController.h
+    src/engine/Metronome.cpp
+    src/engine/Metronome.h
+    src/engine/TempoTapper.cpp
+    src/engine/TempoTapper.h
     src/engine/AudioEngine.cpp
     src/engine/AudioEngine.h
     src/engine/LiveMidi.cpp
@@ -128,6 +132,8 @@ target_sources(Musika PRIVATE
     src/ui/WorkspaceShortcuts.h
     src/ui/StepEntry.h
     src/ui/PatternRecording.h
+    src/ui/TempoTapperDialog.cpp
+    src/ui/TempoTapperDialog.h
     src/ui/TypingPiano.h
     src/ui/ViewportLayout.h
     src/ui/ChordPresets.h
@@ -168,6 +174,7 @@ endif()
 enable_testing()
 add_executable(MusikaTests
     tests/TransportControllerTests.cpp
+    tests/MetronomeTests.cpp
     tests/DirectoryManagerTests.cpp
     tests/ProjectSerializerTests.cpp
     tests/SequencerTests.cpp
@@ -187,6 +194,7 @@ add_executable(MusikaTests
     src/ui/PianoRollComponent.cpp
     src/ui/MixerComponent.cpp
     src/ui/PlaylistComponent.cpp
+    src/ui/TempoTapperDialog.cpp
     src/ui/Workspace.cpp
 )
 

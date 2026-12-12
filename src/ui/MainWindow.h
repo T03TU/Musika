@@ -19,6 +19,8 @@
 #include "StepEntry.h"
 #include "TypingPiano.h"
 #include "PatternRecording.h"
+#include "TempoTapperDialog.h"
+#include "../engine/Metronome.h"
 #include "../plugins/HostedProcessor.h"
 #include "../plugins/PluginWindow.h"
 
@@ -43,6 +45,15 @@ private:
     void timerCallback() override;
     void updateTransport();
     void updateOutputVolume();
+    void toggleMetronome();
+    void togglePrecount();
+    void showMetronomeMenu();
+    void showPrecountMenu();
+    void showTempoTapper();
+    void showTempoMenu();
+    void applyMetronomeSettings(bool save = true);
+    void refreshMetronomeControls();
+    void applyTappedBpm(double newBpm);
     void showEditor(Pane);
     void setupWorkspace();
     void updateWorkspaceNavigation();
@@ -186,6 +197,9 @@ private:
     WorkspaceIconButton playButton { "Play", WorkspaceIconButton::Icon::play },
                         stopButton { "Stop", WorkspaceIconButton::Icon::stop },
                         modeButton { "Pattern mode", WorkspaceIconButton::Icon::patternMode },
+                        metronomeButton { "Metronome", WorkspaceIconButton::Icon::metronome },
+                        precountButton { "Recording precount", WorkspaceIconButton::Icon::precount },
+                        tapTempoButton { "Tempo Tapper", WorkspaceIconButton::Icon::tapTempo },
                         audioButton { "Audio Settings", WorkspaceIconButton::Icon::audioSettings },
                         settingsButton { "Settings", WorkspaceIconButton::Icon::settings };
     juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
@@ -274,6 +288,18 @@ private:
     unsigned lastUnderruns {};
     std::atomic<float> exportProgress {};
     std::jthread mediaWorker;
+    engine::MetronomeSettings metronomeSettings;
+    std::unique_ptr<TempoTapperWindow> tempoTapperWindow;
+    struct RightClickListener final : public juce::MouseListener
+    {
+        std::function<void()> onPopup;
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && onPopup)
+                onPopup();
+        }
+    };
+    RightClickListener metronomeRightClick, precountRightClick, bpmRightClick;
 };
 
 class MainWindow : public juce::DocumentWindow

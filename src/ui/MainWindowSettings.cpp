@@ -114,7 +114,7 @@ public:
         updateAppearance(false);
         refreshBindings();
         setMessage("Select a shortcut to change it.");
-        setSize(640, 506);
+        setSize(640, 566);
     }
 
     ~WorkspaceSettingsPanel() override
@@ -321,6 +321,21 @@ void MainContentComponent::loadWorkspaceSettings()
             }
         keyBindings = loaded;
     }
+
+    if (const auto* metro = settings->getChildByName("metronome"))
+    {
+        metronomeSettings.enabled = metro->getBoolAttribute("enabled", false);
+        metronomeSettings.precountBars = juce::jlimit(0, 2, metro->getIntAttribute("precountBars", 0));
+        metronomeSettings.precountOnPlay = metro->getBoolAttribute("precountOnPlay", false);
+        const int presetIdx = juce::jlimit(0, 4, metro->getIntAttribute("preset", static_cast<int>(engine::MetronomePreset::tick)));
+        metronomeSettings.preset = static_cast<engine::MetronomePreset>(presetIdx);
+        metronomeSettings.gainDb = juce::jlimit(-12.0f, 12.0f, static_cast<float>(metro->getDoubleAttribute("gainDb", 0.0)));
+        metronomeSettings.previewBus = juce::jlimit(0, engine::maxBusCount - 1, metro->getIntAttribute("previewBus", 0));
+        const int num = juce::jlimit(3, 6, metro->getIntAttribute("timeSigNum", 4));
+        const int denom = metro->getIntAttribute("timeSigDenom", 4) == 8 ? 8 : 4;
+        metronomeSettings.timeSigNum = num;
+        metronomeSettings.timeSigDenom = denom;
+    }
 }
 
 void MainContentComponent::saveWorkspaceSettings()
@@ -363,6 +378,16 @@ void MainContentComponent::saveWorkspaceSettings()
         shortcuts->setAttribute(shortcutDefinitions[i].preference,
                                 juce::String(key.getKeyCode()) + "," + juce::String(key.getModifiers().getRawFlags()));
     }
+    auto* metro = settings.createNewChildElement("metronome");
+    metro->setAttribute("enabled", metronomeSettings.enabled);
+    metro->setAttribute("precountBars", metronomeSettings.precountBars);
+    metro->setAttribute("precountOnPlay", metronomeSettings.precountOnPlay);
+    metro->setAttribute("preset", static_cast<int>(metronomeSettings.preset));
+    metro->setAttribute("gainDb", static_cast<double>(metronomeSettings.gainDb));
+    metro->setAttribute("previewBus", metronomeSettings.previewBus);
+    metro->setAttribute("timeSigNum", metronomeSettings.timeSigNum);
+    metro->setAttribute("timeSigDenom", metronomeSettings.timeSigDenom);
+
     const auto file = libraryConfig().getSiblingFile("workspace.xml");
     if (file.getParentDirectory().createDirectory().failed() || !settings.writeTo(file))
         setStatus("Could not save workspace settings.");
@@ -386,7 +411,123 @@ void MainContentComponent::applyWorkspaceTheme()
     }
     if (effectWindow)
         effectWindow->sendLookAndFeelChange();
+    if (tempoTapperWindow)
+    {
+        tempoTapperWindow->setBackgroundColour(palette.background);
+        tempoTapperWindow->sendLookAndFeelChange();
+    }
 }
+
+namespace
+{
+class AudioSettingsPanel final : public juce::Component
+{
+public:
+    AudioSettingsPanel(juce::AudioDeviceManager& manager,
+                       int busCount,
+                       engine::MetronomeSettings initial,
+                       std::function<void(const engine::MetronomeSettings&)> onChanged)
+        : deviceSelector(manager, 0, 0, 1, 2, false, false, true, false),
+          settings(initial),
+          changed(std::move(onChanged))
+    {
+        addAndMakeVisible(deviceSelector);
+        for (auto* c : std::initializer_list<juce::Component*> {
+             &sectionTitle, &previewLabel, &previewBox, &presetLabel, &presetBox,
+             &gainLabel, &gainSlider, &meterLabel, &meterBox })
+            addAndMakeVisible(*c);
+
+        sectionTitle.setText("Metronome & Preview Mixer Routing", juce::dontSendNotification);
+        sectionTitle.setFont(workspace::font(15.0f, juce::Font::bold));
+
+        previewLabel.setText("Preview mixer track", juce::dontSendNotification);
+        previewBox.addItem("Master", 1);
+        for (int i = 1; i < busCount; ++i)
+            previewBox.addItem("Insert " + juce::String(i), i + 1);
+        previewBox.setSelectedId(juce::jlimit(1, busCount, settings.previewBus + 1), juce::dontSendNotification);
+        previewBox.onChange = [this]
+        {
+            settings.previewBus = std::max(0, previewBox.getSelectedId() - 1);
+            if (changed) changed(settings);
+        };
+
+        presetLabel.setText("Click sound", juce::dontSendNotification);
+        presetBox.addItem("Hi-hat", 1);
+        presetBox.addItem("Tick", 2);
+        presetBox.addItem("Beep", 3);
+        presetBox.addItem("Cowbell", 4);
+        presetBox.addItem("Pulse", 5);
+        presetBox.setSelectedId(static_cast<int>(settings.preset) + 1, juce::dontSendNotification);
+        presetBox.onChange = [this]
+        {
+            settings.preset = static_cast<engine::MetronomePreset>(std::max(0, presetBox.getSelectedId() - 1));
+            if (changed) changed(settings);
+        };
+
+        gainLabel.setText("Click gain (>0 dB soft-clip)", juce::dontSendNotification);
+        gainSlider.setSliderStyle(juce::Slider::LinearBar);
+        gainSlider.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 64, 24);
+        gainSlider.setRange(-12.0, 12.0, 0.5);
+        gainSlider.setTextValueSuffix(" dB");
+        gainSlider.setDoubleClickReturnValue(true, 0.0);
+        gainSlider.setValue(settings.gainDb, juce::dontSendNotification);
+        gainSlider.onValueChange = [this]
+        {
+            settings.gainDb = static_cast<float>(gainSlider.getValue());
+            if (changed) changed(settings);
+        };
+
+        meterLabel.setText("Time signature", juce::dontSendNotification);
+        meterBox.addItem("4 / 4", 1);
+        meterBox.addItem("3 / 4", 2);
+        meterBox.addItem("5 / 4", 3);
+        meterBox.addItem("6 / 8", 4);
+        const int meterId = settings.timeSigNum == 3 ? 2 : settings.timeSigNum == 5 ? 3 : settings.timeSigDenom == 8 ? 4 : 1;
+        meterBox.setSelectedId(meterId, juce::dontSendNotification);
+        meterBox.onChange = [this]
+        {
+            switch (meterBox.getSelectedId())
+            {
+                case 2: settings.timeSigNum = 3; settings.timeSigDenom = 4; break;
+                case 3: settings.timeSigNum = 5; settings.timeSigDenom = 4; break;
+                case 4: settings.timeSigNum = 6; settings.timeSigDenom = 8; break;
+                default: settings.timeSigNum = 4; settings.timeSigDenom = 4; break;
+            }
+            if (changed) changed(settings);
+        };
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(10);
+        auto metro = area.removeFromBottom(142);
+        deviceSelector.setBounds(area);
+
+        sectionTitle.setBounds(metro.removeFromTop(26));
+        auto row1 = metro.removeFromTop(32).reduced(0, 2);
+        previewLabel.setBounds(row1.removeFromLeft(155));
+        previewBox.setBounds(row1.removeFromLeft(140));
+        row1.removeFromLeft(16);
+        presetLabel.setBounds(row1.removeFromLeft(95));
+        presetBox.setBounds(row1);
+
+        auto row2 = metro.removeFromTop(32).reduced(0, 2);
+        gainLabel.setBounds(row2.removeFromLeft(155));
+        gainSlider.setBounds(row2.removeFromLeft(140));
+        row2.removeFromLeft(16);
+        meterLabel.setBounds(row2.removeFromLeft(95));
+        meterBox.setBounds(row2);
+    }
+
+private:
+    juce::AudioDeviceSelectorComponent deviceSelector;
+    engine::MetronomeSettings settings;
+    std::function<void(const engine::MetronomeSettings&)> changed;
+    juce::Label sectionTitle, previewLabel, presetLabel, gainLabel, meterLabel;
+    juce::ComboBox previewBox, presetBox, meterBox;
+    juce::Slider gainSlider;
+};
+} // namespace
 
 void MainContentComponent::showSettings(SettingsPage page)
 {
@@ -423,15 +564,25 @@ void MainContentComponent::showSettings(SettingsPage page)
     auto tabs = std::make_unique<juce::TabbedComponent>(juce::TabbedButtonBar::TabsAtTop);
     const auto colour = theme.colours().background;
     tabs->addTab("Workspace", colour, settings.release(), true);
-    tabs->addTab("Audio", colour, new juce::AudioDeviceSelectorComponent(audioEngine.getDeviceManager(), 0, 0, 1, 2,
-                                                                       false, false, true, false), true);
+    tabs->addTab("Audio", colour, new AudioSettingsPanel(
+        audioEngine.getDeviceManager(),
+        static_cast<int>(project.buses.size()),
+        metronomeSettings,
+        [safe = SafePointer(this)](const engine::MetronomeSettings& updated)
+        {
+            if (safe)
+            {
+                safe->metronomeSettings = updated;
+                safe->applyMetronomeSettings(true);
+            }
+        }), true);
     tabs->addTab("MIDI", colour, new MidiSettingsPanel(audioEngine.getLiveMidi(), [safe = SafePointer(this)]
     {
         if (safe)
             safe->saveWorkspaceSettings();
     }), true);
     tabs->setCurrentTabIndex(index);
-    tabs->setSize(658, 550);
+    tabs->setSize(658, 610);
 
     juce::DialogWindow::LaunchOptions dialog;
     dialog.dialogTitle = "Settings";

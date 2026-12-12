@@ -83,6 +83,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     loadWorkspaceSettings();
     applyMidiScale();
     applyWorkspaceTheme();
+    applyMetronomeSettings(false);
     updateOutputVolume();
     outputVolume.onValueChange = [this]
     {
@@ -111,6 +112,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
         &browser, &librarySplitter, &editorsWorkspace, &fileButton, &playButton, &stopButton, &modeButton,
+        &metronomeButton, &precountButton, &tapTempoButton,
         &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
         &typingPiano, &typingOptions, &midiActivity, &recordNotes, &midiMappings,
         &channelPicker, &routing, &mute, &gain, &pan, &relink, &sampleStatus, &status,
@@ -180,6 +182,17 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         sequencer().setSongMode(!sequencer().isSongMode());
         updateTransport();
     };
+    metronomeButton.onClick = [this] { toggleMetronome(); };
+    metronomeRightClick.onPopup = [this] { showMetronomeMenu(); };
+    metronomeButton.addMouseListener(&metronomeRightClick, false);
+    precountButton.onClick = [this] { togglePrecount(); };
+    precountRightClick.onPopup = [this] { showPrecountMenu(); };
+    precountButton.addMouseListener(&precountRightClick, false);
+    tapTempoButton.onClick = [this] { showTempoTapper(); };
+    tapTempoButton.setTooltip("Tempo Tapper (Ctrl+F5)");
+    bpmRightClick.onPopup = [this] { showTempoMenu(); };
+    bpm.addMouseListener(&bpmRightClick, true);
+    bpm.setTooltip("Project tempo (BPM). Drag or double-click to edit, right-click for Tempo Tapper (Ctrl+F5).");
     audioButton.onClick = [this] { showSettings(SettingsPage::audio); };
     typingPiano.onClick = [this] { toggleTypingPiano(); };
     typingOptions.onClick = [this] { showTypingOptions(); };
@@ -525,6 +538,11 @@ MainContentComponent::~MainContentComponent()
     audioEngine.getLiveMidi().reset();
     effectWindow.reset();
     hexionWindow.reset();
+    if (tempoTapperWindow)
+    {
+        tempoTapperWindow->setLookAndFeel(nullptr);
+        tempoTapperWindow.reset();
+    }
     pluginWindow.reset();
     editingPlugin.reset();
     mediaWorker.request_stop();
@@ -693,6 +711,12 @@ void MainContentComponent::timerCallback()
         effectWindow.reset();
     if (hexionWindow && !hexionWindow->isVisible())
         hexionWindow.reset();
+    if (tempoTapperWindow && !tempoTapperWindow->isVisible())
+    {
+        sequencer().setTempoNudge(1.0);
+        tempoTapperWindow->setLookAndFeel(nullptr);
+        tempoTapperWindow.reset();
+    }
     if (pluginWindow && !pluginWindow->isVisible())
     {
         capturePluginState();
@@ -719,13 +743,34 @@ void MainContentComponent::updateTransport()
 {
     const bool playing = sequencer().isPlaying();
     const bool song = sequencer().isSongMode();
+    const bool precounting = sequencer().isInPrecount();
     const double beat = sequencer().position();
     using Icon = WorkspaceIconButton::Icon;
     playButton.setPresentation(playing ? Icon::pause : Icon::play, playing ? "Pause" : "Play");
     playButton.setToggleState(playing, juce::dontSendNotification);
     modeButton.setPresentation(song ? Icon::songMode : Icon::patternMode, song ? "Song mode" : "Pattern mode");
-    position.setText(juce::String(static_cast<int>(beat / 4.0) + 1) + " : "
-                     + juce::String(static_cast<int>(beat) % 4 + 1), juce::dontSendNotification);
+
+    const double beatStep = 4.0 / static_cast<double>(metronomeSettings.timeSigDenom);
+    const double barBeats = static_cast<double>(metronomeSettings.timeSigNum) * beatStep;
+    const auto& palette = theme.colours();
+    if (precounting)
+    {
+        const int barsTotal = std::max(1, metronomeSettings.precountBars);
+        const double totalBeats = static_cast<double>(barsTotal) * barBeats;
+        const double elapsed = std::max(0.0, totalBeats - sequencer().precountRemainingBeats());
+        const int barIndex = -(barsTotal - std::min(barsTotal - 1, static_cast<int>(elapsed / barBeats)));
+        const int beatInBar = (static_cast<int>(elapsed / beatStep) % metronomeSettings.timeSigNum) + 1;
+        position.setColour(juce::Label::textColourId, palette.accent);
+        position.setText(juce::String(barIndex) + " : " + juce::String(beatInBar), juce::dontSendNotification);
+    }
+    else
+    {
+        const int barNum = static_cast<int>(beat / barBeats) + 1;
+        const int beatInBar = (static_cast<int>(beat / beatStep) % metronomeSettings.timeSigNum) + 1;
+        position.setColour(juce::Label::textColourId, palette.text);
+        position.setText(juce::String(barNum) + " : " + juce::String(beatInBar), juce::dontSendNotification);
+    }
+
     playlist.playhead = song ? beat : -1.0;
     rack.playhead = piano.playhead = song ? -1.0 : beat;
     if (rackView.isShowing())
@@ -737,6 +782,228 @@ void MainContentComponent::updateTransport()
     }
     if (playlistView.isShowing())
         playlist.repaint();
+}
+
+void MainContentComponent::applyMetronomeSettings(bool save)
+{
+    metronomeSettings.previewBus = juce::jlimit(0, static_cast<int>(project.buses.size()) - 1, metronomeSettings.previewBus);
+    sequencer().setMetronomeSettings(metronomeSettings);
+    refreshMetronomeControls();
+    if (save)
+        saveWorkspaceSettings();
+}
+
+void MainContentComponent::refreshMetronomeControls()
+{
+    metronomeButton.setToggleState(metronomeSettings.enabled, juce::dontSendNotification);
+    metronomeButton.setTooltip(juce::String(metronomeSettings.enabled ? "Disable" : "Enable")
+        + " metronome (Ctrl+M). Right-click for sound, gain, meter, and routing.");
+    precountButton.setToggleState(metronomeSettings.precountBars > 0, juce::dontSendNotification);
+    precountButton.setTooltip("Recording precount: "
+        + (metronomeSettings.precountBars == 0 ? juce::String("Off")
+            : juce::String(metronomeSettings.precountBars) + (metronomeSettings.precountBars == 1 ? " bar" : " bars"))
+        + " (Ctrl+P). Right-click to configure.");
+}
+
+void MainContentComponent::toggleMetronome()
+{
+    metronomeSettings.enabled = !metronomeSettings.enabled;
+    applyMetronomeSettings(true);
+    setStatus(metronomeSettings.enabled ? "Metronome enabled." : "Metronome disabled.");
+}
+
+void MainContentComponent::togglePrecount()
+{
+    metronomeSettings.precountBars = (metronomeSettings.precountBars + 1) % 3;
+    applyMetronomeSettings(true);
+    setStatus(metronomeSettings.precountBars == 0
+        ? juce::String("Recording precount off.")
+        : "Recording precount: " + juce::String(metronomeSettings.precountBars)
+            + (metronomeSettings.precountBars == 1 ? " bar." : " bars."));
+}
+
+void MainContentComponent::showMetronomeMenu()
+{
+    juce::PopupMenu menu, presets, meterMenu, gainMenu, busMenu;
+    const std::array<const char*, 5> presetNames { "Hi-hat", "Tick (default)", "Beep", "Cowbell", "Pulse" };
+    for (int i = 0; i < static_cast<int>(presetNames.size()); ++i)
+        presets.addItem(100 + i, presetNames[static_cast<std::size_t>(i)], true,
+                        static_cast<int>(metronomeSettings.preset) == i);
+    menu.addSubMenu("Click sound", presets);
+
+    const std::array<std::pair<const char*, std::pair<int, int>>, 4> meters {{
+        { "4 / 4", { 4, 4 } },
+        { "3 / 4", { 3, 4 } },
+        { "5 / 4", { 5, 4 } },
+        { "6 / 8", { 6, 8 } }
+    }};
+    for (int i = 0; i < static_cast<int>(meters.size()); ++i)
+    {
+        const auto [num, denom] = meters[static_cast<std::size_t>(i)].second;
+        meterMenu.addItem(200 + i, meters[static_cast<std::size_t>(i)].first, true,
+                          metronomeSettings.timeSigNum == num && metronomeSettings.timeSigDenom == denom);
+    }
+    menu.addSubMenu("Time signature", meterMenu);
+
+    const std::array<float, 7> gains { 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -12.0f };
+    for (int i = 0; i < static_cast<int>(gains.size()); ++i)
+    {
+        const float g = gains[static_cast<std::size_t>(i)];
+        const auto label = (g > 0.0f ? "+" : "") + juce::String(g, 0) + " dB" + (g > 0.0f ? " (Soft-Clip)" : g == 0.0f ? " (Unity)" : "");
+        gainMenu.addItem(300 + i, label, true, std::abs(metronomeSettings.gainDb - g) < 0.25f);
+    }
+    menu.addSubMenu("Click gain", gainMenu);
+
+    busMenu.addItem(400, "Master", true, metronomeSettings.previewBus == 0);
+    for (int i = 1; i < static_cast<int>(project.buses.size()); ++i)
+        busMenu.addItem(400 + i, "Insert " + juce::String(i), true, metronomeSettings.previewBus == i);
+    menu.addSubMenu("Preview mixer track", busMenu);
+    menu.addSeparator();
+    menu.addItem(1, "Audition Beat 1 (+500c)");
+    menu.addItem(2, "Audio settings...");
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&metronomeButton),
+        [safe = SafePointer(this), meters, gains](int choice)
+        {
+            if (!safe || choice == 0)
+                return;
+            if (choice == 1)
+            {
+                safe->sequencer().triggerMetronomeAudition(true);
+                return;
+            }
+            if (choice == 2)
+            {
+                safe->showSettings(SettingsPage::audio);
+                return;
+            }
+            if (choice >= 100 && choice < 105)
+            {
+                safe->metronomeSettings.preset = static_cast<engine::MetronomePreset>(choice - 100);
+                safe->applyMetronomeSettings(true);
+                safe->sequencer().triggerMetronomeAudition(true);
+            }
+            else if (choice >= 200 && choice < 204)
+            {
+                const auto [num, denom] = meters[static_cast<std::size_t>(choice - 200)].second;
+                safe->metronomeSettings.timeSigNum = num;
+                safe->metronomeSettings.timeSigDenom = denom;
+                safe->applyMetronomeSettings(true);
+            }
+            else if (choice >= 300 && choice < 307)
+            {
+                safe->metronomeSettings.gainDb = gains[static_cast<std::size_t>(choice - 300)];
+                safe->applyMetronomeSettings(true);
+            }
+            else if (choice >= 400)
+            {
+                safe->metronomeSettings.previewBus = choice - 400;
+                safe->applyMetronomeSettings(true);
+            }
+        });
+}
+
+void MainContentComponent::showPrecountMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Off", true, metronomeSettings.precountBars == 0);
+    menu.addItem(2, "1 Bar (-001)", true, metronomeSettings.precountBars == 1);
+    menu.addItem(3, "2 Bars (-002)", true, metronomeSettings.precountBars == 2);
+    menu.addSeparator();
+    menu.addItem(4, "Precount only when recording", true, !metronomeSettings.precountOnPlay);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&precountButton),
+        [safe = SafePointer(this)](int choice)
+        {
+            if (!safe || choice == 0)
+                return;
+            if (choice >= 1 && choice <= 3)
+                safe->metronomeSettings.precountBars = choice - 1;
+            else if (choice == 4)
+                safe->metronomeSettings.precountOnPlay = !safe->metronomeSettings.precountOnPlay;
+            safe->applyMetronomeSettings(true);
+        });
+}
+
+void MainContentComponent::showTempoMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Tap tempo... (Ctrl+F5)");
+    menu.addSeparator();
+    menu.addItem(2, "Reset to 130.0 BPM");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&bpm),
+        [safe = SafePointer(this)](int choice)
+        {
+            if (!safe)
+                return;
+            if (choice == 1)
+                safe->showTempoTapper();
+            else if (choice == 2)
+                safe->applyTappedBpm(130.0);
+        });
+}
+
+void MainContentComponent::showTempoTapper()
+{
+    releaseTypingKeys(true);
+    if (tempoTapperWindow)
+    {
+        tempoTapperWindow->component().setCurrentProjectBpm(project.bpm);
+        tempoTapperWindow->setVisible(true);
+        tempoTapperWindow->toFront(true);
+        tempoTapperWindow->component().grabKeyboardFocus();
+        return;
+    }
+
+    auto window = std::make_unique<TempoTapperWindow>(project.bpm);
+    window->setLookAndFeel(&theme);
+    window->setBackgroundColour(theme.colours().background);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+
+    auto& comp = window->component();
+    comp.onTapFeedback = [safe = SafePointer(this)](bool downbeat)
+    {
+        if (safe)
+            safe->sequencer().triggerMetronomeAudition(downbeat);
+    };
+    comp.onApplyBpm = [safe = SafePointer(this)](double newBpm)
+    {
+        if (safe)
+            safe->applyTappedBpm(newBpm);
+    };
+    comp.onSyncPhase = [safe = SafePointer(this)]
+    {
+        if (safe)
+            safe->sequencer().syncMetronomePhase();
+    };
+    comp.onNudgeChanged = [safe = SafePointer(this)](double factor)
+    {
+        if (safe)
+            safe->sequencer().setTempoNudge(factor);
+    };
+    window->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+    {
+        return safe != nullptr && safe->keyPressed(key);
+    };
+
+    tempoTapperWindow = std::move(window);
+    tempoTapperWindow->setVisible(true);
+    tempoTapperWindow->toFront(true);
+    tempoTapperWindow->component().grabKeyboardFocus();
+}
+
+void MainContentComponent::applyTappedBpm(double newBpm)
+{
+    const double clamped = std::clamp(newBpm, 20.0, 999.0);
+    for (const auto& clip : project.clips)
+        if (clip.isAudio() && toBeats(clip.start) + project.clipBeats(clip) * clamped / project.bpm > toBeats(timelineLimit))
+        {
+            setStatus("That tempo would extend audio past the Playlist limit.");
+            return;
+        }
+    project.bpm = clamped;
+    bpm.setValue(clamped, juce::dontSendNotification);
+    playlist.fit();
+    publishEdit();
 }
 
 void MainContentComponent::updateOutputVolume()
@@ -1122,6 +1389,15 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
         case Shortcut::midiMappings:
             if (firstMidiCommandPress(key.getKeyCode())) showMidiMappings();
             return true;
+        case Shortcut::metronome:
+            if (firstMidiCommandPress(key.getKeyCode())) toggleMetronome();
+            return true;
+        case Shortcut::precount:
+            if (firstMidiCommandPress(key.getKeyCode())) togglePrecount();
+            return true;
+        case Shortcut::tempoTapper:
+            if (firstMidiCommandPress(key.getKeyCode())) showTempoTapper();
+            return true;
         case Shortcut::count: break;
     }
     return false;
@@ -1138,6 +1414,8 @@ void MainContentComponent::refreshProject(int patternId, int channelId)
     selectedChannel = channel == project.channels.end() ? (project.channels.empty() ? -1 : 0)
                                                        : static_cast<int>(channel - project.channels.begin());
     bpm.setValue(project.bpm, juce::dontSendNotification);
+    if (tempoTapperWindow)
+        tempoTapperWindow->component().setCurrentProjectBpm(project.bpm);
     channelPicker.clear(juce::dontSendNotification);
     for (const auto& source : project.channels)
         channelPicker.addItem(source.name, channelPicker.getNumItems() + 1);
@@ -1161,6 +1439,11 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     browser.stopPreview();
     effectWindow.reset();
     hexionWindow.reset();
+    if (tempoTapperWindow)
+    {
+        tempoTapperWindow->setLookAndFeel(nullptr);
+        tempoTapperWindow.reset();
+    }
     pluginWindow.reset();
     editingPlugin.reset();
     project = std::move(next);

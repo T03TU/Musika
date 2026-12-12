@@ -10,7 +10,7 @@ public:
     enum class Icon
     {
         piano, inputSettings, record, midiLink, effects, track, routing,
-        play, pause, stop, patternMode, songMode, audioSettings, settings
+        play, pause, stop, patternMode, songMode, metronome, precount, tapTempo, audioSettings, settings
     };
 
     WorkspaceIconButton(const juce::String& name, Icon symbol) : TextButton(name), icon(symbol)
@@ -155,6 +155,36 @@ private:
                 g.fillRoundedRectangle(9.1f, 8.5f, 8.8f, 3.0f, 0.7f);
                 g.fillRoundedRectangle(6.7f, 13.4f, 7.4f, 3.0f, 0.7f);
                 break;
+
+            case Icon::metronome:
+            {
+                juce::Path body;
+                body.startNewSubPath(4.5f, 17.0f);
+                body.lineTo(7.8f, 3.0f);
+                body.lineTo(12.2f, 3.0f);
+                body.lineTo(15.5f, 17.0f);
+                body.closeSubPath();
+                g.strokePath(body, stroke);
+                g.drawLine(10.0f, 14.5f, 15.2f, 5.2f, weight);
+                g.fillEllipse(12.6f, 7.0f, 3.4f, 3.4f);
+                break;
+            }
+
+            case Icon::precount:
+            {
+                g.drawRoundedRectangle(1.8f, 3.0f, 16.4f, 14.0f, 2.4f, weight);
+                g.setFont(workspace::font(8.0f, juce::Font::bold));
+                g.drawText("321", 2, 3, 16, 14, juce::Justification::centred, false);
+                break;
+            }
+
+            case Icon::tapTempo:
+            {
+                g.drawEllipse(2.5f, 2.5f, 15.0f, 15.0f, weight);
+                g.drawEllipse(6.0f, 6.0f, 8.0f, 8.0f, 1.2f);
+                g.fillEllipse(8.5f, 8.5f, 3.0f, 3.0f);
+                break;
+            }
 
             case Icon::audioSettings:
             {

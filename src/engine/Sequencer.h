@@ -2,6 +2,7 @@
 
 #include "Project.h"
 #include "LiveMidi.h"
+#include "Metronome.h"
 #include <atomic>
 #include <bitset>
 
@@ -81,6 +82,15 @@ public:
     void seek(double beat, bool song) noexcept;
     void setSongMode(bool song) noexcept;
     void setOutputGain(float gain) noexcept;
+    void setMetronomeSettings(const MetronomeSettings& settings) noexcept;
+    MetronomeSettings getMetronomeSettings() const noexcept;
+    void setTempoNudge(double factor) noexcept;
+    void triggerMetronomeAudition(bool downbeat) noexcept;
+    void syncMetronomePhase() noexcept;
+    void setRenderMode(bool offline) noexcept;
+    void setRecordingArmed(bool armed) noexcept;
+    bool isInPrecount() const noexcept { return inPrecount.load(std::memory_order_acquire); }
+    double precountRemainingBeats() const noexcept { return precountRemaining.load(std::memory_order_acquire); }
     void render(float* const* output, int channels, int frames, double sampleRate, LiveMidi* live = nullptr) noexcept;
 
     bool isPlaying() const noexcept { return (command.load() & playingBit) != 0; }
@@ -118,9 +128,18 @@ private:
         double releaseSeconds {};
         std::uint32_t token {};
     };
+    struct MetronomeVoice
+    {
+        const Sample* sample {};
+        double position {};
+        double increment {};
+        float gain {};
+        bool active {};
+    };
     struct MixBlock;
 
     void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
+    void triggerMetronomeVoice(const Sample& sample, double sampleRate, bool downbeat) noexcept;
     void handleLive(const LiveMidiEvent&, double sampleRate) noexcept;
     void releaseLive(LiveVoice&) noexcept;
     std::uint32_t nextHexionNote() noexcept;
@@ -157,5 +176,33 @@ private:
     double liveTailSeconds {};
     unsigned recordingTake {};
     double recordingLoopOffset {}, recordingStart {};
+
+    MetronomeBank metronomeBank;
+    std::atomic<bool> metroEnabled { false };
+    std::atomic<int> metroPrecountBars { 0 };
+    std::atomic<bool> metroPrecountOnPlay { false };
+    std::atomic<int> metroPreset { static_cast<int>(MetronomePreset::tick) };
+    std::atomic<float> metroGainDb { 0.0f };
+    std::atomic<int> metroPreviewBus { 0 };
+    std::atomic<std::uint32_t> metroTimeSig { (4u << 16) | 4u };
+    std::atomic<double> tempoNudge { 1.0 };
+    std::atomic<bool> renderMode { false };
+    std::atomic<bool> recordingArmed { false };
+    std::atomic<std::uint32_t> auditionDownbeatPending { 0 };
+    std::atomic<std::uint32_t> auditionOffbeatPending { 0 };
+    std::atomic<std::uint32_t> syncPhaseSerial { 0 };
+    std::atomic<bool> inPrecount { false };
+    std::atomic<double> precountRemaining { 0.0 };
+
+    std::array<MetronomeVoice, 8> metronomeVoices {};
+    std::size_t nextMetronomeVoice {};
+    std::uint32_t lastSyncPhaseSerial {};
+    double syncPhaseOffset {};
+    std::int64_t metroLastBeatIndex { -1 };
+    double precountBeatsLeft {};
+    double precountElapsed {};
+    double precountNextClickBeat {};
+    int precountSubBeat {};
+    bool wasMetroEnabled {};
 };
 }
