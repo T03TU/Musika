@@ -190,6 +190,7 @@ void MainContentComponent::toggleRecording()
     recording.emplace(nextTake, project.channels[static_cast<std::size_t>(selectedChannel)].id,
                       workingPattern.length(), quantizeRecording ? piano.snap : 1);
     midi.setRecordingTake(nextTake);
+    sequencer().setRecordingArmed(true);
     recordNotes.setToggleState(true, juce::dontSendNotification);
     setStatus("Note recording armed. Press Play to start recording.");
 }
@@ -209,6 +210,7 @@ void MainContentComponent::finishRecording()
         return;
     auto& midi = audioEngine.getLiveMidi();
     midi.setRecordingTake(0);
+    sequencer().setRecordingArmed(false);
     drainRecording();
     recording->finish(midi.recordedThrough());
     const bool failed = recording->failed || midi.failedTake() == recording->id;

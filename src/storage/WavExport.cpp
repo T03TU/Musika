@@ -111,6 +111,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
     output.release();
 
     Sequencer sequencer;
+    sequencer.setRenderMode(true);
     sequencer.publish(offline, offline.patterns.front().id);
     sequencer.setSongMode(true);
     sequencer.togglePlay();
