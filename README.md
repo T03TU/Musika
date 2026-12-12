@@ -6,7 +6,7 @@ Musika is a Windows-first digital audio workstation for sample-based music. It u
 
 Run Setup on Windows 10 or 11 x64, then open **Musika** from the Start menu. See [GitHub Releases](https://github.com/T03TU/Musika/releases) for release notes and checksums.
 
-Free code signing for official releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+> **Note:** The current `0.5.0` installer is unsigned while Musika’s [SignPath Foundation](https://signpath.org/) open-source code-signing application is under review. See [Code signing policy](#code-signing-policy) below and verify the release checksum on [GitHub Releases](https://github.com/T03TU/Musika/releases).
 
 | Component | Implementation |
 | --- | --- |
@@ -50,7 +50,7 @@ Get-FileHash .\out\installer\Musika-0.5.0-Windows-x64-Setup.exe -Algorithm SHA25
 
 CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`. Local builds produce an unsigned setup executable.
 
-For official releases signed by **SignPath Foundation**, see the [automated SignPath release workflow guide](docs/SIGNPATH_RELEASE.md) (implemented in [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml)) or configure locally with `-DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON`:
+For signed official releases (once [SignPath Foundation](https://signpath.org/) approval is granted), see the [automated SignPath release workflow guide](docs/SIGNPATH_RELEASE.md) (implemented in [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml)) or configure locally with `-DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON`:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMUSIKA_BUILD_INSTALLER=ON -DMUSIKA_USE_SIGNPATH=ON -DMUSIKA_VERIFY_SIGNPATH=ON "-DMUSIKA_MAKENSIS=$nsis"
@@ -63,9 +63,9 @@ cmake --build build --config Release --target MusikaInstallerVerifySignPath
 
 ### Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Free code signing via [SignPath.io](https://signpath.io/) with a certificate by [SignPath Foundation](https://signpath.org/) is currently **pending open-source application approval** (the current `0.5.0` release is unsigned). Once approved, official releases will follow this policy:
 
-- **Signed artifacts:** Official release builds sign `Musika.exe`, `Uninstall.exe`, and `Musika-<version>-Windows-x64-Setup.exe`. Redistributable Microsoft Visual C++ runtime DLLs retain their upstream Microsoft signatures.
+- **Signed artifacts:** Signed release builds cover `Musika.exe`, `Uninstall.exe`, and `Musika-<version>-Windows-x64-Setup.exe`. Redistributable Microsoft Visual C++ runtime DLLs retain their upstream Microsoft signatures.
 - **Privacy:** Musika runs offline and does not transmit user data or telemetry.
 - **Approvals:** Build submissions and release signing approvals are restricted to the repository maintainer (`T03TU`).
 

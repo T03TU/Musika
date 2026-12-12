@@ -1,6 +1,8 @@
 # Automated SignPath Release Build
 
-Musika uses [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) to build, test, sign with [SignPath.io](https://signpath.io/), verify, and publish the Windows x64 installer when a version tag (`v*`) is pushed or when run manually via **Actions → Build and Sign Windows Installer → Run workflow**.
+> **Status:** SignPath Foundation open-source code signing is currently **pending application approval**. Until SignPath is approved and the repository secrets/variables below are configured, use **Actions → Build and Sign Windows Installer → Run workflow** with `sign_with_signpath: false` for unsigned CI verification builds.
+
+Musika’s [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) workflow is configured to build, test, sign with [SignPath.io](https://signpath.io/), verify, and publish the Windows x64 installer when a version tag (`v*`) is pushed or when run manually via **Actions → Build and Sign Windows Installer → Run workflow**.
 
 ## How the two-step signing pipeline works
 
