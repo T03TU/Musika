@@ -15,21 +15,23 @@ juce::String payloadKindToString(PayloadKind kind)
         case PayloadKind::instrument:  return "instrument";
         case PayloadKind::effect:      return "effect";
         case PayloadKind::pattern:     return "pattern";
-        case PayloadKind::preset:      return "preset";
-        case PayloadKind::projectFile: return "projectFile";
-        case PayloadKind::none:        break;
+        case PayloadKind::preset:         return "preset";
+        case PayloadKind::projectFile:    return "projectFile";
+        case PayloadKind::automationClip: return "automationClip";
+        case PayloadKind::none:           break;
     }
     return "none";
 }
 
 PayloadKind stringToPayloadKind(const juce::String& s)
 {
-    if (s == "audioFile")   return PayloadKind::audioFile;
-    if (s == "instrument")  return PayloadKind::instrument;
-    if (s == "effect")      return PayloadKind::effect;
-    if (s == "pattern")     return PayloadKind::pattern;
-    if (s == "preset")      return PayloadKind::preset;
-    if (s == "projectFile") return PayloadKind::projectFile;
+    if (s == "audioFile")      return PayloadKind::audioFile;
+    if (s == "instrument")     return PayloadKind::instrument;
+    if (s == "effect")         return PayloadKind::effect;
+    if (s == "pattern")        return PayloadKind::pattern;
+    if (s == "preset")         return PayloadKind::preset;
+    if (s == "projectFile")    return PayloadKind::projectFile;
+    if (s == "automationClip") return PayloadKind::automationClip;
     return PayloadKind::none;
 }
 
@@ -37,31 +39,35 @@ juce::String nodeKindToString(NodeKind kind)
 {
     switch (kind)
     {
-        case NodeKind::projectRoot:     return "projectRoot";
-        case NodeKind::historyItem:     return "historyItem";
-        case NodeKind::dawCategory:     return "dawCategory";
-        case NodeKind::recentFolder:    return "recentFolder";
-        case NodeKind::directoryFolder: return "directoryFolder";
-        case NodeKind::pluginEntry:     return "pluginEntry";
-        case NodeKind::pluginPreset:    return "pluginPreset";
-        case NodeKind::audioSample:     return "audioSample";
-        case NodeKind::projectFile:     return "projectFile";
-        case NodeKind::midiRouteItem:   return "midiRouteItem";
+        case NodeKind::projectRoot:        return "projectRoot";
+        case NodeKind::historyItem:        return "historyItem";
+        case NodeKind::dawCategory:        return "dawCategory";
+        case NodeKind::recentFolder:       return "recentFolder";
+        case NodeKind::directoryFolder:    return "directoryFolder";
+        case NodeKind::pluginEntry:        return "pluginEntry";
+        case NodeKind::pluginPreset:       return "pluginPreset";
+        case NodeKind::audioSample:        return "audioSample";
+        case NodeKind::projectFile:        return "projectFile";
+        case NodeKind::midiRouteItem:      return "midiRouteItem";
+        case NodeKind::automatableParam:   return "automatableParam";
+        case NodeKind::initializedControl: return "initializedControl";
     }
     return "audioSample";
 }
 
 NodeKind stringToNodeKind(const juce::String& s)
 {
-    if (s == "projectRoot")     return NodeKind::projectRoot;
-    if (s == "historyItem")     return NodeKind::historyItem;
-    if (s == "dawCategory")     return NodeKind::dawCategory;
-    if (s == "recentFolder")    return NodeKind::recentFolder;
-    if (s == "directoryFolder") return NodeKind::directoryFolder;
-    if (s == "pluginEntry")     return NodeKind::pluginEntry;
-    if (s == "pluginPreset")    return NodeKind::pluginPreset;
-    if (s == "projectFile")     return NodeKind::projectFile;
-    if (s == "midiRouteItem")   return NodeKind::midiRouteItem;
+    if (s == "projectRoot")        return NodeKind::projectRoot;
+    if (s == "historyItem")        return NodeKind::historyItem;
+    if (s == "dawCategory")        return NodeKind::dawCategory;
+    if (s == "recentFolder")       return NodeKind::recentFolder;
+    if (s == "directoryFolder")    return NodeKind::directoryFolder;
+    if (s == "pluginEntry")        return NodeKind::pluginEntry;
+    if (s == "pluginPreset")       return NodeKind::pluginPreset;
+    if (s == "projectFile")        return NodeKind::projectFile;
+    if (s == "midiRouteItem")      return NodeKind::midiRouteItem;
+    if (s == "automatableParam")   return NodeKind::automatableParam;
+    if (s == "initializedControl") return NodeKind::initializedControl;
     return NodeKind::audioSample;
 }
 
@@ -69,16 +75,18 @@ IconType iconForNodeKind(NodeKind kind)
 {
     switch (kind)
     {
-        case NodeKind::projectRoot:     return IconType::projectFolder;
-        case NodeKind::historyItem:     return IconType::undoArrow;
-        case NodeKind::dawCategory:     return IconType::folder;
-        case NodeKind::recentFolder:    return IconType::recentFolder;
-        case NodeKind::directoryFolder: return IconType::folder;
-        case NodeKind::pluginEntry:     return IconType::keys;
-        case NodeKind::pluginPreset:    return IconType::gear;
-        case NodeKind::audioSample:     return IconType::waveform;
-        case NodeKind::projectFile:     return IconType::projectFile;
-        case NodeKind::midiRouteItem:   return IconType::knob;
+        case NodeKind::projectRoot:        return IconType::projectFolder;
+        case NodeKind::historyItem:        return IconType::undoArrow;
+        case NodeKind::dawCategory:        return IconType::folder;
+        case NodeKind::recentFolder:       return IconType::recentFolder;
+        case NodeKind::directoryFolder:    return IconType::folder;
+        case NodeKind::pluginEntry:        return IconType::keys;
+        case NodeKind::pluginPreset:       return IconType::gear;
+        case NodeKind::audioSample:        return IconType::waveform;
+        case NodeKind::projectFile:        return IconType::projectFile;
+        case NodeKind::midiRouteItem:      return IconType::knob;
+        case NodeKind::automatableParam:   return IconType::knob;
+        case NodeKind::initializedControl: return IconType::knob;
     }
     return IconType::folder;
 }
@@ -304,9 +312,10 @@ juce::String DragPayload::toDragDescription() const
         case PayloadKind::instrument:  return "musika-instrument:" + value;
         case PayloadKind::effect:      return "musika-effect:" + value;
         case PayloadKind::pattern:     return "musika-pattern:" + value;
-        case PayloadKind::preset:      return "musika-preset:" + value;
-        case PayloadKind::projectFile: return "musika-project:" + value;
-        case PayloadKind::none:        break;
+        case PayloadKind::preset:         return "musika-preset:" + value;
+        case PayloadKind::projectFile:    return "musika-project:" + value;
+        case PayloadKind::automationClip: return "musika-automation:" + value;
+        case PayloadKind::none:           break;
     }
     return {};
 }
@@ -576,6 +585,7 @@ bool BrowserFilterPipeline::nodeAllowedInTab(const BrowserNode& node, const Brow
         case TabId::project:
             return node.kind == NodeKind::projectRoot || node.kind == NodeKind::historyItem
                 || node.kind == NodeKind::dawCategory || node.kind == NodeKind::midiRouteItem
+                || node.kind == NodeKind::automatableParam || node.kind == NodeKind::initializedControl
                 || node.kind == NodeKind::projectFile
                 || node.parentId.startsWith("current-project");
         case TabId::plugins:
@@ -804,8 +814,60 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
             };
             patternsNode.children.push_back(std::move(item));
         }
+
+        // Initialized controls folder under Current project -> Patterns
+        BrowserNode initFolder;
+        initFolder.id = "current-project/patterns/initialized-controls";
+        initFolder.parentId = patternsNode.id;
+        initFolder.label = "Initialized controls";
+        initFolder.lowerLabel = "initialized controls";
+        initFolder.kind = NodeKind::dawCategory;
+        initFolder.icon = IconType::knob;
+        initFolder.accent = AccentRole::amber;
+        initFolder.tags = { "Project", "Automation" };
+        initFolder.starred = state.isStarred(initFolder.id);
+        for (std::size_t idx = 0; idx < daw.project->initializedControls.size(); ++idx)
+        {
+            const auto& initCtrl = daw.project->initializedControls[idx];
+            const auto targetTitle = initCtrl.target.displayName.isNotEmpty()
+                ? initCtrl.target.displayName : ("Control " + juce::String(initCtrl.target.paramIndex));
+            BrowserNode item;
+            item.id = initFolder.id + "/" + juce::String(idx);
+            item.parentId = initFolder.id;
+            item.label = targetTitle + " (" + juce::String(static_cast<int>(std::llround(initCtrl.normalizedValue * 100.0))) + "%)";
+            item.lowerLabel = item.label.toLowerCase();
+            item.kind = NodeKind::initializedControl;
+            item.icon = IconType::knob;
+            item.accent = AccentRole::amber;
+            item.automationTarget = initCtrl.target;
+            item.tags = { "Project", "Automation" };
+            item.starred = state.isStarred(item.id);
+            item.metadata = {
+                targetTitle,
+                nowText,
+                "Initial value: " + juce::String(initCtrl.normalizedValue * 100.0, 1) + "%",
+                "DAW://ActiveSession/CurrentProject/Patterns/InitializedControls/" + targetTitle,
+                WatermarkType::projectTree,
+                std::nullopt
+            };
+            initFolder.children.push_back(std::move(item));
+        }
+        initFolder.metadata = {
+            "Initialized controls",
+            nowText,
+            juce::String(static_cast<int>(initFolder.children.size()))
+                + (initFolder.children.size() == 1 ? " Control" : " Controls"),
+            "DAW://ActiveSession/CurrentProject/Patterns/InitializedControls/",
+            WatermarkType::projectTree,
+            std::nullopt
+        };
+        patternsNode.children.push_back(std::move(initFolder));
     }
     currentProject.children.push_back(std::move(patternsNode));
+
+    const auto allAutomatableTargets = daw.project != nullptr
+        ? engine::listProjectAutomatableTargets(*daw.project)
+        : std::vector<engine::AutomatableParamDescriptor> {};
 
     // 1c. Effects
     BrowserNode effectsNode;
@@ -848,6 +910,38 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
                     WatermarkType::synthPlugin,
                     std::nullopt
                 };
+
+                for (const auto& desc : allAutomatableTargets)
+                {
+                    if ((desc.target.domain == engine::AutomationDomain::busEffect
+                         || desc.target.domain == engine::AutomationDomain::vst3Effect)
+                        && desc.target.objectId == b && desc.target.slotIndex == s)
+                    {
+                        BrowserNode paramNode;
+                        paramNode.id = item.id + "/p-" + juce::String(static_cast<int>(desc.target.domain))
+                            + "-" + juce::String(desc.target.paramIndex);
+                        paramNode.parentId = item.id;
+                        paramNode.label = desc.name;
+                        paramNode.lowerLabel = paramNode.label.toLowerCase();
+                        paramNode.kind = NodeKind::automatableParam;
+                        paramNode.icon = IconType::knob;
+                        paramNode.busIndex = b;
+                        paramNode.effectSlot = s;
+                        paramNode.automationTarget = desc.target;
+                        paramNode.tags = { "Project", "Effect", "Automation" };
+                        paramNode.starred = state.isStarred(paramNode.id);
+                        paramNode.metadata = {
+                            desc.target.displayName.isNotEmpty() ? desc.target.displayName : desc.name,
+                            nowText,
+                            slot.name + " Parameter",
+                            "DAW://ActiveSession/CurrentProject/Effects/" + busLabel + "/" + slot.name + "/" + desc.name,
+                            WatermarkType::synthPlugin,
+                            std::nullopt
+                        };
+                        item.children.push_back(std::move(paramNode));
+                    }
+                }
+
                 effectsNode.children.push_back(std::move(item));
             }
         }
@@ -883,19 +977,68 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
             item.label = ch.name;
             item.lowerLabel = item.label.toLowerCase();
             item.kind = NodeKind::dawCategory;
-            item.icon = ch.instrument.kind == engine::ProcessorKind::none ? IconType::waveform : IconType::keys;
+            item.icon = ch.isAutomation() ? IconType::knob
+                : ch.instrument.kind == engine::ProcessorKind::none ? IconType::waveform : IconType::keys;
+            if (ch.isAutomation())
+            {
+                item.accent = AccentRole::amber;
+                item.payload = { PayloadKind::automationClip, juce::String(ch.id) };
+                item.automationChannelId = ch.id;
+            }
             item.channelId = ch.id;
-            item.tags = { "Project", "Generator" };
+            item.tags = ch.isAutomation() ? juce::StringArray { "Project", "Generator", "Automation" }
+                                          : juce::StringArray { "Project", "Generator" };
             item.starred = state.isStarred(item.id);
             const auto routeName = ch.destination == 0 ? juce::String("Master") : ("Insert " + juce::String(ch.destination));
             item.metadata = {
                 ch.name,
                 nowText,
-                (ch.instrument.kind == engine::ProcessorKind::none ? "Sampler" : ch.instrument.name) + L" \u2022 " + routeName,
+                ch.isAutomation()
+                    ? (juce::String("Automation Clip (") + juce::String(static_cast<int>(ch.automation->targets.size())) + " targets)")
+                    : ((ch.instrument.kind == engine::ProcessorKind::none ? "Sampler" : ch.instrument.name) + L" \u2022 " + routeName),
                 ch.file != juce::File() ? ch.file.getFullPathName() : ("DAW://ActiveSession/CurrentProject/Generators/" + ch.name),
                 ch.instrument.kind == engine::ProcessorKind::none ? WatermarkType::audioWave : WatermarkType::synthPlugin,
                 std::nullopt
             };
+
+            if (!ch.isAutomation())
+            {
+                for (const auto& desc : allAutomatableTargets)
+                {
+                    const bool matchesChannel =
+                        (desc.target.domain == engine::AutomationDomain::channel
+                         || desc.target.domain == engine::AutomationDomain::sampler
+                         || desc.target.domain == engine::AutomationDomain::hexion
+                         || desc.target.domain == engine::AutomationDomain::vst3Instrument)
+                        && desc.target.objectId == ch.id;
+                    if (!matchesChannel)
+                        continue;
+
+                    BrowserNode paramNode;
+                    paramNode.id = item.id + "/p-" + juce::String(static_cast<int>(desc.target.domain))
+                        + "-" + juce::String(desc.target.paramIndex) + "-" + juce::String(desc.target.auxIndex);
+                    paramNode.parentId = item.id;
+                    paramNode.label = desc.target.domain == engine::AutomationDomain::channel
+                        ? ("Channel: " + desc.name) : desc.name;
+                    paramNode.lowerLabel = paramNode.label.toLowerCase();
+                    paramNode.kind = NodeKind::automatableParam;
+                    paramNode.icon = IconType::knob;
+                    paramNode.channelId = ch.id;
+                    paramNode.automationTarget = desc.target;
+                    paramNode.tags = { "Project", "Generator", "Automation" };
+                    paramNode.starred = state.isStarred(paramNode.id);
+                    paramNode.metadata = {
+                        desc.target.displayName.isNotEmpty() ? desc.target.displayName : desc.name,
+                        nowText,
+                        ch.name + " Automatable Parameter",
+                        "DAW://ActiveSession/CurrentProject/Generators/" + ch.name + "/" + paramNode.label,
+                        WatermarkType::synthPlugin,
+                        std::nullopt
+                    };
+                    item.children.push_back(std::move(paramNode));
+                }
+            }
+
             generatorsNode.children.push_back(std::move(item));
         }
     }
@@ -919,11 +1062,45 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
     remoteNode.kind = NodeKind::dawCategory;
     remoteNode.icon = IconType::knob;
     remoteNode.accent = AccentRole::coral;
-    remoteNode.tags = { "Project", "MIDI" };
+    remoteNode.tags = { "Project", "MIDI", "Automation" };
     remoteNode.starred = state.isStarred(remoteNode.id);
     int linkCount = 0;
     if (daw.project != nullptr)
     {
+        for (const auto& ch : daw.project->channels)
+        {
+            if (!ch.isAutomation())
+                continue;
+            for (std::size_t ti = 0; ti < ch.automation->targets.size(); ++ti)
+            {
+                const auto& tlink = ch.automation->targets[ti];
+                ++linkCount;
+                const auto targetLabel = tlink.target.displayName.isNotEmpty()
+                    ? tlink.target.displayName
+                    : ("Param " + juce::String(tlink.target.paramIndex));
+                BrowserNode item;
+                item.id = "current-project/remote-control/auto-" + juce::String(ch.id) + "-" + juce::String(ti);
+                item.parentId = remoteNode.id;
+                item.label = ch.name + " -> " + targetLabel;
+                item.lowerLabel = item.label.toLowerCase();
+                item.kind = NodeKind::midiRouteItem;
+                item.icon = IconType::knob;
+                item.accent = AccentRole::amber;
+                item.automationChannelId = ch.id;
+                item.automationTarget = tlink.target;
+                item.tags = { "Project", "Automation" };
+                item.starred = state.isStarred(item.id);
+                item.metadata = {
+                    item.label,
+                    nowText,
+                    "Automation Clip Link (Formula: " + tlink.formula + ")",
+                    "DAW://ActiveSession/CurrentProject/RemoteControl/Auto/" + ch.name,
+                    WatermarkType::projectTree,
+                    std::nullopt
+                };
+                remoteNode.children.push_back(std::move(item));
+            }
+        }
         for (std::size_t i = 0; i < daw.project->midiLinks.size(); ++i)
         {
             const auto& link = daw.project->midiLinks[i];

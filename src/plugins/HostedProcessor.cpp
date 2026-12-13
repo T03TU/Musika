@@ -4,6 +4,33 @@ namespace musika::plugins
 {
 using engine::ProcessorKind;
 
+class HostedProcessor::ParameterListener final : public juce::AudioProcessorParameter::Listener
+{
+public:
+    explicit ParameterListener(HostedProcessor& owner) noexcept : owner(owner) {}
+
+    void parameterValueChanged(int parameterIndex, float newValue) override
+    {
+        if (!owner.applyingAutomation.load(std::memory_order_acquire))
+        {
+            owner.lastTweakedParam.store(parameterIndex, std::memory_order_relaxed);
+            owner.lastTweakedVal.store(newValue, std::memory_order_relaxed);
+            owner.lastTweakedSeq.fetch_add(1, std::memory_order_release);
+        }
+    }
+
+    void parameterGestureChanged(int, bool) override {}
+
+private:
+    HostedProcessor& owner;
+};
+
+HostedProcessor::HostedProcessor(ProcessorKind kind)
+{
+    if (!engine::effectParameters(kind).empty())
+        builtIn = std::make_unique<EffectDSP>(kind);
+}
+
 std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::ProcessorSlot& slot,
                                                          PluginManager* manager, double rate, bool offline,
                                                          juce::String& error)
@@ -59,6 +86,15 @@ std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::Processor
         juce::MemoryBlock state;
         if (slot.state.isNotEmpty() && state.fromBase64Encoding(slot.state))
             plugin.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        runtime->paramListener = std::make_unique<ParameterListener>(*runtime);
+        const auto& params = plugin.getParameters();
+        runtime->cachedParams.reserve(static_cast<std::size_t>(params.size()));
+        for (auto* param : params)
+        {
+            runtime->cachedParams.push_back(param);
+            if (param != nullptr)
+                param->addListener(runtime->paramListener.get());
+        }
         runtime->midi.ensureSize(32768);
     }
     runtime->prepare(rate);
@@ -67,10 +103,21 @@ std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::Processor
 
 HostedProcessor::~HostedProcessor()
 {
-    if (instance != nullptr && preparedRate > 0.0)
+    if (instance != nullptr)
     {
-        instance->setPlayHead(nullptr);
-        instance->releaseResources();
+        if (paramListener != nullptr)
+        {
+            for (auto* param : cachedParams)
+                if (param != nullptr)
+                    param->removeListener(paramListener.get());
+            paramListener.reset();
+        }
+        cachedParams.clear();
+        if (preparedRate > 0.0)
+        {
+            instance->setPlayHead(nullptr);
+            instance->releaseResources();
+        }
     }
 }
 
@@ -114,8 +161,26 @@ void HostedProcessor::restoreState(const juce::String& encoded)
     if (instance && encoded.isNotEmpty() && state.fromBase64Encoding(encoded))
     {
         const juce::ScopedLock lock(configuration);
+        applyingAutomation.store(true, std::memory_order_release);
         instance->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        applyingAutomation.store(false, std::memory_order_release);
     }
+}
+
+void HostedProcessor::setAutomatedParameter(int paramIndex, float normalizedValue) noexcept
+{
+    if (paramIndex < 0 || static_cast<std::size_t>(paramIndex) >= cachedParams.size())
+        return;
+    auto* param = cachedParams[static_cast<std::size_t>(paramIndex)];
+    if (param == nullptr)
+        return;
+    const juce::ScopedTryLock lock(configuration);
+    if (!lock.isLocked())
+        return;
+    const float clamped = std::isfinite(normalizedValue) ? std::clamp(normalizedValue, 0.0f, 1.0f) : 0.0f;
+    applyingAutomation.store(true, std::memory_order_release);
+    param->setValue(clamped);
+    applyingAutomation.store(false, std::memory_order_release);
 }
 
 bool HostedProcessor::beginMidi(bool panic)

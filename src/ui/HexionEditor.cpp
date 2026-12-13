@@ -63,6 +63,25 @@ public:
 
 struct HexionEditor::Field
 {
+    struct RightClickHook final : juce::MouseListener
+    {
+        std::function<void(juce::Component&)> onPopup;
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && onPopup && e.eventComponent != nullptr)
+                onPopup(*e.eventComponent);
+        }
+    };
+
+    ~Field()
+    {
+        if (autoHook)
+        {
+            slider.removeMouseListener(autoHook.get());
+            name.removeMouseListener(autoHook.get());
+        }
+    }
+
     juce::Component body;
     juce::Label name;
     juce::Slider slider;
@@ -70,6 +89,8 @@ struct HexionEditor::Field
     juce::ToggleButton toggle;
     std::function<float()> get;
     std::function<void(float)> set;
+    std::optional<engine::AutomationTarget> autoTarget;
+    std::unique_ptr<RightClickHook> autoHook;
     int min {};
     enum { number, choice, binary } type {};
 
@@ -257,18 +278,76 @@ public:
         g.drawHorizontalLine(getHeight() / 2, 3.f, box.getRight() - 2);
         const auto position = box.reduced(5).getRelativePoint(editor.model.global[main::x], 1 - editor.model.global[main::y]);
         g.setColour(cyan); g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre(position));
+        if (editor.channelId > 0 && (editor.queryAutomatedValue || editor.flashState.target.has_value()))
+        {
+            const engine::AutomationTarget tx { engine::AutomationDomain::hexion, editor.channelId, -1,
+                                                 engine::AutomationParam::hxX, -1 };
+            const engine::AutomationTarget ty { engine::AutomationDomain::hexion, editor.channelId, -1,
+                                                 engine::AutomationParam::hxY, -1 };
+            const auto vx = editor.queryAutomatedValue ? editor.queryAutomatedValue(tx) : std::nullopt;
+            const auto vy = editor.queryAutomatedValue ? editor.queryAutomatedValue(ty) : std::nullopt;
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            if (vx || vy)
+            {
+                const float ax = static_cast<float>(vx.value_or(editor.model.global[main::x]));
+                const float ay = static_cast<float>(vy.value_or(editor.model.global[main::y]));
+                const auto modPos = box.reduced(5).getRelativePoint(ax, 1.0f - ay);
+                g.setColour(amber);
+                g.drawEllipse(juce::Rectangle<float>(10.0f, 10.0f).withCentre(modPos), 1.6f);
+            }
+            if (editor.flashState.isActiveFor(tx, nowMs) || editor.flashState.isActiveFor(ty, nowMs))
+            {
+                g.setColour(amber);
+                g.drawRoundedRectangle(box, 4.0f, 1.8f);
+            }
+        }
         g.setColour(dim); g.setFont(juce::FontOptions(10));
         g.drawText("X / Y", getLocalBounds().reduced(4), juce::Justification::bottomLeft);
     }
-    void mouseDown(const juce::MouseEvent& event) override { editor.beginGesture(); mouseDrag(event); }
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        if (event.mods.isPopupMenu())
+        {
+            if (editor.channelId <= 0 || (!editor.onCreateAutomationClip && !editor.onLinkToAutomationClip))
+                return;
+            const engine::AutomationTarget tx { engine::AutomationDomain::hexion, editor.channelId, -1,
+                                                 engine::AutomationParam::hxX, -1, "Hexion: X" };
+            const engine::AutomationTarget ty { engine::AutomationDomain::hexion, editor.channelId, -1,
+                                                 engine::AutomationParam::hxY, -1, "Hexion: Y" };
+            const auto clips = editor.listAutomationClips ? editor.listAutomationClips()
+                                                            : std::vector<std::pair<int, juce::String>> {};
+            juce::PopupMenu menu;
+            juce::PopupMenu subX, subY;
+            addAutomationMenuItems(subX, clips, 1001, 1100);
+            addAutomationMenuItems(subY, clips, 2001, 2100);
+            menu.addSubMenu("Mod X", subX);
+            menu.addSubMenu("Mod Y", subY);
+            juce::Component::SafePointer<HexionEditor> safeEd(&editor);
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+                [safeEd, tx, ty, clips](int choice)
+                {
+                    if (!safeEd || choice == 0)
+                        return;
+                    if (!handleAutomationMenuChoice(choice, tx, clips,
+                                                    safeEd->onCreateAutomationClip, safeEd->onLinkToAutomationClip, 1001, 1100))
+                        handleAutomationMenuChoice(choice, ty, clips,
+                                                   safeEd->onCreateAutomationClip, safeEd->onLinkToAutomationClip, 2001, 2100);
+                });
+            return;
+        }
+        editor.beginGesture();
+        mouseDrag(event);
+    }
     void mouseDrag(const juce::MouseEvent& event) override
     {
+        if (!editor.dragging)
+            return;
         const auto box = getLocalBounds().toFloat().reduced(6);
         editor.model.global[main::x] = std::clamp((event.position.x - box.getX()) / box.getWidth(), 0.f, 1.f);
         editor.model.global[main::y] = std::clamp(1 - (event.position.y - box.getY()) / box.getHeight(), 0.f, 1.f);
         editor.change(); editor.refreshFields(); repaint();
     }
-    void mouseUp(const juce::MouseEvent&) override { editor.finishGesture(); }
+    void mouseUp(const juce::MouseEvent&) override { if (editor.dragging) editor.finishGesture(); }
 
 private:
     HexionEditor& editor;
@@ -565,6 +644,66 @@ void HexionEditor::paint(juce::Graphics& graphics)
     graphics.fillAll(chassis);
 }
 
+void HexionEditor::paintOverChildren(juce::Graphics& g)
+{
+    if (channelId <= 0 || (!queryAutomatedValue && !flashState.target.has_value()))
+        return;
+
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    juce::Graphics::ScopedSaveState saved(g);
+    g.reduceClipRegion(viewport.getBounds());
+
+    for (const auto& fPtr : fields)
+    {
+        const auto& f = *fPtr;
+        if (!f.autoTarget || f.type != Field::number || !f.slider.isShowing())
+            continue;
+        auto target = *f.autoTarget;
+        target.objectId = channelId;
+        const auto v = queryAutomatedValue ? queryAutomatedValue(target) : std::nullopt;
+        const bool flash = flashState.isActiveFor(target, nowMs);
+        if (!v && !flash)
+            continue;
+        const auto r = getLocalArea(&f.body, f.slider.getBounds()).toFloat().withTrimmedRight(78.0f);
+        paintLinearAutomationIndicator(g, r, false, v, flash);
+    }
+}
+
+void HexionEditor::setChannelId(int id)
+{
+    if (channelId != id)
+    {
+        channelId = id;
+        rebuild();
+    }
+}
+
+void HexionEditor::animateTarget(const engine::AutomationTarget& target)
+{
+    if (target.domain != engine::AutomationDomain::hexion || target.objectId != channelId)
+        return;
+    flashState.trigger(target);
+    repaint();
+    pad->repaint();
+    juce::Timer::callAfterDelay(780, [safe = SafePointer(this)]
+    {
+        if (safe)
+        {
+            safe->repaint();
+            safe->pad->repaint();
+        }
+    });
+}
+
+void HexionEditor::repaintAutomationIndicators()
+{
+    if (queryAutomatedValue || flashState.target.has_value())
+    {
+        repaint();
+        pad->repaint();
+    }
+}
+
 void HexionEditor::handleNoteOn(juce::MidiKeyboardState*, int, int pitch, float velocity)
 {
     if (onPreview) onPreview(pitch, std::max(1, juce::roundToInt(127 * velocity)));
@@ -664,11 +803,55 @@ void HexionEditor::setModule(int index)
     rebuild();
 }
 
-HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<float()> get, std::function<void(float)> set)
+std::optional<engine::AutomationTarget> HexionEditor::targetForControl(int moduleIdx, int paneIdx, int controlIdx) const
+{
+    if (channelId <= 0)
+        return std::nullopt;
+    using namespace engine;
+    if (moduleIdx == 0)
+    {
+        switch (controlIdx)
+        {
+            case main::volume:      return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxVolume, -1, "Hexion: Volume" };
+            case main::pan:         return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxPan, -1, "Hexion: Pan" };
+            case main::globalPitch: return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxGlobalPitch, -1, "Hexion: Global pitch" };
+            case main::x:           return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxX, -1, "Hexion: X" };
+            case main::y:           return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxY, -1, "Hexion: Y" };
+            default: return std::nullopt;
+        }
+    }
+    if (moduleIdx >= 7 && moduleIdx <= 9 && (paneIdx == 0 || paneIdx == 1))
+    {
+        const int f = moduleIdx - 7;
+        const juce::String pfx = "Hexion: Filter " + juce::String(f + 1) + " ";
+        if (controlIdx == filt::cut)   return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxFiltCut, f, pfx + "Cutoff" };
+        if (controlIdx == filt::res)   return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxFiltRes, f, pfx + "Resonance" };
+        if (controlIdx == filt::drive) return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxFiltDrive, f, pfx + "Drive" };
+    }
+    if (moduleIdx == 10)
+    {
+        if (paneIdx == 0 && controlIdx == chorus::wet)
+            return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxChorusWet, 3, "Hexion: Chorus Wet" };
+        if (paneIdx >= 1 && paneIdx <= 3)
+        {
+            const int aux = 4 + (paneIdx - 1);
+            const juce::String pfx = "Hexion: Delay " + juce::String(paneIdx) + " ";
+            if (controlIdx == delay::wet)      return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxDelayWet, aux, pfx + "Wet" };
+            if (controlIdx == delay::feedback) return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxDelayFeedback, aux, pfx + "Feedback" };
+        }
+        if (paneIdx == 4 && controlIdx == room::wet)
+            return AutomationTarget { AutomationDomain::hexion, channelId, -1, AutomationParam::hxRoomWet, 7, "Hexion: Reverb Wet" };
+    }
+    return std::nullopt;
+}
+
+HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<float()> get, std::function<void(float)> set,
+                                         std::optional<engine::AutomationTarget> autoTarget)
 {
     auto result = std::make_unique<Field>();
     auto& f = *result;
     f.get = std::move(get); f.set = std::move(set);
+    f.autoTarget = std::move(autoTarget);
     f.body.addAndMakeVisible(f.name);
     const auto name = juce::String::fromUTF8(spec.name);
     label(f.name, name, 13, dim);
@@ -705,6 +888,20 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
         f.slider.onDragStart = [this] { beginGesture(); };
         f.slider.onDragEnd = [this] { finishGesture(); };
         f.slider.onValueChange = [this, &f] { f.set(static_cast<float>(f.slider.getValue())); change(); };
+        if (f.autoTarget)
+        {
+            f.autoHook = std::make_unique<Field::RightClickHook>();
+            const auto target = *f.autoTarget;
+            f.autoHook->onPopup = [this, target](juce::Component& anchor)
+            {
+                auto resolved = target;
+                resolved.objectId = channelId;
+                showTargetAutomationMenu(*this, anchor, resolved, onCreateAutomationClip,
+                                         onLinkToAutomationClip, listAutomationClips);
+            };
+            f.slider.addMouseListener(f.autoHook.get(), false);
+            f.name.addMouseListener(f.autoHook.get(), false);
+        }
     }
     f.update();
     page.addAndMakeVisible(f.body);
@@ -790,7 +987,8 @@ void HexionEditor::rebuild()
     const auto bind = [&](const auto& specs, auto& values, int first, int end)
     {
         for (int i = first; i < end; ++i)
-            field(specs[i], [&values, i] { return values[i]; }, [&values, i](float v) { values[i] = v; });
+            field(specs[i], [&values, i] { return values[i]; }, [&values, i](float v) { values[i] = v; },
+                  targetForControl(module, pane, i));
     };
     if (module == 0)
     {

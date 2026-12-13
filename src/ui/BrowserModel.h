@@ -26,7 +26,9 @@ enum class NodeKind
     pluginPreset,
     audioSample,
     projectFile,
-    midiRouteItem
+    midiRouteItem,
+    automatableParam,
+    initializedControl
 };
 
 enum class IconType
@@ -99,7 +101,8 @@ enum class PayloadKind
     effect,
     pattern,
     preset,
-    projectFile
+    projectFile,
+    automationClip
 };
 
 struct BuiltInGenerator
@@ -148,6 +151,8 @@ struct BrowserNode
     int channelId { 0 };
     int busIndex { -1 };
     int effectSlot { -1 };
+    int automationChannelId { 0 };
+    std::optional<engine::AutomationTarget> automationTarget;
     std::uint64_t historyRevision { 0 };
 
     InspectorMetadata metadata;

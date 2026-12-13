@@ -44,6 +44,8 @@ add_library(MusikaCore STATIC
     src/engine/LiveMidi.h
     src/engine/MidiScale.h
     src/engine/MidiMapping.h
+    src/engine/AutomationClip.cpp
+    src/engine/AutomationClip.h
     src/engine/Project.h
     src/engine/SamplerSettings.h
     src/engine/SamplerStretch.cpp
@@ -173,6 +175,9 @@ target_sources(Musika PRIVATE
     src/ui/HexionEditor.h
     src/ui/ChannelSamplerEditor.cpp
     src/ui/ChannelSamplerEditor.h
+    src/ui/AutomationClipEditor.cpp
+    src/ui/AutomationClipEditor.h
+    src/ui/AutomationUiHelper.h
     src/ui/PlaylistComponent.cpp
     src/ui/PlaylistComponent.h
 )
@@ -207,8 +212,10 @@ add_executable(MusikaTests
     tests/BrowserTests.cpp
     tests/AudioInputRecordingTests.cpp
     tests/ChannelSamplerTests.cpp
+    tests/AutomationClipTests.cpp
     src/ui/HexionEditor.cpp
     src/ui/ChannelSamplerEditor.cpp
+    src/ui/AutomationClipEditor.cpp
     src/ui/BrowserModel.cpp
     src/ui/BrowserThumbnails.cpp
     src/ui/BrowserPanel.cpp

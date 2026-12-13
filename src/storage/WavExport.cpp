@@ -25,9 +25,25 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
         end = std::max(end, toBeats(clip.start) + project.clipBeats(clip));
         if (clip.isAudio())
             usedAssets.insert(clip.assetId);
-        else
+        else if (clip.isPattern())
             usedPatterns.insert(clip.patternId);
     }
+
+    std::set<int> automatedHexionIds;
+    std::set<std::pair<int, int>> automatedBusEffects;
+    const auto trackAutomatedTarget = [&](const AutomationTarget& target)
+    {
+        if (target.domain == AutomationDomain::hexion)
+            automatedHexionIds.insert(target.objectId);
+        else if (target.domain == AutomationDomain::busEffect || target.domain == AutomationDomain::vst3Effect)
+            automatedBusEffects.insert({ target.objectId, target.slotIndex });
+    };
+    for (const auto& ch : project.channels)
+        if (ch.isAutomation())
+            for (const auto& link : ch.automation->targets)
+                trackAutomatedTarget(link.target);
+    for (const auto& ic : project.initializedControls)
+        trackAutomatedTarget(ic.target);
     for (const auto& channel : project.channels)
         if (target == channel.file)
             return juce::Result::fail("Choose an export file outside the source media.");
@@ -69,7 +85,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
         if (channel.instrument.kind != ProcessorKind::hexion)
             continue;
         channel.instrument.runtime.reset();
-        if (!usedHexion[i])
+        if (!usedHexion[i] && !automatedHexionIds.contains(channel.id))
             continue;
         if (cancel.stop_requested())
             return cancelled;
@@ -84,10 +100,14 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
     for (const auto& clip : offline.clips)
         end = std::max(end, toBeats(clip.start) + offline.clipBeats(clip));
 
-    for (auto& bus : offline.buses)
-        for (auto& slot : bus.effects)
+    for (int busIdx = 0; busIdx < static_cast<int>(offline.buses.size()); ++busIdx)
+    {
+        auto& bus = offline.buses[static_cast<std::size_t>(busIdx)];
+        for (int slotIdx = 0; slotIdx < static_cast<int>(bus.effects.size()); ++slotIdx)
         {
-            if (bus.bypassEffects || slot.bypass)
+            auto& slot = bus.effects[static_cast<std::size_t>(slotIdx)];
+            const bool automated = automatedBusEffects.contains({ busIdx, slotIdx });
+            if ((bus.bypassEffects || slot.bypass) && !automated)
             {
                 slot.runtime.reset();
                 continue;
@@ -100,6 +120,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
             else if (!slot.runtime || !slot.runtime->isOffline())
                 return juce::Result::fail("Load an offline instance of " + slot.name + " before exporting.");
         }
+    }
 
     const auto exactFrames = end * 60.0 / project.bpm * sampleRate;
     constexpr auto maxWavFrames = (0xffffffffu - 4096u) / 6u;

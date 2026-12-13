@@ -45,15 +45,25 @@ class WorkspaceSettingsPanel : public juce::Component
 public:
     std::function<void(int, std::optional<juce::Colour>)> onAppearanceChanged;
     std::function<void(const ShortcutKeys&)> onShortcutsChanged;
+    std::function<void(bool)> onAutoInitializeChanged;
 
-    WorkspaceSettingsPanel(int initialPreset, std::optional<juce::Colour> initialAccent, const ShortcutKeys& initialKeys)
+    WorkspaceSettingsPanel(int initialPreset, std::optional<juce::Colour> initialAccent,
+                           const ShortcutKeys& initialKeys, bool initialAutoInit)
         : customAccent(initialAccent), keys(initialKeys)
     {
         setLookAndFeel(&theme);
         for (auto* control : std::initializer_list<juce::Component*> {
              &appearanceTitle, &themeLabel, &presets, &accentLabel, &swatch, &accentField, &applyAccent,
-             &resetAccent, &shortcutsTitle, &restoreKeys, &message })
+             &resetAccent, &autoInitToggle, &shortcutsTitle, &restoreKeys, &message })
             addAndMakeVisible(*control);
+
+        autoInitToggle.setToggleState(initialAutoInit, juce::dontSendNotification);
+        autoInitToggle.setTooltip("Record an Initialized Control value when creating or linking an automation clip (disable for 'Don't initialize controls automatically').");
+        autoInitToggle.onClick = [this]
+        {
+            if (onAutoInitializeChanged)
+                onAutoInitializeChanged(autoInitToggle.getToggleState());
+        };
 
         appearanceTitle.setFont(workspace::font(19.0f, juce::Font::bold));
         shortcutsTitle.setFont(workspace::font(19.0f, juce::Font::bold));
@@ -114,7 +124,7 @@ public:
         updateAppearance(false);
         refreshBindings();
         setMessage("Select a shortcut to change it.");
-        setSize(640, 566);
+        setSize(640, 594);
     }
 
     ~WorkspaceSettingsPanel() override
@@ -128,7 +138,7 @@ public:
     {
         g.fillAll(theme.colours().background);
         g.setColour(theme.colours().line);
-        g.drawHorizontalLine(111, 18.0f, static_cast<float>(getWidth() - 18));
+        g.drawHorizontalLine(139, 18.0f, static_cast<float>(getWidth() - 18));
     }
 
     void resized() override
@@ -144,7 +154,9 @@ public:
         accentField.setBounds(row.removeFromLeft(87).reduced(3, 0));
         applyAccent.setBounds(row.removeFromLeft(72).reduced(3, 0));
         resetAccent.setBounds(row.removeFromLeft(94).reduced(3, 0));
-        area.removeFromTop(30);
+        area.removeFromTop(4);
+        autoInitToggle.setBounds(area.removeFromTop(26).reduced(0, 1));
+        area.removeFromTop(26);
 
         auto heading = area.removeFromTop(32);
         restoreKeys.setBounds(heading.removeFromRight(120).reduced(2, 2));
@@ -238,6 +250,7 @@ private:
     juce::ComboBox presets;
     juce::TextEditor accentField;
     juce::TextButton applyAccent { "Apply" }, resetAccent { "Use preset" }, restoreKeys { "Restore defaults" };
+    juce::ToggleButton autoInitToggle { "Auto-initialize controls when creating or linking automation" };
     std::array<juce::Label, shortcutDefinitions.size()> labels;
     std::array<BindingButton, shortcutDefinitions.size()> bindings;
 };
@@ -267,6 +280,8 @@ void MainContentComponent::loadWorkspaceSettings()
         outputVolume.setValue(savedVolume, juce::dontSendNotification);
     activeNoteControl = settings->getBoolAttribute("notePan")
         ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity;
+    autoInitializeControls = settings->getBoolAttribute("autoInitializeControls", true);
+    project.autoInitializeControls = autoInitializeControls;
     if (const auto* input = settings->getChildByName("midiInput"))
     {
         typingOctave = juce::jlimit(2, 8, input->getIntAttribute("octave", 4));
@@ -365,6 +380,7 @@ void MainContentComponent::saveWorkspaceSettings()
     settings.setAttribute("noteLane", noteControlsExpanded);
     settings.setAttribute("notePan", activeNoteControl == PianoRollComponent::NoteControl::pan);
     settings.setAttribute("outputVolume", outputVolume.getValue());
+    settings.setAttribute("autoInitializeControls", autoInitializeControls);
     auto* input = settings.createNewChildElement("midiInput");
     input->setAttribute("octave", typingOctave);
     input->setAttribute("velocity", typingVelocity);
@@ -623,7 +639,7 @@ void MainContentComponent::showSettings(SettingsPage page)
         return;
     }
 
-    auto settings = std::make_unique<WorkspaceSettingsPanel>(themePreset, customAccent, keyBindings);
+    auto settings = std::make_unique<WorkspaceSettingsPanel>(themePreset, customAccent, keyBindings, autoInitializeControls);
     settings->onAppearanceChanged = [safe = SafePointer(this)](int preset, std::optional<juce::Colour> accent)
     {
         if (safe)
@@ -640,6 +656,16 @@ void MainContentComponent::showSettings(SettingsPage page)
         {
             safe->keyBindings = keys;
             safe->saveWorkspaceSettings();
+        }
+    };
+    settings->onAutoInitializeChanged = [safe = SafePointer(this)](bool enabled)
+    {
+        if (safe)
+        {
+            safe->autoInitializeControls = enabled;
+            safe->project.autoInitializeControls = enabled;
+            safe->saveWorkspaceSettings();
+            safe->publishEdit(false);
         }
     };
 

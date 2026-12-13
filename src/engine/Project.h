@@ -4,9 +4,12 @@
 #include "EffectParameters.h"
 #include "MidiMapping.h"
 #include "SamplerSettings.h"
+#include "AutomationClip.h"
 #include "../hexion/Patch.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -84,12 +87,19 @@ struct SamplerChannel
     SamplerSettings sampler;
     std::shared_ptr<const Sample> cachedSample;
     std::shared_ptr<StreamSource> diskStream;
+    std::optional<AutomationClipData> automation;
+
+    bool isAutomation() const noexcept
+    {
+        return instrument.kind == ProcessorKind::automation && automation.has_value();
+    }
 
     bool operator==(const SamplerChannel& other) const
     {
         return id == other.id && file == other.file && sample == other.sample
             && name == other.name && mix == other.mix && destination == other.destination
-            && instrument == other.instrument && sampler == other.sampler;
+            && instrument == other.instrument && sampler == other.sampler
+            && automation == other.automation;
     }
 };
 
@@ -125,9 +135,14 @@ struct Clip
     int destination {};
     juce::int64 fadeInOffset {};
     juce::int64 fadeOutOffset {};
+    int automationChannelId {};
+    Tick automationStart {};
+    Tick automationLength {};
 
     bool operator==(const Clip&) const = default;
     bool isAudio() const noexcept { return assetId != 0; }
+    bool isAutomation() const noexcept { return automationChannelId != 0; }
+    bool isPattern() const noexcept { return !isAudio() && !isAutomation() && patternId != 0; }
 };
 
 struct Send
@@ -208,6 +223,8 @@ struct Project
     std::vector<Bus> buses = std::vector<Bus>(defaultBusCount);
     std::vector<MidiRoute> midiRoutes;
     std::vector<MidiLink> midiLinks;
+    std::vector<InitializedControl> initializedControls;
+    bool autoInitializeControls { true };
     juce::StringArray lanes { "Lane 1", "Lane 2", "Lane 3", "Lane 4", "Lane 5", "Lane 6" };
 
     int addChannel(const juce::String& name, const juce::File& file, std::shared_ptr<const Sample> sample)
@@ -216,6 +233,179 @@ struct Project
         for (auto& pattern : patterns)
             pattern.data.addChannel(name);
         return static_cast<int>(channels.size()) - 1;
+    }
+
+    const SamplerChannel* findChannel(int id) const noexcept
+    {
+        const auto found = std::find_if(channels.begin(), channels.end(), [id](const auto& ch) { return ch.id == id; });
+        return found == channels.end() ? nullptr : &*found;
+    }
+
+    SamplerChannel* findChannel(int id) noexcept
+    {
+        const auto found = std::find_if(channels.begin(), channels.end(), [id](const auto& ch) { return ch.id == id; });
+        return found == channels.end() ? nullptr : &*found;
+    }
+
+    const SamplerChannel* findAutomationChannel(int id) const noexcept
+    {
+        const auto* ch = findChannel(id);
+        return (ch != nullptr && ch->isAutomation()) ? ch : nullptr;
+    }
+
+    SamplerChannel* findAutomationChannel(int id) noexcept
+    {
+        auto* ch = findChannel(id);
+        return (ch != nullptr && ch->isAutomation()) ? ch : nullptr;
+    }
+
+    int addAutomationChannel(const juce::String& name, AutomationClipData data = {})
+    {
+        if (channels.size() >= maxChannels)
+            return -1;
+        if (data.lengthTicks <= 0)
+            data.lengthTicks = 4 * ticksPerBar;
+        SamplerChannel channel;
+        channel.id = nextId(channels);
+        channel.name = name;
+        channel.mix = { 0.8f };
+        channel.destination = 0;
+        channel.instrument.kind = ProcessorKind::automation;
+        channel.instrument.name = name;
+        channel.automation = std::move(data);
+        channels.push_back(std::move(channel));
+        for (auto& pattern : patterns)
+            pattern.data.addChannel(name);
+        return static_cast<int>(channels.size()) - 1;
+    }
+
+    bool placeAutomationClip(int channelId, int lane, Tick start, Tick length = 0, Tick sourceStart = 0)
+    {
+        const auto* ch = findAutomationChannel(channelId);
+        if (ch == nullptr || !juce::isPositiveAndBelow(lane, lanes.size()) || start < 0 || sourceStart < 0
+            || clips.size() >= maxClips)
+            return false;
+        const Tick resolvedLength = length > 0 ? length : ch->automation->lengthTicks;
+        if (resolvedLength <= 0 || start > timelineLimit - resolvedLength)
+            return false;
+        Clip clip;
+        clip.id = nextId(clips);
+        clip.lane = lane;
+        clip.start = start;
+        clip.automationChannelId = channelId;
+        clip.automationStart = sourceStart;
+        clip.automationLength = resolvedLength;
+        clips.push_back(clip);
+        return true;
+    }
+
+    bool splitAutomationClip(int clipId, Tick at)
+    {
+        const auto target = std::find_if(clips.begin(), clips.end(), [clipId](const auto& clip) { return clip.id == clipId; });
+        if (target == clips.end() || !target->isAutomation() || at <= target->start || target->automationLength <= 1
+            || clips.size() >= maxClips)
+            return false;
+        const Tick leftLength = at - target->start;
+        if (leftLength >= target->automationLength)
+            return false;
+        const Tick rightLength = target->automationLength - leftLength;
+        auto right = *target;
+        right.id = nextId(clips);
+        right.start = at;
+        right.automationStart += leftLength;
+        right.automationLength = rightLength;
+        target->automationLength = leftLength;
+        clips.push_back(right);
+        return true;
+    }
+
+    bool makeAutomationClipUnique(int clipId)
+    {
+        const auto clipIt = std::find_if(clips.begin(), clips.end(), [clipId](const auto& clip) { return clip.id == clipId; });
+        if (clipIt == clips.end() || !clipIt->isAutomation())
+            return false;
+        const auto* srcChannel = findAutomationChannel(clipIt->automationChannelId);
+        if (srcChannel == nullptr || channels.size() >= maxChannels)
+            return false;
+        const std::size_t clipIdx = static_cast<std::size_t>(clipIt - clips.begin());
+        const auto srcName = srcChannel->name;
+        const auto srcMix = srcChannel->mix;
+        const int srcDestination = srcChannel->destination;
+        auto clonedData = *srcChannel->automation;
+        clonedData.targets.clear(); // Invariant #4: clear targets on unique clone
+        const int newIndex = addAutomationChannel(srcName.substring(0, 75) + " copy", std::move(clonedData));
+        if (newIndex < 0)
+            return false;
+        auto& newChannel = channels[static_cast<std::size_t>(newIndex)];
+        newChannel.mix = srcMix;
+        newChannel.destination = srcDestination;
+        clips[clipIdx].automationChannelId = newChannel.id;
+        return true;
+    }
+
+    bool removeChannel(int channelId)
+    {
+        const auto found = std::find_if(channels.begin(), channels.end(), [channelId](const auto& ch) { return ch.id == channelId; });
+        if (found == channels.end())
+            return false;
+        const auto index = static_cast<std::size_t>(found - channels.begin());
+        channels.erase(found);
+        for (auto& pattern : patterns)
+        {
+            auto& rows = pattern.data.getChannels();
+            if (index < rows.size())
+                rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(index));
+        }
+        std::erase_if(clips, [channelId](const auto& clip) { return clip.automationChannelId == channelId; });
+        std::erase_if(midiRoutes, [channelId](const auto& route) { return route.target == channelId; });
+        std::erase_if(midiLinks, [channelId](const auto& link)
+        {
+            return link.parameter != MidiParameter::masterGain && link.target == channelId;
+        });
+        for (auto& ch : channels)
+        {
+            if (!ch.automation)
+                continue;
+            std::erase_if(ch.automation->targets, [channelId](const auto& link)
+            {
+                const auto d = link.target.domain;
+                return (d == AutomationDomain::channel || d == AutomationDomain::sampler
+                        || d == AutomationDomain::hexion || d == AutomationDomain::vst3Instrument)
+                    && link.target.objectId == channelId;
+            });
+        }
+        // Invariant #6: preserve initializedControls when removing a channel/automation clip
+        return true;
+    }
+
+    const InitializedControl* findInitializedControl(const AutomationTarget& target) const noexcept
+    {
+        const auto found = std::find_if(initializedControls.begin(), initializedControls.end(),
+                                        [&target](const auto& entry) { return entry.target.matchesTarget(target); });
+        return found == initializedControls.end() ? nullptr : &*found;
+    }
+
+    void setInitializedControl(const AutomationTarget& target, double normalizedValue)
+    {
+        const double clamped = std::isfinite(normalizedValue) ? std::clamp(normalizedValue, 0.0, 1.0) : 0.0;
+        const auto found = std::find_if(initializedControls.begin(), initializedControls.end(),
+                                        [&target](const auto& entry) { return entry.target.matchesTarget(target); });
+        if (found != initializedControls.end())
+        {
+            found->normalizedValue = clamped;
+            if (target.displayName.isNotEmpty())
+                found->target.displayName = target.displayName;
+        }
+        else if (initializedControls.size() < maxInitializedControls)
+            initializedControls.push_back({ target, clamped });
+    }
+
+    bool removeInitializedControl(const AutomationTarget& target)
+    {
+        return std::erase_if(initializedControls, [&target](const auto& entry)
+        {
+            return entry.target.matchesTarget(target);
+        }) != 0;
     }
 
     const NamedPattern* findPattern(int id) const noexcept
@@ -349,6 +539,8 @@ struct Project
             if (const auto* asset = findAsset(clip.assetId); asset != nullptr && asset->sampleRate > 0.0)
                 return static_cast<double>(clip.sourceLength) / asset->sampleRate * bpm / 60.0 * samplerTimeScale(*asset);
         }
+        else if (clip.isAutomation())
+            return toBeats(std::max<Tick>(0, clip.automationLength));
         else if (const auto* pattern = findPattern(clip.patternId))
             return toBeats(pattern->data.length());
         return 0.0;
