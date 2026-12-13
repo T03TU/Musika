@@ -336,6 +336,20 @@ void MainContentComponent::loadWorkspaceSettings()
         metronomeSettings.timeSigNum = num;
         metronomeSettings.timeSigDenom = denom;
     }
+
+    if (const auto* audio = settings->getChildByName("audio"))
+    {
+        const int modeIdx = juce::jlimit(0, 2, audio->getIntAttribute("playbackTrackingMode",
+                                         static_cast<int>(engine::PlaybackTrackingMode::hybrid)));
+        audioEngine.setPlaybackTrackingMode(static_cast<engine::PlaybackTrackingMode>(modeIdx));
+        if (const auto* deviceSetup = audio->getChildByName("DEVICESETUP"))
+        {
+            auto& dm = audioEngine.getDeviceManager();
+            const auto err = dm.initialise(2, 2, deviceSetup, true);
+            if (err.isNotEmpty() || dm.getCurrentAudioDevice() == nullptr)
+                dm.initialiseWithDefaultDevices(0, 2);
+        }
+    }
 }
 
 void MainContentComponent::saveWorkspaceSettings()
@@ -388,6 +402,11 @@ void MainContentComponent::saveWorkspaceSettings()
     metro->setAttribute("timeSigNum", metronomeSettings.timeSigNum);
     metro->setAttribute("timeSigDenom", metronomeSettings.timeSigDenom);
 
+    auto* audio = settings.createNewChildElement("audio");
+    audio->setAttribute("playbackTrackingMode", static_cast<int>(audioEngine.getPlaybackTrackingMode()));
+    if (auto deviceXml = audioEngine.getDeviceManager().createStateXml())
+        audio->addChildElement(deviceXml.release());
+
     const auto file = libraryConfig().getSiblingFile("workspace.xml");
     if (file.getParentDirectory().createDirectory().failed() || !settings.writeTo(file))
         setStatus("Could not save workspace settings.");
@@ -420,21 +439,27 @@ void MainContentComponent::applyWorkspaceTheme()
 
 namespace
 {
-class AudioSettingsPanel final : public juce::Component
+class AudioSettingsPanel final : public juce::Component,
+                                 private juce::ChangeListener
 {
 public:
-    AudioSettingsPanel(juce::AudioDeviceManager& manager,
+    AudioSettingsPanel(engine::AudioEngine& engine,
                        int busCount,
                        engine::MetronomeSettings initial,
-                       std::function<void(const engine::MetronomeSettings&)> onChanged)
-        : deviceSelector(manager, 0, 0, 1, 2, false, false, true, false),
+                       std::function<void(const engine::MetronomeSettings&)> onChanged,
+                       std::function<void()> onTrackingChanged)
+        : audioEngine(engine),
+          deviceSelector(engine.getDeviceManager(), 0, engine::maxInputChannels, 1, 2, false, false, true, false),
           settings(initial),
-          changed(std::move(onChanged))
+          changed(std::move(onChanged)),
+          trackingChanged(std::move(onTrackingChanged))
     {
+        audioEngine.getDeviceManager().addChangeListener(this);
         addAndMakeVisible(deviceSelector);
         for (auto* c : std::initializer_list<juce::Component*> {
              &sectionTitle, &previewLabel, &previewBox, &presetLabel, &presetBox,
-             &gainLabel, &gainSlider, &meterLabel, &meterBox })
+             &gainLabel, &gainSlider, &meterLabel, &meterBox,
+             &latencyTitle, &trackingLabel, &trackingBox, &latencyReadout })
             addAndMakeVisible(*c);
 
         sectionTitle.setText("Metronome & Preview Mixer Routing", juce::dontSendNotification);
@@ -495,12 +520,38 @@ public:
             }
             if (changed) changed(settings);
         };
+
+        latencyTitle.setText("Playback Tracking & Latency", juce::dontSendNotification);
+        latencyTitle.setFont(workspace::font(15.0f, juce::Font::bold));
+        trackingLabel.setText("Playback tracking", juce::dontSendNotification);
+        trackingBox.addItem("Driver", 1);
+        trackingBox.addItem("Hybrid", 2);
+        trackingBox.addItem("Mixer", 3);
+        trackingBox.setSelectedId(static_cast<int>(audioEngine.getPlaybackTrackingMode()) + 1, juce::dontSendNotification);
+        trackingBox.onChange = [this]
+        {
+            const int id = trackingBox.getSelectedId();
+            if (id < 1 || id > 3)
+                return;
+            audioEngine.setPlaybackTrackingMode(static_cast<engine::PlaybackTrackingMode>(id - 1));
+            updateLatencyReadout();
+            if (trackingChanged) trackingChanged();
+        };
+        latencyReadout.setFont(workspace::font(12.0f));
+        updateLatencyReadout();
+    }
+
+    ~AudioSettingsPanel() override
+    {
+        audioEngine.getDeviceManager().removeChangeListener(this);
     }
 
     void resized() override
     {
         auto area = getLocalBounds().reduced(10);
-        auto metro = area.removeFromBottom(142);
+        auto latencySection = area.removeFromBottom(82);
+        area.removeFromBottom(6);
+        auto metro = area.removeFromBottom(100);
         deviceSelector.setBounds(area);
 
         sectionTitle.setBounds(metro.removeFromTop(26));
@@ -517,15 +568,46 @@ public:
         row2.removeFromLeft(16);
         meterLabel.setBounds(row2.removeFromLeft(95));
         meterBox.setBounds(row2);
+
+        latencyTitle.setBounds(latencySection.removeFromTop(26));
+        auto row3 = latencySection.removeFromTop(32).reduced(0, 2);
+        trackingLabel.setBounds(row3.removeFromLeft(155));
+        trackingBox.setBounds(row3.removeFromLeft(140));
+        latencyReadout.setBounds(latencySection.removeFromTop(22));
     }
 
 private:
+    void changeListenerCallback(juce::ChangeBroadcaster*) override
+    {
+        updateLatencyReadout();
+    }
+
+    void updateLatencyReadout()
+    {
+        const auto info = audioEngine.getLatencyInfo();
+        const double sr = std::max(1.0, info.sampleRate);
+        const double rtlMs = static_cast<double>(info.rtlSamples) * 1000.0 / sr;
+        juce::String text;
+        text << "Rate: " << juce::String(info.sampleRate / 1000.0, 1) << " kHz"
+             << "  |  Buffer: " << info.bufferSizeSamples << " smp"
+             << "  |  In: " << info.inputLatencySamples << " smp"
+             << "  |  Out: " << info.outputLatencySamples << " smp"
+             << "  |  RTL: " << info.rtlSamples << " smp (" << juce::String(rtlMs, 1) << " ms)";
+        if (!info.driverReportedLatency)
+            text << " [est]";
+        latencyReadout.setText(text, juce::dontSendNotification);
+    }
+
+    engine::AudioEngine& audioEngine;
     juce::AudioDeviceSelectorComponent deviceSelector;
     engine::MetronomeSettings settings;
     std::function<void(const engine::MetronomeSettings&)> changed;
+    std::function<void()> trackingChanged;
     juce::Label sectionTitle, previewLabel, presetLabel, gainLabel, meterLabel;
     juce::ComboBox previewBox, presetBox, meterBox;
     juce::Slider gainSlider;
+    juce::Label latencyTitle, trackingLabel, latencyReadout;
+    juce::ComboBox trackingBox;
 };
 } // namespace
 
@@ -565,7 +647,7 @@ void MainContentComponent::showSettings(SettingsPage page)
     const auto colour = theme.colours().background;
     tabs->addTab("Workspace", colour, settings.release(), true);
     tabs->addTab("Audio", colour, new AudioSettingsPanel(
-        audioEngine.getDeviceManager(),
+        audioEngine,
         static_cast<int>(project.buses.size()),
         metronomeSettings,
         [safe = SafePointer(this)](const engine::MetronomeSettings& updated)
@@ -575,6 +657,11 @@ void MainContentComponent::showSettings(SettingsPage page)
                 safe->metronomeSettings = updated;
                 safe->applyMetronomeSettings(true);
             }
+        },
+        [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->saveWorkspaceSettings();
         }), true);
     tabs->addTab("MIDI", colour, new MidiSettingsPanel(audioEngine.getLiveMidi(), [safe = SafePointer(this)]
     {
@@ -582,7 +669,7 @@ void MainContentComponent::showSettings(SettingsPage page)
             safe->saveWorkspaceSettings();
     }), true);
     tabs->setCurrentTabIndex(index);
-    tabs->setSize(658, 610);
+    tabs->setSize(658, 680);
 
     juce::DialogWindow::LaunchOptions dialog;
     dialog.dialogTitle = "Settings";

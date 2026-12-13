@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "ChordPresets.h"
+#include "../engine/StreamSource.h"
 #include <MusikaBranding.h>
 #include <algorithm>
 #include <cmath>
@@ -111,7 +112,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlistView.onScroll = [this] { playlist.repaint(); };
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
-        &browser, &librarySplitter, &editorsWorkspace, &fileButton, &playButton, &stopButton, &modeButton,
+        &browser, &librarySplitter, &editorsWorkspace, &fileButton, &playButton, &stopButton, &recordAudio, &modeButton,
         &metronomeButton, &precountButton, &tapTempoButton,
         &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
         &typingPiano, &typingOptions, &midiActivity, &recordNotes, &midiMappings,
@@ -161,23 +162,71 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         else
         {
             if (sequencer().isPlaying())
+            {
                 finishRecording();
+                if (audioEngine.getAudioRecorder().isRecording())
+                    stopAudioRecordingSession();
+            }
             disarmStepEntry();
+            const bool starting = !sequencer().isPlaying();
+            if (starting && recordAudio.getToggleState() && !audioEngine.getAudioRecorder().isRecording())
+            {
+                startAudioRecordingSession();
+                if (!audioEngine.getAudioRecorder().isRecording())
+                    return;
+            }
             sequencer().togglePlay();
         }
     };
     stopButton.onClick = [this]
     {
         finishRecording();
+        if (audioEngine.getAudioRecorder().isRecording())
+            stopAudioRecordingSession();
         audioEngine.getLiveMidi().reset();
         if (stepEntry.isArmed())
             seekStepEntry(0);
         sequencer().stop();
         browser.stopPreview();
     };
+    recordAudio.setTooltip("Record armed mixer tracks to Playlist audio");
+    recordAudio.onClick = [this]
+    {
+        const bool next = !recordAudio.getToggleState();
+        if (next)
+        {
+            const bool anyArmed = std::any_of(project.buses.begin() + 1, project.buses.end(),
+                [](const Bus& b)
+                {
+                    return b.inputBinding.recordArmed
+                        && (b.inputBinding.pickup != RecordingPickup::ext || b.inputBinding.hasExternalInput());
+                });
+            if (!anyArmed)
+            {
+                setStatus("Arm an insert track with an input or wet pickup to record audio.");
+                recordAudio.setToggleState(false, juce::dontSendNotification);
+                return;
+            }
+            recordAudio.setToggleState(true, juce::dontSendNotification);
+            if (sequencer().isPlaying())
+                startAudioRecordingSession();
+            else
+                setStatus("Audio recording armed. Press Play to record.");
+        }
+        else
+        {
+            recordAudio.setToggleState(false, juce::dontSendNotification);
+            if (audioEngine.getAudioRecorder().isRecording())
+                stopAudioRecordingSession();
+            else
+                setStatus("Audio recording disarmed.");
+        }
+    };
     modeButton.onClick = [this]
     {
         finishRecording();
+        if (audioEngine.getAudioRecorder().isRecording())
+            stopAudioRecordingSession();
         disarmStepEntry();
         sequencer().setSongMode(!sequencer().isSongMode());
         updateTransport();
@@ -521,6 +570,9 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     replaceProject({});
     sequencer().setSongMode(true);
     updateWorkspaceNavigation();
+    audioEngine.getDeviceManager().addChangeListener(this);
+    mixer.setAvailableInputs(audioEngine.getAvailableInputChannels());
+    mixer.setSampleRate(deviceRate());
     juce::Desktop::getInstance().addFocusChangeListener(this);
     startTimerHz(30);
 }
@@ -528,6 +580,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    audioEngine.getDeviceManager().removeChangeListener(this);
+    if (audioEngine.getAudioRecorder().isRecording())
+    {
+        sequencer().endAudioRecording();
+        audioEngine.getAudioRecorder().stopSession({});
+    }
     if (auto* window = settingsWindow.getComponent())
     {
         window->setContentOwned(nullptr, false);
@@ -695,6 +753,9 @@ void MainContentComponent::timerCallback()
     drainRecording();
     if (recording && audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr)
         finishRecording();
+    if (audioEngine.getAudioRecorder().isRecording()
+        && (!sequencer().isPlaying() || audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr))
+        stopAudioRecordingSession();
     if (stepEntry.isArmed() && (sequencer().isPlaying() || sequencer().isSongMode() || !piano.isShowing()))
         disarmStepEntry();
     if (piano.isEditing() && !stepEntry.pending().empty())
@@ -737,6 +798,157 @@ void MainContentComponent::timerCallback()
     lastUnderruns = underruns;
     if (exporting && !mediaWorker.get_stop_token().stop_requested())
         setStatus("Exporting WAV... " + juce::String(exportProgress.load() * 100.0f, 0) + "%");
+}
+
+void MainContentComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
+{
+    if (source == &audioEngine.getDeviceManager())
+    {
+        mixer.setAvailableInputs(audioEngine.getAvailableInputChannels());
+        mixer.setSampleRate(deviceRate());
+        saveWorkspaceSettings();
+        if (audioEngine.getAudioRecorder().isRecording()
+            && audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr)
+            stopAudioRecordingSession();
+    }
+}
+
+void MainContentComponent::startAudioRecordingSession()
+{
+    if (audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr
+        || audioEngine.getAudioRecorder().isRecording())
+        return;
+
+    const auto folder = storage::DirectoryManager::recordedAudioFolder(projectFile);
+    const auto latency = audioEngine.getLatencyInfo();
+    auto* session = audioEngine.getAudioRecorder().startSession(
+        project, latency.sampleRate, folder, latency.rtlSamples);
+    if (session == nullptr)
+    {
+        recordAudio.setToggleState(false, juce::dontSendNotification);
+        setStatus("Arm an insert track with an input or wet pickup to record audio.");
+        return;
+    }
+
+    sequencer().beginAudioRecording(session);
+    mixer.setRecordingLocked(true);
+    setStatus("Recording audio...");
+}
+
+void MainContentComponent::stopAudioRecordingSession()
+{
+    if (!audioEngine.getAudioRecorder().isRecording())
+    {
+        mixer.setRecordingLocked(false);
+        return;
+    }
+
+    sequencer().endAudioRecording();
+    audioEngine.getAudioRecorder().stopSession(
+        [safe = SafePointer(this), epoch = projectEpoch](std::vector<RecordedTrackResult> results)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+
+            if (results.empty())
+            {
+                safe->setStatus("No audio frames recorded.");
+                return;
+            }
+
+            int addedCount = 0;
+            for (const auto& result : results)
+            {
+                if (safe->project.assets.size() >= maxAudioAssets || safe->project.clips.size() >= maxClips)
+                    break;
+                const Tick newStart = static_cast<Tick>(std::max<juce::int64>(0, result.startTick));
+                if (newStart >= engine::timelineLimit)
+                    continue;
+
+                auto stream = StreamSource::open(result.file);
+                if (!stream || stream->failed() || stream->length() <= 0)
+                    continue;
+
+                const double sampleRate = std::max(1.0, result.sampleRate);
+                const double maxBeats = std::max(0.0, engine::toBeats(engine::timelineLimit) - engine::toBeats(newStart));
+                const juce::int64 maxFrames = static_cast<juce::int64>(std::floor(
+                    maxBeats * 60.0 / std::max(1.0, safe->project.bpm) * sampleRate));
+                const juce::int64 clampedFrames = std::min<juce::int64>(result.frames, maxFrames);
+                if (clampedFrames <= 0)
+                    continue;
+
+                const int assetId = nextId(safe->project.assets);
+                safe->project.assets.push_back(AudioAsset {
+                    assetId, result.file, stream->sampleRate(), stream->length(), stream, true
+                });
+
+                const Tick newLength = std::max<Tick>(1, static_cast<Tick>(std::llround(
+                    static_cast<double>(clampedFrames) / sampleRate
+                    * safe->project.bpm / 60.0 * static_cast<double>(ticksPerBeat))));
+                const Tick newEnd = newStart + newLength;
+
+                int chosenLane = -1;
+                for (int lane = 0; lane < safe->project.lanes.size(); ++lane)
+                {
+                    const bool overlaps = std::any_of(safe->project.clips.begin(), safe->project.clips.end(),
+                        [&](const Clip& clip)
+                        {
+                            if (clip.lane != lane)
+                                return false;
+                            const Tick clipLen = std::max<Tick>(1, static_cast<Tick>(std::llround(
+                                safe->project.clipBeats(clip) * static_cast<double>(ticksPerBeat))));
+                            return clip.start < newEnd && (clip.start + clipLen) > newStart;
+                        });
+                    if (!overlaps)
+                    {
+                        chosenLane = lane;
+                        break;
+                    }
+                }
+                if (chosenLane < 0)
+                {
+                    if (safe->project.lanes.size() < maxLanes)
+                    {
+                        chosenLane = safe->project.lanes.size();
+                        safe->project.lanes.add("Lane " + juce::String(chosenLane + 1));
+                    }
+                    else
+                    {
+                        chosenLane = 0;
+                    }
+                }
+
+                safe->project.clips.push_back(Clip {
+                    nextId(safe->project.clips),
+                    chosenLane,
+                    newStart,
+                    0,
+                    assetId,
+                    0,
+                    clampedFrames,
+                    0,
+                    0,
+                    result.isWetTap ? 0 : result.busIndex,
+                    0,
+                    0
+                });
+                ++addedCount;
+            }
+
+            if (addedCount > 0)
+            {
+                safe->playlist.fit();
+                safe->publishEdit(true);
+                safe->playlist.repaint();
+                safe->rack.refreshRows();
+                safe->setStatus("Recorded " + juce::String(addedCount) + " audio take(s).");
+            }
+            else
+            {
+                safe->setStatus("Audio recording stopped.");
+            }
+        });
+    mixer.setRecordingLocked(false);
 }
 
 void MainContentComponent::updateTransport()
@@ -1283,6 +1495,8 @@ void MainContentComponent::undo(bool redo)
     if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing())
         || (hexionWindow && hexionWindow->editor().isEditing()))
         return;
+    if (audioEngine.getAudioRecorder().isRecording())
+        stopAudioRecordingSession();
     finishRecording();
     flushMidiControlChanges(true);
     capturePluginState();
@@ -1430,6 +1644,13 @@ void MainContentComponent::refreshProject(int patternId, int channelId)
 void MainContentComponent::replaceProject(engine::Project next, const juce::File& file)
 {
     finishRecording();
+    if (audioEngine.getAudioRecorder().isRecording())
+    {
+        sequencer().endAudioRecording();
+        audioEngine.getAudioRecorder().stopSession({});
+    }
+    mixer.setRecordingLocked(false);
+    recordAudio.setToggleState(false, juce::dontSendNotification);
     disarmStepEntry();
     audioEngine.getLiveMidi().reset();
     sequencer().stop();

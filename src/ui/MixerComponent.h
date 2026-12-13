@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "../engine/AudioEngine.h"
 #include "../engine/Sequencer.h"
 
 namespace musika::ui
@@ -19,6 +20,9 @@ public:
     void revealLastInsert();
     void invalidateMenus(bool newProject);
     void clearSolo();
+    void setAvailableInputs(std::vector<engine::AudioInputChannelInfo> inputs);
+    void setSampleRate(double rate) noexcept;
+    void setRecordingLocked(bool locked);
     int selectedBus() const noexcept { return selected; }
     bool isEditing() const { return dragging != nullptr; }
     engine::SoloTracks soloTracks() const { return solo; }
@@ -26,6 +30,7 @@ public:
     void itemDropped(const SourceDetails&) override;
     std::function<void(bool commit)> onEdit;
     std::function<void()> onSoloChange;
+    std::function<void()> onArmChange;
     std::function<void(int bus, int slot, juce::Component&)> onEffects;
     std::function<void(int bus, const juce::String& payload)> onDropEffect;
     std::function<void(const juce::String&)> onStatus;
@@ -39,12 +44,16 @@ private:
     void changeRoute(int source, int destination, engine::RouteEdit, float gain = 1.0f);
     void editSend(int source, int destination);
     void toggleSolo(int index);
+    void syncInspector();
     engine::Project& project;
     engine::Sequencer& sequencer;
     juce::Component stripContents;
     juce::Viewport stripView;
     std::unique_ptr<Inspector> inspector;
     std::vector<std::unique_ptr<Strip>> tracks;
+    std::vector<engine::AudioInputChannelInfo> availableInputs;
+    double sampleRate { 44100.0 };
+    bool recordingLocked { false };
     engine::SoloTracks solo;
     juce::Slider* dragging {};
     bool dragChanged {}, narrowInspector {};

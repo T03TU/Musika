@@ -38,6 +38,8 @@ add_library(MusikaCore STATIC
     src/engine/TempoTapper.h
     src/engine/AudioEngine.cpp
     src/engine/AudioEngine.h
+    src/engine/AudioRecorder.cpp
+    src/engine/AudioRecorder.h
     src/engine/LiveMidi.cpp
     src/engine/LiveMidi.h
     src/engine/MidiScale.h
@@ -91,6 +93,16 @@ target_compile_definitions(MusikaCore PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
 )
+
+option(MUSIKA_ENABLE_ASIO "Enable Steinberg ASIO support on Windows (requires ASIO SDK path)" OFF)
+set(MUSIKA_ASIO_SDK_DIR "" CACHE PATH "Path to Steinberg ASIO SDK common directory")
+if(WIN32 AND MUSIKA_ENABLE_ASIO)
+    if(NOT EXISTS "${MUSIKA_ASIO_SDK_DIR}/iasiodrv.h")
+        message(FATAL_ERROR "MUSIKA_ENABLE_ASIO=ON requires MUSIKA_ASIO_SDK_DIR pointing to ASIO SDK common/")
+    endif()
+    target_compile_definitions(MusikaCore PUBLIC JUCE_ASIO=1)
+    target_include_directories(MusikaCore PUBLIC "${MUSIKA_ASIO_SDK_DIR}")
+endif()
 
 # Main GUI Application
 juce_add_binary_data(MusikaBranding HEADER_NAME MusikaBranding.h NAMESPACE MusikaBranding
@@ -186,6 +198,7 @@ add_executable(MusikaTests
     tests/PlaylistComponentTests.cpp
     tests/WorkspaceTests.cpp
     tests/BrowserTests.cpp
+    tests/AudioInputRecordingTests.cpp
     src/ui/HexionEditor.cpp
     src/ui/BrowserModel.cpp
     src/ui/BrowserThumbnails.cpp

@@ -75,11 +75,40 @@ void configureFader(juce::Slider& slider)
 
 struct MixerComponent::Strip final : juce::Component
 {
+    struct RecordArmButton final : juce::Button
+    {
+        RecordArmButton() : juce::Button("Arm") { setClickingTogglesState(true); }
+
+        void paintButton(juce::Graphics& g, bool hovered, bool) override
+        {
+            const auto& theme = workspace::colours(*this);
+            const auto bounds = getLocalBounds().toFloat().reduced(3.0f);
+            const bool armed = getToggleState();
+            if (armed)
+            {
+                g.setColour(juce::Colour(0xfff6877c).withAlpha(hovered ? 0.28f : 0.2f));
+                g.fillEllipse(bounds);
+            }
+            else if (hovered)
+            {
+                g.setColour(theme.raised);
+                g.fillEllipse(bounds);
+            }
+            g.setColour(armed ? juce::Colour(0xfff6877c) : theme.line);
+            g.drawEllipse(bounds, 1.2f);
+            const auto dot = bounds.reduced(4.5f);
+            g.setColour(armed ? juce::Colour(0xfff6877c) : theme.muted.withAlpha(hovered ? 0.9f : 0.6f));
+            g.fillEllipse(dot);
+        }
+    };
+
     Strip(MixerComponent& parent, int number) : owner(parent), index(number), name(busName(number))
     {
         configureFader(gain);
         horizontal(pan, -1.0, 1.0, 0.01, 35);
         name.setTitle("Inspect " + busName(index));
+        arm.setTitle("Record arm " + busName(index));
+        arm.setTooltip("Arm " + busName(index) + " for audio recording");
         gain.setTitle(busName(index) + " fader");
         pan.setTitle(busName(index) + " pan");
         pan.setDoubleClickReturnValue(true, 0.0);
@@ -87,6 +116,14 @@ struct MixerComponent::Strip final : juce::Component
         mute.setTitle("Mute " + busName(index));
         solo.setTitle("Solo " + busName(index));
         name.onClick = [this] { owner.select(index); };
+        arm.onClick = [this]
+        {
+            owner.project.buses[static_cast<std::size_t>(index)].inputBinding.recordArmed = arm.getToggleState();
+            sync();
+            owner.syncInspector();
+            if (owner.onEdit) owner.onEdit(true);
+            if (owner.onArmChange) owner.onArmChange();
+        };
         route.onClick = [this] { owner.showRoutes(owner.selected, index, route); };
         mute.onClick = [this]
         {
@@ -96,8 +133,9 @@ struct MixerComponent::Strip final : juce::Component
         solo.onClick = [this] { owner.toggleSolo(index); };
         owner.bindSlider(gain, [this](float value) { return setMix(&MixSettings::gain, value); });
         owner.bindSlider(pan, [this](float value) { return setMix(&MixSettings::pan, value); });
-        for (auto* control : std::initializer_list<juce::Component*> { &name, &gain, &pan, &mute, &solo, &route })
+        for (auto* control : std::initializer_list<juce::Component*> { &name, &arm, &gain, &pan, &mute, &solo, &route })
             addAndMakeVisible(*control);
+        arm.setVisible(index != 0);
         solo.setVisible(index != 0);
     }
 
@@ -110,7 +148,10 @@ struct MixerComponent::Strip final : juce::Component
     void sync()
     {
         const auto& bus = owner.project.buses[static_cast<std::size_t>(index)];
+        const bool hadBadge = !inBadge.isEmpty();
         name.setToggleState(index == owner.selected, noNotify);
+        arm.setToggleState(bus.inputBinding.recordArmed, noNotify);
+        arm.setEnabled(!owner.recordingLocked);
         gain.setValue(bus.gain, noNotify);
         pan.setValue(bus.pan, noNotify);
         mute.setToggleState(bus.muted, noNotify);
@@ -119,13 +160,30 @@ struct MixerComponent::Strip final : juce::Component
         route.setButtonText(send != nullptr ? routeDescription(*send) : "Route");
         route.setToggleState(send != nullptr, noNotify);
         route.setEnabled(owner.selected != 0 && owner.selected != index);
+        if (hadBadge != bus.inputBinding.hasExternalInput())
+            resized();
         repaint();
     }
 
     void resized() override
     {
         auto area = getLocalBounds().reduced(9, 5);
-        name.setBounds(area.removeFromTop(24));
+        auto topRow = area.removeFromTop(24);
+        if (index != 0)
+        {
+            arm.setBounds(topRow.removeFromRight(24));
+            topRow.removeFromRight(2);
+        }
+        if (owner.project.buses[static_cast<std::size_t>(index)].inputBinding.hasExternalInput())
+        {
+            inBadge = topRow.removeFromRight(22).reduced(0, 4);
+            topRow.removeFromRight(2);
+        }
+        else
+        {
+            inBadge = {};
+        }
+        name.setBounds(topRow);
         route.setBounds(area.removeFromBottom(23));
         auto switches = area.removeFromBottom(24);
         mute.setBounds(switches.removeFromLeft(55));
@@ -143,8 +201,27 @@ struct MixerComponent::Strip final : juce::Component
         g.fillRoundedRectangle(card, 7.0f);
         g.setColour(index == owner.selected ? theme.accent : theme.line);
         g.drawRoundedRectangle(card, 7.0f, 1.0f);
+        if (!inBadge.isEmpty())
+        {
+            g.setColour(theme.signal.withAlpha(0.18f));
+            g.fillRoundedRectangle(inBadge.toFloat(), 4.0f);
+            g.setColour(theme.signal);
+            g.drawRoundedRectangle(inBadge.toFloat(), 4.0f, 1.0f);
+            g.setFont(workspace::font(9.5f, juce::Font::bold));
+            g.drawText("IN", inBadge, juce::Justification::centred);
+        }
 
-        const auto peaks = owner.sequencer.stereoMeter(index);
+        auto peaks = owner.sequencer.stereoMeter(index);
+        if (index >= 0 && static_cast<std::size_t>(index) < owner.project.buses.size())
+        {
+            const auto& binding = owner.project.buses[static_cast<std::size_t>(index)].inputBinding;
+            if (binding.hasExternalInput() && binding.alwaysMeterExt)
+            {
+                const auto ext = owner.sequencer.extStereoMeter(index);
+                peaks.left = std::max(peaks.left, ext.left);
+                peaks.right = std::max(peaks.right, ext.right);
+            }
+        }
         const std::array levels { peaks.left, peaks.right };
         const auto now = juce::Time::getMillisecondCounterHiRes();
         auto bars = meter.withTrimmedBottom(15).reduced(3, 1);
@@ -186,9 +263,10 @@ struct MixerComponent::Strip final : juce::Component
     MixerComponent& owner;
     int index;
     juce::TextButton name, route;
+    RecordArmButton arm;
     juce::Slider gain, pan;
     juce::ToggleButton mute { "Mute" }, solo { "Solo" };
-    juce::Rectangle<int> meter;
+    juce::Rectangle<int> meter, inBadge;
     std::array<float, 2> hold {};
     std::array<double, 2> holdUntil {};
 };
@@ -210,6 +288,88 @@ struct MixerComponent::Inspector final : juce::Component
         trackTab.onClick = [this] { show(Page::track); };
         routingTab.onClick = [this] { show(Page::routing); };
         rackBypass.onClick = [this] { editFlag(&Bus::bypassEffects, rackBypass); };
+        inputSectionLabel.setFont(workspace::font(13.0f, juce::Font::bold));
+        inputBox.setTitle("Audio input");
+        inputBox.onChange = [this]
+        {
+            const int id = inputBox.getSelectedId();
+            if (id == 300)
+                return;
+            auto& binding = settings().inputBinding;
+            if (id == 1)
+            {
+                binding.leftChannel = -1;
+                binding.rightChannel = -1;
+            }
+            else if (id >= 100 && id < 200)
+            {
+                binding.leftChannel = id - 100;
+                binding.rightChannel = binding.leftChannel + 1;
+            }
+            else if (id >= 200 && id < 300)
+            {
+                binding.leftChannel = id - 200;
+                binding.rightChannel = -1;
+            }
+            if (juce::isPositiveAndBelow(owner.selected, static_cast<int>(owner.tracks.size())))
+                owner.tracks[static_cast<std::size_t>(owner.selected)]->sync();
+            monitorBox.setEnabled(binding.hasExternalInput());
+            alwaysMeterToggle.setEnabled(binding.hasExternalInput());
+            if (owner.onEdit) owner.onEdit(true);
+        };
+        pickupBox.setTitle("Recording pickup");
+        pickupBox.addItem("EXT (External only)", 1);
+        pickupBox.addItem("MIX (Pre-FX)", 2);
+        pickupBox.addItem("FX (Post-FX)", 3);
+        pickupBox.addItem("EQ (Post-EQ)", 4);
+        pickupBox.addItem("LVL (Post-Fader)", 5);
+        pickupBox.onChange = [this]
+        {
+            const int id = pickupBox.getSelectedId();
+            if (id < 1 || id > 5)
+                return;
+            const auto next = static_cast<RecordingPickup>(id - 1);
+            if (std::exchange(settings().inputBinding.pickup, next) != next && owner.onEdit)
+                owner.onEdit(true);
+        };
+        monitorBox.setTitle("Software monitor");
+        monitorBox.addItem("Off", 1);
+        monitorBox.addItem("When Armed", 2);
+        monitorBox.addItem("On", 3);
+        monitorBox.onChange = [this]
+        {
+            const int id = monitorBox.getSelectedId();
+            if (id < 1 || id > 3)
+                return;
+            const auto next = static_cast<MonitorMode>(id - 1);
+            if (std::exchange(settings().inputBinding.monitorMode, next) != next && owner.onEdit)
+                owner.onEdit(true);
+        };
+        alwaysMeterToggle.setTitle("Always meter external input");
+        alwaysMeterToggle.onClick = [this]
+        {
+            const bool next = alwaysMeterToggle.getToggleState();
+            if (std::exchange(settings().inputBinding.alwaysMeterExt, next) != next && owner.onEdit)
+                owner.onEdit(true);
+        };
+        horizontal(idcSlider, -static_cast<double>(maxManualIdcSamples), static_cast<double>(maxManualIdcSamples), 1.0, 98);
+        idcSlider.setTitle("Manual IDC");
+        idcSlider.setDoubleClickReturnValue(true, 0.0);
+        idcSlider.textFromValueFunction = [this](double value)
+        {
+            const int samples = juce::roundToInt(value);
+            const double ms = static_cast<double>(samples) * 1000.0 / std::max(1.0, owner.sampleRate);
+            return juce::String(samples) + " smp (" + juce::String(ms, 1) + " ms)";
+        };
+        idcSlider.valueFromTextFunction = [](const juce::String& text)
+        {
+            return static_cast<double>(text.getIntValue());
+        };
+        owner.bindSlider(idcSlider, [this](float value)
+        {
+            const int samples = std::clamp(juce::roundToInt(value), -maxManualIdcSamples, maxManualIdcSamples);
+            return std::exchange(settings().inputBinding.manualIdcSamples, samples) != samples;
+        });
         polarity.onClick = [this] { editFlag(&Bus::invertPolarity, polarity); };
         swap.onClick = [this] { editFlag(&Bus::swapStereo, swap); };
         panLaw.addItem("Balance", 1);
@@ -243,7 +403,9 @@ struct MixerComponent::Inspector final : juce::Component
         destination.onChange = [this] { chooseRoute.setEnabled(destination.getSelectedId() > 0); };
 
         for (auto* control : std::initializer_list<juce::Component*> {
-                 &addEffect, &rackBypass, &polarity, &swap, &panLawLabel, &panLaw, &widthLabel, &width,
+                 &addEffect, &rackBypass, &inputSectionLabel, &inputLabel, &inputBox, &pickupLabel, &pickupBox,
+                 &monitorLabel, &monitorBox, &alwaysMeterToggle, &idcLabel, &idcSlider,
+                 &polarity, &swap, &panLawLabel, &panLaw, &widthLabel, &width,
                  &eqLabel, &resetEQ, &incoming, &outgoing, &destination, &chooseRoute })
             content.addChildComponent(*control);
         destination.setTextWhenNothingSelected("Choose destination");
@@ -343,6 +505,85 @@ struct MixerComponent::Inspector final : juce::Component
         const auto& bus = settings();
         heading.setText(busName(owner.selected), noNotify);
         rackBypass.setToggleState(bus.bypassEffects, noNotify);
+
+        const auto& binding = bus.inputBinding;
+        inputBox.clear(noNotify);
+        inputBox.addItem("None", 1);
+        if (!owner.availableInputs.empty())
+        {
+            if (owner.availableInputs.size() >= 2)
+            {
+                inputBox.getRootMenu()->addSectionHeader("Stereo Pairs");
+                for (std::size_t i = 0; i + 1 < owner.availableInputs.size(); i += 2)
+                {
+                    const auto& l = owner.availableInputs[i];
+                    const auto& r = owner.availableInputs[i + 1];
+                    inputBox.addItem(l.name + " / " + r.name, 100 + l.index);
+                }
+            }
+            inputBox.addSeparator();
+            inputBox.getRootMenu()->addSectionHeader("Mono");
+            for (const auto& ch : owner.availableInputs)
+                inputBox.addItem(ch.name, 200 + ch.index);
+        }
+        int selectedInputId = 1;
+        if (binding.hasExternalInput())
+        {
+            const auto hasChannel = [&](int idx)
+            {
+                return std::any_of(owner.availableInputs.begin(), owner.availableInputs.end(),
+                                   [idx](const auto& ch) { return ch.index == idx; });
+            };
+            if (binding.isStereo())
+            {
+                bool matchedPair = false;
+                for (std::size_t i = 0; i + 1 < owner.availableInputs.size(); i += 2)
+                {
+                    if (owner.availableInputs[i].index == binding.leftChannel
+                        && owner.availableInputs[i + 1].index == binding.rightChannel)
+                    {
+                        matchedPair = true;
+                        break;
+                    }
+                }
+                if (matchedPair)
+                    selectedInputId = 100 + binding.leftChannel;
+                else
+                {
+                    inputBox.addItem("(Unavailable: In " + juce::String(binding.leftChannel + 1)
+                                         + "-" + juce::String(binding.rightChannel + 1) + ")", 300);
+                    selectedInputId = 300;
+                }
+            }
+            else if (hasChannel(binding.leftChannel))
+            {
+                selectedInputId = 200 + binding.leftChannel;
+            }
+            else
+            {
+                inputBox.addItem("(Unavailable: In " + juce::String(binding.leftChannel + 1) + ")", 300);
+                selectedInputId = 300;
+            }
+        }
+        inputBox.setSelectedId(selectedInputId, noNotify);
+        inputBox.setEnabled(owner.selected != 0 && !owner.recordingLocked);
+
+        pickupBox.setItemEnabled(1, owner.selected != 0);
+        const auto displayedPickup = (owner.selected == 0 && binding.pickup == RecordingPickup::ext)
+            ? RecordingPickup::mix : binding.pickup;
+        pickupBox.setSelectedId(static_cast<int>(displayedPickup) + 1, noNotify);
+        pickupBox.setEnabled(!owner.recordingLocked);
+
+        monitorBox.setSelectedId(static_cast<int>(binding.monitorMode) + 1, noNotify);
+        monitorBox.setEnabled(binding.hasExternalInput());
+
+        alwaysMeterToggle.setToggleState(binding.alwaysMeterExt, noNotify);
+        alwaysMeterToggle.setEnabled(binding.hasExternalInput());
+
+        idcSlider.setValue(static_cast<double>(binding.manualIdcSamples), noNotify);
+        idcSlider.updateText();
+        idcSlider.setEnabled(owner.selected != 0 && !owner.recordingLocked);
+
         polarity.setToggleState(bus.invertPolarity, noNotify);
         swap.setToggleState(bus.swapStereo, noNotify);
         panLaw.setSelectedId(bus.circularPan ? 2 : 1, noNotify);
@@ -437,7 +678,7 @@ struct MixerComponent::Inspector final : juce::Component
         { return slot.kind == ProcessorKind::compressor; });
         const auto effectsHeight = 10 + (maxEffects + 1) * 28 + static_cast<int>(compressorCount) * 26;
         const auto routesHeight = 10 + 28 * (1 + (outbound ? 2 : 0) + static_cast<int>(routesIn.size() + routesOut.size()));
-        fillViewport(content, view, 258, effects ? effectsHeight : track ? 420 : routesHeight);
+        fillViewport(content, view, 258, effects ? effectsHeight : track ? 616 : routesHeight);
         auto panel = content.getLocalBounds().reduced(5, 5);
 
         addEffect.setVisible(effects);
@@ -471,6 +712,8 @@ struct MixerComponent::Inspector final : juce::Component
             }
         }
         for (auto* control : std::initializer_list<juce::Component*> {
+                 &inputSectionLabel, &inputLabel, &inputBox, &pickupLabel, &pickupBox,
+                 &monitorLabel, &monitorBox, &alwaysMeterToggle, &idcLabel, &idcSlider,
                  &polarity, &swap, &panLawLabel, &panLaw, &widthLabel, &width, &eqLabel, &resetEQ })
             control->setVisible(track);
         for (std::size_t i = 0; i < eqSliders.size(); ++i)
@@ -482,6 +725,22 @@ struct MixerComponent::Inspector final : juce::Component
             label.setVisible(track);
         if (track)
         {
+            inputSectionLabel.setBounds(panel.removeFromTop(24));
+            auto rowInput = panel.removeFromTop(28);
+            inputLabel.setBounds(rowInput.removeFromLeft(96));
+            inputBox.setBounds(rowInput.reduced(1, 2));
+            auto rowPickup = panel.removeFromTop(28);
+            pickupLabel.setBounds(rowPickup.removeFromLeft(96));
+            pickupBox.setBounds(rowPickup.reduced(1, 2));
+            auto rowMonitor = panel.removeFromTop(28);
+            monitorLabel.setBounds(rowMonitor.removeFromLeft(96));
+            monitorBox.setBounds(rowMonitor.reduced(1, 2));
+            alwaysMeterToggle.setBounds(panel.removeFromTop(26));
+            auto rowIdc = panel.removeFromTop(28);
+            idcLabel.setBounds(rowIdc.removeFromLeft(88));
+            idcSlider.setBounds(rowIdc);
+            panel.removeFromTop(8);
+
             auto input = panel.removeFromTop(28);
             polarity.setBounds(input.removeFromLeft(128));
             swap.setBounds(input);
@@ -541,15 +800,18 @@ struct MixerComponent::Inspector final : juce::Component
     juce::Component content;
     juce::Viewport view;
     juce::Label heading, panLawLabel { {}, "Pan law" }, widthLabel { {}, "Stereo width" }, eqLabel { {}, "Track EQ" };
+    juce::Label inputSectionLabel { {}, "Audio Input & Recording" }, inputLabel { {}, "Audio input" },
+                pickupLabel { {}, "Recording pickup" }, monitorLabel { {}, "Software monitor" }, idcLabel { {}, "Manual IDC" };
     juce::Label incoming, outgoing;
     juce::TextButton back { "Back to Mixer" };
     WorkspaceIconButton effectsTab { "Effects", WorkspaceIconButton::Icon::effects },
                         trackTab { "Track", WorkspaceIconButton::Icon::track },
                         routingTab { "Routing", WorkspaceIconButton::Icon::routing };
     juce::TextButton addEffect { "+ Effect" }, resetEQ { "Reset EQ" }, chooseRoute { L"Route\u2026" };
-    juce::ToggleButton rackBypass { "Bypass FX rack" }, polarity { "Invert polarity" }, swap { "Swap L/R" };
-    juce::ComboBox panLaw, destination;
-    juce::Slider width;
+    juce::ToggleButton rackBypass { "Bypass FX rack" }, polarity { "Invert polarity" }, swap { "Swap L/R" },
+                       alwaysMeterToggle { "Always meter external input" };
+    juce::ComboBox panLaw, destination, inputBox, pickupBox, monitorBox;
+    juce::Slider width, idcSlider;
     std::array<SlotRow, maxEffects> rows;
     std::array<juce::Slider, 9> eqSliders;
     std::array<juce::Label, 9> eqLabels;
@@ -633,6 +895,12 @@ void MixerComponent::invalidateMenus(bool newProject)
     }
 }
 
+void MixerComponent::syncInspector()
+{
+    if (inspector)
+        inspector->syncControls();
+}
+
 void MixerComponent::toggleSolo(int index)
 {
     solo.flip(static_cast<std::size_t>(index));
@@ -648,6 +916,31 @@ void MixerComponent::clearSolo()
     for (auto& track : tracks)
         track->sync();
     if (onSoloChange) onSoloChange();
+}
+
+void MixerComponent::setAvailableInputs(std::vector<AudioInputChannelInfo> inputs)
+{
+    availableInputs = std::move(inputs);
+    for (auto& track : tracks)
+        track->sync();
+    inspector->syncControls();
+}
+
+void MixerComponent::setSampleRate(double rate) noexcept
+{
+    if (rate > 0.0)
+        sampleRate = rate;
+    if (inspector)
+        inspector->syncControls();
+}
+
+void MixerComponent::setRecordingLocked(bool locked)
+{
+    if (std::exchange(recordingLocked, locked) == locked)
+        return;
+    for (auto& track : tracks)
+        track->sync();
+    inspector->syncControls();
 }
 
 void MixerComponent::refresh()

@@ -8,6 +8,15 @@
 
 namespace musika::engine
 {
+struct AudioRecorderSession;
+
+enum class PlaybackTrackingMode : std::uint8_t
+{
+    driver = 0,
+    hybrid = 1,
+    mixer = 2
+};
+
 using SoloTracks = std::bitset<maxBusCount>;
 
 struct StereoPeak
@@ -65,7 +74,7 @@ struct PlaybackSnapshot
     std::vector<Bus> buses;
     std::vector<int> busOrder;
     std::array<std::vector<Send>, maxBusCount> audibleSends;
-    SoloTracks directInputs, activeBuses;
+    SoloTracks directInputs, activeBuses, hasInternalInput;
     std::uint64_t mixerGeneration;
 };
 
@@ -89,15 +98,21 @@ public:
     void syncMetronomePhase() noexcept;
     void setRenderMode(bool offline) noexcept;
     void setRecordingArmed(bool armed) noexcept;
+    void setInputChannelMap(bool enabled, std::uint64_t mask) noexcept;
+    void setLatencyState(PlaybackTrackingMode mode, int rtlSamples) noexcept;
+    void beginAudioRecording(AudioRecorderSession* session) noexcept;
+    void endAudioRecording() noexcept;
     bool isInPrecount() const noexcept { return inPrecount.load(std::memory_order_acquire); }
     double precountRemainingBeats() const noexcept { return precountRemaining.load(std::memory_order_acquire); }
-    void render(float* const* output, int channels, int frames, double sampleRate, LiveMidi* live = nullptr) noexcept;
+    void render(float* const* output, int channels, int frames, double sampleRate, LiveMidi* live = nullptr,
+                const float* const* input = nullptr, int inputChannels = 0) noexcept;
 
     bool isPlaying() const noexcept { return (command.load() & playingBit) != 0; }
     bool isSongMode() const noexcept { return (command.load() & songBit) != 0; }
     double position() const noexcept { return displayBeat.load(); }
     float meter(int bus) const noexcept;
     StereoPeak stereoMeter(int bus) const noexcept;
+    StereoPeak extStereoMeter(int bus) const noexcept;
     unsigned underrunCount() const noexcept { return underruns.load(std::memory_order_relaxed); }
 
 private:
@@ -160,6 +175,13 @@ private:
     std::atomic<unsigned> underruns {};
     struct Meter { std::atomic<float> left {}, right {}; };
     std::array<Meter, maxBusCount> meters {};
+    std::array<Meter, maxBusCount> extMeters {};
+    std::atomic<bool> inputMapEnabled { false };
+    std::atomic<std::uint64_t> activeInputMask { 0 };
+    std::atomic<PlaybackTrackingMode> latencyTrackingMode { PlaybackTrackingMode::hybrid };
+    std::atomic<int> latencyRtlSamples { 0 };
+    std::atomic<AudioRecorderSession*> activeRecSession { nullptr };
+    std::atomic<bool> audioRendering { false };
     std::array<Voice, 128> voices {};
     std::unique_ptr<MixBlock> clipMix;
     std::size_t activeVoices {}, nextVoice {};
