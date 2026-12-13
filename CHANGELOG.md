@@ -24,6 +24,15 @@
 
 - Hardened application shutdown to prevent lingering or suspended processes on exit: `AudioEngine::shutdown()` now stops the sequencer, recording session, MIDI input, and audio device before UI teardown; `AudioRecorder` and `StreamSource` worker threads use bounded `stopThread` timeouts; and closing the window dismisses open file choosers and clears streamed assets cleanly.
 
+### Channel Rack & Mixer Improvements
+
+- Unified the Channel Rack row menu (`ChannelRackComponent::showChannelMenu()` / `showAutomationActions()`) with **Replace** (`Basic Synth`, `Hexion`, `Sampler`, and scanned VST3 instruments), **Duplicate**, **Delete**, **Rename, color & icon...** (also bound to **F2** in the Channel Rack), and a **Steps** submenu (`Fill every 2/4/8 steps`, `Rotate left`, `Rotate right`), plus drag-to-Playlist (`musika-file:`) for audio sampler rows and deduplicated `Audio` filter visibility (`isAssetVisibleInAudioRows()`).
+- Added `ChannelCustomizeDialog` with 80-character name synchronization across the Project, Patterns, Channel picker, Piano Roll caption, and open Channel Sampler/Hexion/Automation Clip windows, an `Auto` reset + **18 preset color swatches**, and **20 vector icons** (`Auto` + 19 instrument/clip icons in `ChannelIcons.h`).
+- Aligned default audio sampler Piano Roll pitching to **C5** (`SamplerMiscSettings::rootNote = 72`), while preserving **C4** (`60`) when opening `< v12` projects (`ProjectSerializer::readSampler()`).
+- Added automatic Mixer track naming synchronized from routed and renamed channels (`Project::syncAutoBusName()`), plus right-click **Rename track...** and **Reset name** on Mixer strips propagated to Channel Rack routing dropdowns, the Channel inspector, the Channel Sampler title bar, and Mixer route/send dialogs.
+- Added zero-ghost automation deletion cleanup in `Sequencer::syncAutomationSnapshotAtomics()` so deleting an automation channel clears active target/telemetry atomics, de-zippers, and voices immediately without stale modulation values.
+- Added backward-compatible project **schema v12** persistence (`ProjectSerializer`, retaining `<= v11` when channel colors/icons and Mixer track names are unused).
+
 ## 0.5.0
 
 ### Hexion synthesizer
