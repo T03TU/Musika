@@ -39,6 +39,7 @@ public:
     std::function<void(bool commit)> onEdit;
     std::function<void()> onSoloChange;
     std::function<void()> onArmChange;
+    std::function<void()> onBusNameChanged;
     std::function<void(int bus, int slot, juce::Component&)> onEffects;
     std::function<void(int bus, const juce::String& payload)> onDropEffect;
     std::function<void(const juce::String&)> onStatus;
@@ -54,6 +55,8 @@ private:
     void select(int index);
     void bindSlider(juce::Slider&, std::function<bool(float)>);
     void showRoutes(int source, int destination, juce::Component& anchor);
+    void promptRenameBus(int busIndex);
+    void showStripNameMenu(int busIndex, juce::Component& anchor);
     void changeRoute(int source, int destination, engine::RouteEdit, float gain = 1.0f);
     void editSend(int source, int destination);
     void toggleSolo(int index);

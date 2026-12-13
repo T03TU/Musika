@@ -7,6 +7,7 @@
 #include "../storage/ProjectSerializer.h"
 #include "BrowserPanel.h"
 #include "ChannelRackComponent.h"
+#include "ChannelCustomizeDialog.h"
 #include "PianoRollComponent.h"
 #include "EffectEditor.h"
 #include "HexionEditor.h"
@@ -105,6 +106,13 @@ private:
     void updateChannelMix();
     void showInstruments(juce::Component& anchor);
     void openInstrument();
+    void openInstrumentById(int channelId);
+    void closeChannelEditorWindows(int channelId);
+    void removeChannelById(int channelId);
+    void duplicateChannelById(int channelId);
+    void replaceChannelById(int channelId, const juce::String& payload);
+    void customizeChannelById(int channelId, const juce::String& name, std::uint32_t colourArgb, std::uint16_t iconId);
+    std::vector<std::pair<juce::String, juce::String>> listReplaceableInstruments() const;
     void openSampler(int channelIndex);
     void openAudioAssetInSampler(int assetId);
     void openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch>);

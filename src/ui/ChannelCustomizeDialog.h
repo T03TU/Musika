@@ -1,0 +1,14 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "../engine/Project.h"
+#include <cstdint>
+#include <functional>
+
+namespace musika::ui
+{
+void showChannelCustomizeDialog(
+    juce::Component* parent,
+    const engine::SamplerChannel& channel,
+    std::function<void(juce::String name, std::uint32_t colourArgb, std::uint16_t iconId)> onApply);
+} // namespace musika::ui

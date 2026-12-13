@@ -45,7 +45,7 @@ juce::String midiNoteLabel(int note)
 {
     static constexpr const char* names[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const int clamped = std::clamp(note, 0, 127);
-    const int octave = clamped / 12;
+    const int octave = clamped / 12 - 1;
     return juce::String(names[clamped % 12]) + juce::String(octave);
 }
 
@@ -1635,7 +1635,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     cutBySpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.cutByGroup, "--");
     maxPolySpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.maxPolyphony, "--");
     rootNoteSpinner = std::make_unique<LcdSpinner>(0, 127, model.misc.rootNote);
-    rootNoteSpinner->defaultVal = 60;
+    rootNoteSpinner->defaultVal = 72;
     rootNoteSpinner->setFormatter([](int v) { return midiNoteLabel(v); });
 
     cutGroupSpinner->onChange = [this](int val, bool commit) { model.misc.cutGroup = val; showReadout("CUT GROUP", val == 0 ? "--" : juce::String(val)); emitEdit(commit); };
@@ -2482,9 +2482,10 @@ ChannelSamplerEditor& ChannelSamplerWindow::editor()
     return *static_cast<ChannelSamplerEditor*>(getContentComponent());
 }
 
-void ChannelSamplerWindow::updateTitle(const juce::String& name, int destination)
+void ChannelSamplerWindow::updateTitle(const juce::String& name, int destination, const juce::String& busDisplayName)
 {
-    const juce::String busLabel = destination <= 0 ? "Master" : "Insert " + juce::String(destination);
+    const juce::String busLabel = busDisplayName.isNotEmpty() ? busDisplayName
+        : (destination <= 0 ? juce::String("Master") : "Insert " + juce::String(destination));
     setName(name + " (" + busLabel + ")");
 }
 

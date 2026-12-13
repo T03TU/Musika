@@ -13,9 +13,9 @@ constexpr int inspectorWidth = 344;
 constexpr int wideLayout = 620;
 constexpr auto noNotify = juce::dontSendNotification;
 
-juce::String busName(int index)
+juce::String busName(const Project& project, int index)
 {
-    return index == 0 ? juce::String("Master") : "Insert " + juce::String(index);
+    return project.busDisplayName(index);
 }
 
 juce::String levelText(float gain)
@@ -111,20 +111,26 @@ struct MixerComponent::Strip final : juce::Component
         }
     };
 
-    Strip(MixerComponent& parent, int number) : owner(parent), index(number), name(busName(number))
+    Strip(MixerComponent& parent, int number) : owner(parent), index(number), name(busName(parent.project, number))
     {
         configureFader(gain);
         horizontal(pan, -1.0, 1.0, 0.01, 35);
-        name.setTitle("Inspect " + busName(index));
-        arm.setTitle("Record arm " + busName(index));
-        arm.setTooltip("Arm " + busName(index) + " for audio recording");
-        gain.setTitle(busName(index) + " fader");
-        pan.setTitle(busName(index) + " pan");
+        const auto label = busName(owner.project, index);
+        name.setTitle("Inspect " + label);
+        name.setTooltip(label + " (Right-click to rename)");
+        arm.setTitle("Record arm " + label);
+        arm.setTooltip("Arm " + label + " for audio recording");
+        gain.setTitle(label + " fader");
+        pan.setTitle(label + " pan");
         pan.setDoubleClickReturnValue(true, 0.0);
-        route.setTitle("Route selected track to " + busName(index));
-        mute.setTitle("Mute " + busName(index));
-        solo.setTitle("Solo " + busName(index));
+        route.setTitle("Route selected track to " + label);
+        mute.setTitle("Mute " + label);
+        solo.setTitle("Solo " + label);
         name.onClick = [this] { owner.select(index); };
+        auto namePopup = std::make_unique<RightClickAutoHook>();
+        namePopup->onPopup = [this](juce::Component& anchor) { owner.showStripNameMenu(index, anchor); };
+        name.addMouseListener(namePopup.get(), false);
+        autoHooks.emplace_back(&name, std::move(namePopup));
         arm.onClick = [this]
         {
             owner.project.buses[static_cast<std::size_t>(index)].inputBinding.recordArmed = arm.getToggleState();
@@ -153,7 +159,7 @@ struct MixerComponent::Strip final : juce::Component
             listener->onPopup = [this, paramIdx, label](juce::Component& anchor)
             {
                 const engine::AutomationTarget target { engine::AutomationDomain::bus, index, -1, paramIdx, -1,
-                                                        busName(index) + ": " + label };
+                                                        busName(owner.project, index) + ": " + label };
                 showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
                                          owner.onLinkToAutomationClip, owner.listAutomationClips);
             };
@@ -183,6 +189,20 @@ struct MixerComponent::Strip final : juce::Component
     {
         const auto& bus = owner.project.buses[static_cast<std::size_t>(index)];
         const bool hadBadge = !inBadge.isEmpty();
+        const auto label = busName(owner.project, index);
+        if (name.getButtonText() != label)
+        {
+            name.setButtonText(label);
+            name.setTitle("Inspect " + label);
+            name.setTooltip(label + " (Right-click to rename)");
+            arm.setTitle("Record arm " + label);
+            arm.setTooltip("Arm " + label + " for audio recording");
+            gain.setTitle(label + " fader");
+            pan.setTitle(label + " pan");
+            route.setTitle("Route selected track to " + label);
+            mute.setTitle("Mute " + label);
+            solo.setTitle("Solo " + label);
+        }
         name.setToggleState(index == owner.selected, noNotify);
         arm.setToggleState(bus.inputBinding.recordArmed, noNotify);
         arm.setEnabled(!owner.recordingLocked);
@@ -551,7 +571,7 @@ struct MixerComponent::Inspector final : juce::Component
                         return;
                     const engine::AutomationTarget target { engine::AutomationDomain::busEffect, owner.selected,
                                                             static_cast<int>(i), paramIdx, -1,
-                                                            busName(owner.selected) + " FX " + juce::String(static_cast<int>(i + 1)) + ": " + label };
+                                                            busName(owner.project, owner.selected) + " FX " + juce::String(static_cast<int>(i + 1)) + ": " + label };
                     showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
                                              owner.onLinkToAutomationClip, owner.listAutomationClips);
                 };
@@ -568,7 +588,7 @@ struct MixerComponent::Inspector final : juce::Component
             listener->onPopup = [this, paramIdx, label](juce::Component& anchor)
             {
                 const engine::AutomationTarget target { engine::AutomationDomain::bus, owner.selected, -1, paramIdx, -1,
-                                                        busName(owner.selected) + ": " + label };
+                                                        busName(owner.project, owner.selected) + ": " + label };
                 showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
                                          owner.onLinkToAutomationClip, owner.listAutomationClips);
             };
@@ -649,7 +669,7 @@ struct MixerComponent::Inspector final : juce::Component
     void syncControls()
     {
         const auto& bus = settings();
-        heading.setText(busName(owner.selected), noNotify);
+        heading.setText(busName(owner.project, owner.selected), noNotify);
         rackBypass.setToggleState(bus.bypassEffects, noNotify);
 
         const auto& binding = bus.inputBinding;
@@ -755,7 +775,7 @@ struct MixerComponent::Inspector final : juce::Component
                 row.detector.addItem(L"Detector \u00b7 Track input", 1);
                 for (int source = 1; source < static_cast<int>(owner.project.buses.size()); ++source)
                     if (hasSidechain(owner.project.buses, source, owner.selected))
-                        row.detector.addItem(L"Detector \u00b7 " + busName(source), source + 2);
+                        row.detector.addItem(L"Detector \u00b7 " + busName(owner.project, source), source + 2);
                 row.detector.setSelectedId(slot->sidechainSource + 2, noNotify);
             }
         }
@@ -782,7 +802,7 @@ struct MixerComponent::Inspector final : juce::Component
                 {
                     const engine::AutomationTarget autoTarget { engine::AutomationDomain::bus, source, -1,
                                                                 engine::AutomationParam::busSendGain, target,
-                                                                busName(source) + ": Send to " + busName(target) };
+                                                                busName(owner.project, source) + ": Send to " + busName(owner.project, target) };
                     showTargetAutomationMenu(owner, anchor, autoTarget, owner.onCreateAutomationClip,
                                              owner.onLinkToAutomationClip, owner.listAutomationClips);
                 };
@@ -796,11 +816,11 @@ struct MixerComponent::Inspector final : juce::Component
             if (other == owner.selected)
                 continue;
             if (owner.selected != 0)
-                destination.addItem(busName(other), other + 1);
+                destination.addItem(busName(owner.project, other), other + 1);
             if (const auto* send = routeTo(owner.project.buses[static_cast<std::size_t>(other)], owner.selected))
-                add(routesIn, other, owner.selected, busName(other) + L" \u00b7 " + routeDescription(*send), false);
+                add(routesIn, other, owner.selected, busName(owner.project, other) + L" \u00b7 " + routeDescription(*send), false);
             if (const auto* send = routeTo(settings(), other))
-                add(routesOut, owner.selected, other, busName(other) + L" \u00b7 " + routeDescription(*send), !send->sidechain);
+                add(routesOut, owner.selected, other, busName(owner.project, other) + L" \u00b7 " + routeDescription(*send), !send->sidechain);
         }
         destination.setSelectedId(previous, noNotify);
         chooseRoute.setEnabled(destination.getSelectedId() > 0);
@@ -1172,7 +1192,7 @@ void MixerComponent::showRoutes(int source, int destination, juce::Component& an
         return;
     const auto* current = routeTo(project.buses[static_cast<std::size_t>(source)], destination);
     juce::PopupMenu menu;
-    menu.addSectionHeader(busName(source) + " to " + busName(destination));
+    menu.addSectionHeader(busName(project, source) + " to " + busName(project, destination));
     menu.addItem(1, "Route at unity", true, current != nullptr && !current->sidechain);
     menu.addItem(2, "Route only to this track");
     menu.addItem(3, "Sidechain to this track", true, current != nullptr && current->sidechain);
@@ -1207,12 +1227,80 @@ void MixerComponent::changeRoute(int source, int destination, RouteEdit edit, fl
         onStatus("That route would create a feedback loop.");
 }
 
+void MixerComponent::showStripNameMenu(int busIndex, juce::Component& anchor)
+{
+    if (!juce::isPositiveAndBelow(busIndex, static_cast<int>(project.buses.size())))
+        return;
+    const auto& bus = project.buses[static_cast<std::size_t>(busIndex)];
+    juce::PopupMenu menu;
+    menu.addItem(1, "Rename track...");
+    menu.addItem(2, "Reset name", bus.customName);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        [safe = SafePointer(this), busIndex, epoch = menuEpoch](int choice)
+        {
+            if (!safe || safe->menuEpoch != epoch || choice == 0)
+                return;
+            if (!juce::isPositiveAndBelow(busIndex, static_cast<int>(safe->project.buses.size())))
+                return;
+            if (choice == 1)
+            {
+                safe->promptRenameBus(busIndex);
+            }
+            else if (choice == 2)
+            {
+                auto& targetBus = safe->project.buses[static_cast<std::size_t>(busIndex)];
+                targetBus.customName = false;
+                targetBus.name.clear();
+                safe->project.syncAutoBusName(busIndex);
+                safe->refresh();
+                if (safe->onBusNameChanged) safe->onBusNameChanged();
+                if (safe->onEdit) safe->onEdit(true);
+            }
+        });
+}
+
+void MixerComponent::promptRenameBus(int busIndex)
+{
+    if (!juce::isPositiveAndBelow(busIndex, static_cast<int>(project.buses.size())))
+        return;
+    auto* dialog = new juce::AlertWindow("Rename Mixer Track",
+                                         "Enter a name for " + busName(project, busIndex) + " (leave blank to reset).",
+                                         juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor("name", project.buses[static_cast<std::size_t>(busIndex)].name, "Track name");
+    dialog->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = SafePointer(this), dialog, busIndex, epoch = menuEpoch](int result)
+        {
+            if (!safe || result != 1 || safe->menuEpoch != epoch)
+                return;
+            if (!juce::isPositiveAndBelow(busIndex, static_cast<int>(safe->project.buses.size())))
+                return;
+            const auto trimmed = dialog->getTextEditorContents("name").trim().substring(0, 80);
+            auto& bus = safe->project.buses[static_cast<std::size_t>(busIndex)];
+            if (trimmed.isNotEmpty())
+            {
+                bus.name = trimmed;
+                bus.customName = true;
+            }
+            else
+            {
+                bus.customName = false;
+                bus.name.clear();
+                safe->project.syncAutoBusName(busIndex);
+            }
+            safe->refresh();
+            if (safe->onBusNameChanged) safe->onBusNameChanged();
+            if (safe->onEdit) safe->onEdit(true);
+        }), true);
+}
+
 void MixerComponent::editSend(int source, int destination)
 {
     const auto* send = routeTo(project.buses[static_cast<std::size_t>(source)], destination);
     if (send == nullptr || send->sidechain)
         return;
-    auto* dialog = new juce::AlertWindow(busName(source) + " to " + busName(destination),
+    auto* dialog = new juce::AlertWindow(busName(project, source) + " to " + busName(project, destination),
                                          "Enter a send level from above 0% to 125%.", juce::MessageBoxIconType::NoIcon);
     dialog->addTextEditor("gain", juce::String(send->gain * 100.0f, 2));
     dialog->addButton("Apply", 1, juce::KeyPress(juce::KeyPress::returnKey));

@@ -15,42 +15,53 @@ void MainContentComponent::importSample(const juce::File& file)
         return;
     }
 
-    runMediaWork([safe = SafePointer(this), file, epoch = projectEpoch](std::stop_token) -> Action
+    auto finishAdd = [safe = SafePointer(this), file, epoch = projectEpoch](std::shared_ptr<const Sample> sample)
     {
-        auto sample = storage::ProjectSerializer::decodeSample(file);
-        return [safe, file, sample = std::move(sample), epoch]
+        if (!safe || safe->projectEpoch != epoch || safe->project.channels.size() >= maxChannels)
+            return;
+        if (!sample)
         {
-            if (!safe || safe->projectEpoch != epoch || safe->project.channels.size() >= maxChannels)
-                return;
-            if (!sample)
-            {
-                safe->setStatus("Could not import " + file.getFileName() + ". Check the format and sample length.");
-                return;
-            }
-            const auto name = file.getFileNameWithoutExtension();
-            const int index = safe->project.addChannel(name, file, sample);
-            safe->workingPattern.addChannel(name);
-            safe->channelPicker.addItem(name, index + 1);
-            safe->selectChannel(index);
-            safe->publishEdit();
-            safe->showEditor(Pane::rack);
-            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio
-                || safe->rack.getFilter() == ChannelRackComponent::Filter::automation)
-                safe->setRackFilter(ChannelRackComponent::Filter::all);
-            safe->revealRackRow(safe->rack.instrumentRowY(index));
-            safe->browser.recordRecentItem({
-                "fs:" + file.getFullPathName(),
-                file.getFileName(),
-                NodeKind::audioSample,
-                IconType::waveform,
-                {},
-                {},
-                file,
-                { PayloadKind::audioFile, file.getFullPathName() },
-                { "Sample" },
-                juce::Time::getCurrentTime()
-            });
-            safe->setStatus("Added " + file.getFileName());
+            safe->setStatus("Could not import " + file.getFileName() + ". Check the format and sample length.");
+            return;
+        }
+        const auto name = file.getFileNameWithoutExtension();
+        const int index = safe->project.addChannel(name, file, std::move(sample));
+        safe->workingPattern.addChannel(name);
+        safe->channelPicker.addItem(name, index + 1);
+        safe->selectChannel(index);
+        safe->publishEdit();
+        safe->showEditor(Pane::rack);
+        if (safe->rack.getFilter() == ChannelRackComponent::Filter::instruments
+            || safe->rack.getFilter() == ChannelRackComponent::Filter::automation)
+            safe->setRackFilter(ChannelRackComponent::Filter::all);
+        safe->revealRackRow(safe->rack.instrumentRowY(index));
+        safe->browser.recordRecentItem({
+            "fs:" + file.getFullPathName(),
+            file.getFileName(),
+            NodeKind::audioSample,
+            IconType::waveform,
+            {},
+            {},
+            file,
+            { PayloadKind::audioFile, file.getFullPathName() },
+            { "Sample" },
+            juce::Time::getCurrentTime()
+        });
+        safe->setStatus("Added " + file.getFileName());
+    };
+
+    if (auto existing = project.findLoadedSampleForFile(file))
+    {
+        finishAdd(std::move(existing));
+        return;
+    }
+
+    runMediaWork([finishAdd = std::move(finishAdd), file](std::stop_token) -> Action
+    {
+        auto sample = storage::ProjectSerializer::decodeSample(file, 48'000'000);
+        return [finishAdd, sample = std::move(sample)]() mutable
+        {
+            finishAdd(std::move(sample));
         };
     });
 }
@@ -59,7 +70,7 @@ void MainContentComponent::chooseRackAudio()
 {
     if (chooser != nullptr || mediaBusy)
         return;
-    chooser = std::make_unique<juce::FileChooser>("Add audio source", projectFolder());
+    chooser = std::make_unique<juce::FileChooser>("Add audio", projectFolder());
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [safe = SafePointer(this), epoch = projectEpoch](const juce::FileChooser& dialog)
         {
@@ -68,7 +79,7 @@ void MainContentComponent::chooseRackAudio()
             const auto file = dialog.getResult();
             safe->chooser.reset();
             if (file != juce::File() && safe->projectEpoch == epoch)
-                safe->importAudio(file);
+                safe->importSample(file);
         });
 }
 

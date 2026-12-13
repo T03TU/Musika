@@ -178,7 +178,7 @@ TEST_CASE("Piano Roll voices transpose samples and honour note duration")
 
     project.channels.front().sample = sample;
     auto& row = project.patterns.front().data.getChannels().front();
-    row.notes.push_back({ 72, 0, ticksPerStep, 0.5f });
+    row.notes.push_back({ 84, 0, ticksPerStep, 0.5f });
     Sequencer sequencer;
     sequencer.publish(project, 1);
     sequencer.togglePlay();

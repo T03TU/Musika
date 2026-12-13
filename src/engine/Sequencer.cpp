@@ -42,7 +42,7 @@ void appendEvents(std::vector<PlaybackEvent>& events, const Pattern& pattern, do
         const auto& channel = channels[index];
         for (int step = 0; step < pattern.stepCount(); ++step)
             if (channel.steps[static_cast<std::size_t>(step)])
-                events.push_back({ start + toBeats(step * ticksPerStep), index, legacyStepPitch });
+                events.push_back({ start + toBeats(step * ticksPerStep), index, rackStepPitch });
 
         for (const auto& note : channel.notes)
             events.push_back({ start + toBeats(note.start), index, note.noteNumber,
@@ -1001,7 +1001,11 @@ std::optional<double> Sequencer::getAutomatedTargetValue(const AutomationTarget&
 void Sequencer::syncAutomationSnapshotAtomics() noexcept
 {
     for (auto& slot : automatedTargets)
+    {
         slot.valid.store(false, std::memory_order_release);
+        slot.active.store(false, std::memory_order_relaxed);
+        slot.normalizedValue.store(0.0, std::memory_order_relaxed);
+    }
     for (auto& slot : automationTelemetry)
     {
         slot.channelId.store(0, std::memory_order_release);
@@ -1009,6 +1013,10 @@ void Sequencer::syncAutomationSnapshotAtomics() noexcept
     }
     for (auto& dz : clipMix->dezippers)
         dz = {};
+    for (auto& av : clipMix->automationVoices)
+        av = {};
+    clipMix->nextAutomationVoice = 0;
+    clipMix->targetDriven.fill(false);
 
     if (current == nullptr)
         return;
@@ -2274,7 +2282,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 
                 const auto& s = audio.sampler;
                 const int mixCount = endFrame - startFrame;
-                const double basePitchSemis = static_cast<double>(60 - s.misc.rootNote)
+                const double basePitchSemis = static_cast<double>(rackStepPitch - s.misc.rootNote)
                     + static_cast<double>(s.pitchKnob) * static_cast<double>(std::clamp(s.pitchRangeSemitones, 1, 48))
                     + (s.usesRealtimeStretch() ? static_cast<double>(s.stretchPitchCents) / 100.0 : 0.0);
 

@@ -303,3 +303,31 @@ TEST_CASE("Schema v2 preserves overlapping clips, audio edits, and missing sourc
     CHECK(loaded.assets.front().file == moved.getFile());
     CHECK(loaded.assets.front().stream != nullptr);
 }
+
+TEST_CASE("Schema v12 preserves channel colour/icon, mixer bus names, and C5 rootNote")
+{
+    const juce::TemporaryFile manifest(".musika");
+    Project original;
+    const int chIdx = original.addChannel("808 Bass", {}, {});
+    original.channels[static_cast<std::size_t>(chIdx)].colourArgb = 0xffe06c75;
+    original.channels[static_cast<std::size_t>(chIdx)].iconId = 7;
+    original.setChannelDestination(chIdx, 1);
+    original.buses[2].name = "Drum Bus";
+    original.buses[2].customName = true;
+
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), original).wasOk());
+    const auto parsed = juce::JSON::parse(manifest.getFile());
+    CHECK(static_cast<int>(parsed.getProperty("schemaVersion", 0)) == 12);
+
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    REQUIRE(loaded.channels.size() == 1);
+    CHECK(loaded.channels[0].colourArgb == 0xffe06c75);
+    CHECK(loaded.channels[0].iconId == 7);
+    CHECK(loaded.channels[0].sampler.misc.rootNote == 72);
+    CHECK(loaded.busDisplayName(1) == "808 Bass");
+    CHECK_FALSE(loaded.buses[1].customName);
+    CHECK(loaded.busDisplayName(2) == "Drum Bus");
+    CHECK(loaded.buses[2].customName);
+    CHECK(loaded == original);
+}

@@ -586,6 +586,8 @@ TEST_CASE("Rack filters preserve instrument identity and choose the matching fil
     Project project;
     project.addChannel("Sampler", {}, {});
     project.addChannel("Synth", {}, {});
+    project.channels[1].instrument.kind = engine::ProcessorKind::tone;
+    project.channels[1].instrument.name = "Basic Synth";
     const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("audio.wav");
     project.assets.push_back({ 12, file, 48000, 48000, {}, true });
     auto& pattern = project.patterns.front().data;
@@ -600,12 +602,15 @@ TEST_CASE("Rack filters preserve instrument identity and choose the matching fil
     rack.filesDropped({ file.getFullPathName() }, 0, 0);
     rack.setFilter(Filter::audio);
     const int audioRow = rack.audioRowY(12);
-    REQUIRE(audioRow == 36);
+    REQUIRE(rack.instrumentRowY(0) == 36);
+    REQUIRE(audioRow == 36 + 58);
     CHECK(rack.instrumentRowY(1) == -1);
     rack.itemDropped({ "musika-file:" + file.getFullPathName(), nullptr, { 20, audioRow + 20 } });
     CHECK(rack.getSelectedChannelIndex() == 1);
 
     rack.setFilter(Filter::instruments);
+    CHECK(rack.instrumentRowY(0) == -1);
+    CHECK(rack.instrumentRowY(1) == 36);
     CHECK(rack.audioRowY(12) == -1);
     rack.filesDropped({ file.getFullPathName() }, 0, 0);
     int edited = -1;
