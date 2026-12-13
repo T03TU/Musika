@@ -27,7 +27,8 @@
 namespace musika::ui
 {
 class MainContentComponent : public juce::Component, public juce::DragAndDropContainer,
-                             private juce::Timer, private juce::FocusChangeListener
+                             private juce::Timer, private juce::FocusChangeListener,
+                             private juce::ChangeListener
 {
 public:
     explicit MainContentComponent(engine::AudioEngine& engine);
@@ -43,6 +44,9 @@ private:
     using Action = std::function<void()>;
     engine::Sequencer& sequencer() noexcept { return audioEngine.getSequencer(); }
     void timerCallback() override;
+    void changeListenerCallback(juce::ChangeBroadcaster* source) override;
+    void startAudioRecordingSession();
+    void stopAudioRecordingSession();
     void updateTransport();
     void updateOutputVolume();
     void toggleMetronome();
@@ -196,6 +200,7 @@ private:
     juce::TextButton fileButton { "File" };
     WorkspaceIconButton playButton { "Play", WorkspaceIconButton::Icon::play },
                         stopButton { "Stop", WorkspaceIconButton::Icon::stop },
+                        recordAudio { "Record audio", WorkspaceIconButton::Icon::record },
                         modeButton { "Pattern mode", WorkspaceIconButton::Icon::patternMode },
                         metronomeButton { "Metronome", WorkspaceIconButton::Icon::metronome },
                         precountButton { "Recording precount", WorkspaceIconButton::Icon::precount },

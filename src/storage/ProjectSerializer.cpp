@@ -259,6 +259,35 @@ bool readBuses(const juce::var& array, Project& project, int version)
                 && !readParameters(item.getProperty("trackEQ", {}), ProcessorKind::equalizer, bus.trackEQ)))
                 return false;
         }
+        if (version >= 9 && item.hasProperty("inputBinding"))
+        {
+            const auto binding = item.getProperty("inputBinding", {});
+            if (!binding.isObject())
+                return false;
+            const int leftChannel = integer(binding.getProperty("leftChannel", -1), -1, maxInputChannels - 1, -2);
+            const int rightChannel = integer(binding.getProperty("rightChannel", -1), -1, maxInputChannels - 1, -2);
+            const auto recordArmed = binding.getProperty("recordArmed", false);
+            const int pickup = integer(binding.getProperty("pickup", 0), 0, 4, -1);
+            const int monitorMode = integer(binding.getProperty("monitorMode", 1), 0, 2, -1);
+            const auto alwaysMeterExt = binding.getProperty("alwaysMeterExt", false);
+            const int manualIdcSamples = integer(binding.getProperty("manualIdcSamples", 0),
+                                                 -maxManualIdcSamples, maxManualIdcSamples, maxManualIdcSamples + 1);
+            if (leftChannel < -1 || rightChannel < -1
+                || (leftChannel == -1 && rightChannel != -1)
+                || (i == 0 && (leftChannel != -1 || rightChannel != -1))
+                || !recordArmed.isBool() || pickup < 0 || monitorMode < 0 || !alwaysMeterExt.isBool()
+                || std::abs(manualIdcSamples) > maxManualIdcSamples)
+                return false;
+            bus.inputBinding = {
+                leftChannel,
+                rightChannel,
+                static_cast<bool>(recordArmed),
+                static_cast<RecordingPickup>(pickup),
+                static_cast<MonitorMode>(monitorMode),
+                static_cast<bool>(alwaysMeterExt),
+                manualIdcSamples
+            };
+        }
     }
     std::vector<int> order;
     if (!routingOrder(project.buses, order))
@@ -453,6 +482,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
             details.setProperty("patternId", clip.patternId);
         clips.add(entry);
     }
+    bool usesInputBinding = false;
     for (const auto& bus : state.buses)
     {
         Array sends;
@@ -492,13 +522,27 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
             if (bus.trackEQ)
                 properties.setProperty("trackEQ", parameterData(ProcessorKind::equalizer, *bus.trackEQ));
         }
+        if (bus.inputBinding != MixerInputBinding{})
+        {
+            usesInputBinding = true;
+            data.getDynamicObject()->setProperty("inputBinding", object({
+                { "leftChannel", bus.inputBinding.leftChannel },
+                { "rightChannel", bus.inputBinding.rightChannel },
+                { "recordArmed", bus.inputBinding.recordArmed },
+                { "pickup", static_cast<int>(bus.inputBinding.pickup) },
+                { "monitorMode", static_cast<int>(bus.inputBinding.monitorMode) },
+                { "alwaysMeterExt", bus.inputBinding.alwaysMeterExt },
+                { "manualIdcSamples", bus.inputBinding.manualIdcSamples }
+            }));
+        }
         buses.add(data);
     }
 
     const bool usesMidi = !state.midiRoutes.empty() || !state.midiLinks.empty();
     const bool usesHexion = std::any_of(state.channels.begin(), state.channels.end(),
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::hexion; });
-    const auto root = object({ { "schemaVersion", usesHexion ? 8 : usesMidi ? 7 : version }, { "bpm", state.bpm }, { "channels", channels },
+    const int schemaVersion = usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
+    const auto root = object({ { "schemaVersion", schemaVersion }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
     if (usesMidi || usesHexion)
@@ -526,7 +570,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 8);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 9);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 

@@ -154,6 +154,20 @@ bool DirectoryManager::isSupportedPresetFile(const juce::File& file)
     return ext == ".fst" || ext == ".musikapreset";
 }
 
+juce::File DirectoryManager::recordedAudioFolder(const juce::File& projectFile)
+{
+    if (projectFile != juce::File())
+    {
+        const auto parent = projectFile.getParentDirectory();
+        if (parent.isDirectory())
+            return parent.getChildFile("Audio").getChildFile("Recorded");
+    }
+    return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+        .getChildFile("Musika")
+        .getChildFile("Audio")
+        .getChildFile("Recorded");
+}
+
 void DirectoryManager::addDirectory(const juce::File& path, DirectoryCategory category, const juce::String& displayName)
 {
     for (const auto& dir : directories)

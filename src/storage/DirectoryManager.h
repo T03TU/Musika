@@ -82,6 +82,7 @@ public:
     static bool isSupportedAudioFile(const juce::File& file);
     static bool isSupportedProjectFile(const juce::File& file);
     static bool isSupportedPresetFile(const juce::File& file);
+    static juce::File recordedAudioFolder(const juce::File& projectFile);
 
 private:
     std::vector<ManagedDirectory> directories;

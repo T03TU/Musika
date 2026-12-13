@@ -1,10 +1,13 @@
 #include "Sequencer.h"
+#include "AudioRecorder.h"
 #include "StreamSource.h"
 #include "../plugins/HostedProcessor.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <thread>
 
 namespace musika::engine
 {
@@ -203,7 +206,71 @@ struct Sequencer::MixBlock
     std::array<Cursor, maxClips> patterns;
     Plane instrumentLeft {}, instrumentRight {};
     Plane metroLeft {}, metroRight {};
+    Plane extLeft {}, extRight {};
 };
+
+namespace
+{
+bool extractExternalInput(const float* const* input, int inputChannels, int offset, int count,
+                          bool enabled, std::uint64_t mask, const MixerInputBinding& binding,
+                          float* outLeft, float* outRight) noexcept
+{
+    if (!enabled || input == nullptr || inputChannels <= 0 || !binding.hasExternalInput())
+    {
+        std::fill_n(outLeft, count, 0.0f);
+        std::fill_n(outRight, count, 0.0f);
+        return false;
+    }
+
+    const auto resolvePacked = [&](int hwChannel) -> const float*
+    {
+        if (hwChannel < 0 || hwChannel >= maxInputChannels)
+            return nullptr;
+        const std::uint64_t bit = std::uint64_t { 1 } << hwChannel;
+        if ((mask & bit) == 0)
+            return nullptr;
+        const int packed = std::popcount(mask & (bit - 1));
+        return packed < inputChannels ? input[packed] : nullptr;
+    };
+
+    const float* srcLeft = resolvePacked(binding.leftChannel);
+    if (srcLeft == nullptr)
+    {
+        std::fill_n(outLeft, count, 0.0f);
+        std::fill_n(outRight, count, 0.0f);
+        return false;
+    }
+
+    if (binding.isMono())
+    {
+        for (int frame = 0; frame < count; ++frame)
+        {
+            const float s = srcLeft[offset + frame];
+            const float clean = std::isfinite(s) ? s : 0.0f;
+            outLeft[frame] = clean;
+            outRight[frame] = clean;
+        }
+        return true;
+    }
+
+    const float* srcRight = resolvePacked(binding.rightChannel);
+    for (int frame = 0; frame < count; ++frame)
+    {
+        const float sl = srcLeft[offset + frame];
+        outLeft[frame] = std::isfinite(sl) ? sl : 0.0f;
+        if (srcRight != nullptr)
+        {
+            const float sr = srcRight[offset + frame];
+            outRight[frame] = std::isfinite(sr) ? sr : 0.0f;
+        }
+        else
+        {
+            outRight[frame] = 0.0f;
+        }
+    }
+    return true;
+}
+} // namespace
 
 std::shared_ptr<const Sample> makeTone()
 {
@@ -282,6 +349,15 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
 
     std::stable_sort(patternClips.begin(), patternClips.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
     std::stable_sort(audioClips.begin(), audioClips.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+
+    for (const auto& channel : channels)
+        hasInternalInput.set(static_cast<std::size_t>(channel.destination));
+    for (const auto& audio : audioClips)
+        hasInternalInput.set(static_cast<std::size_t>(audio.clip.destination));
+    for (const auto index : busOrder)
+        for (const auto& send : buses[static_cast<std::size_t>(index)].sends)
+            if (!send.sidechain)
+                hasInternalInput.set(static_cast<std::size_t>(send.destination));
 }
 
 Sequencer::Sequencer() : clipMix(std::make_unique<MixBlock>()) {}
@@ -405,6 +481,30 @@ void Sequencer::setRecordingArmed(bool armed) noexcept
     recordingArmed.store(armed, std::memory_order_release);
 }
 
+void Sequencer::setInputChannelMap(bool enabled, std::uint64_t mask) noexcept
+{
+    activeInputMask.store(mask, std::memory_order_release);
+    inputMapEnabled.store(enabled, std::memory_order_release);
+}
+
+void Sequencer::setLatencyState(PlaybackTrackingMode mode, int rtlSamples) noexcept
+{
+    latencyTrackingMode.store(mode, std::memory_order_release);
+    latencyRtlSamples.store(rtlSamples, std::memory_order_release);
+}
+
+void Sequencer::beginAudioRecording(AudioRecorderSession* session) noexcept
+{
+    activeRecSession.store(session, std::memory_order_release);
+}
+
+void Sequencer::endAudioRecording() noexcept
+{
+    activeRecSession.store(nullptr, std::memory_order_seq_cst);
+    while (audioRendering.load(std::memory_order_seq_cst))
+        std::this_thread::yield();
+}
+
 void Sequencer::triggerMetronomeVoice(const Sample& sample, double sampleRate, bool downbeat) noexcept
 {
     if (sample.sampleRate <= 0.0 || sample.audio.getNumChannels() <= 0 || sample.audio.getNumSamples() <= 0)
@@ -433,6 +533,14 @@ StereoPeak Sequencer::stereoMeter(int bus) const noexcept
     if (!juce::isPositiveAndBelow(bus, maxBusCount))
         return {};
     const auto& meter = meters[static_cast<std::size_t>(bus)];
+    return { meter.left.load(std::memory_order_relaxed), meter.right.load(std::memory_order_relaxed) };
+}
+
+StereoPeak Sequencer::extStereoMeter(int bus) const noexcept
+{
+    if (!juce::isPositiveAndBelow(bus, maxBusCount))
+        return {};
+    const auto& meter = extMeters[static_cast<std::size_t>(bus)];
     return { meter.left.load(std::memory_order_relaxed), meter.right.load(std::memory_order_relaxed) };
 }
 
@@ -590,11 +698,18 @@ void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexce
     liveTailSeconds = 2.0;
 }
 
-void Sequencer::render(float* const* output, int outputChannels, int frames, double sampleRate, LiveMidi* live) noexcept
+void Sequencer::render(float* const* output, int outputChannels, int frames, double sampleRate, LiveMidi* live,
+                       const float* const* input, int inputChannels) noexcept
 {
     if (frames <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0.0)
         return;
     const juce::ScopedNoDenormals noDenormals;
+    struct RenderGuard
+    {
+        std::atomic<bool>& flag;
+        explicit RenderGuard(std::atomic<bool>& f) noexcept : flag(f) { flag.store(true, std::memory_order_seq_cst); }
+        ~RenderGuard() noexcept { flag.store(false, std::memory_order_seq_cst); }
+    } renderGuard { audioRendering };
 
     // Snapshot destruction stays with the publisher, even when audio is stopped.
     if (retired.load() == nullptr)
@@ -632,6 +747,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             {
                 clipMix->equalizers = {};
                 for (auto& meter : meters)
+                {
+                    meter.left.store(0.0f, std::memory_order_relaxed);
+                    meter.right.store(0.0f, std::memory_order_relaxed);
+                }
+                for (auto& meter : extMeters)
                 {
                     meter.left.store(0.0f, std::memory_order_relaxed);
                     meter.right.store(0.0f, std::memory_order_relaxed);
@@ -684,12 +804,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     previousSampleRate = sampleRate;
     smoothedOutputGain.setTargetValue(outputGain.load(std::memory_order_relaxed));
 
+    auto* recSession = activeRecSession.load(std::memory_order_seq_cst);
+    const bool recActive = recSession != nullptr && recSession->acceptingAudio.load(std::memory_order_acquire);
     const bool song = (requested & songBit) != 0;
     const double end = current == nullptr ? 0.0 : song ? current->songEnd : current->patternEnd;
     const double nudge = tempoNudge.load(std::memory_order_relaxed);
     const double effectiveBpm = current == nullptr ? 0.0 : current->bpm * nudge;
     const double step = current == nullptr ? 0.0 : effectiveBpm / (60.0 * sampleRate);
-    bool playing = current != nullptr && end > 0.0 && (requested & playingBit) != 0;
+    bool playing = current != nullptr && (end > 0.0 || (song && recActive)) && (requested & playingBit) != 0;
     if (!song && beat > end && current != nullptr)
     {
         beat = end;
@@ -791,6 +913,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 
     bool missed = false;
     std::array<StereoPeak, maxBusCount> peaks {};
+    std::array<StereoPeak, maxBusCount> extPeaks {};
+    const bool extInputEnabled = inputMapEnabled.load(std::memory_order_acquire);
+    const std::uint64_t extInputMask = activeInputMask.load(std::memory_order_acquire);
     const auto busCount = current == nullptr ? 0 : current->buses.size();
     for (int offset = 0; offset < frames; offset += blockFrames)
     {
@@ -925,6 +1050,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         };
 
         int activeFrames = 0;
+        int recStartFrame = 0;
         bool metroMixedInBlock = false;
         for (int frame = 0; frame < count; ++frame)
         {
@@ -943,6 +1069,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 if (precountBeatsLeft <= epsilon)
                 {
                     precountBeatsLeft = 0.0;
+                    recStartFrame = frame + 1;
                     const double shifted = beat - syncPhaseOffset;
                     const double nearestBeat = std::round(shifted / metroBeatStep) * metroBeatStep;
                     const auto currentIdx = static_cast<std::int64_t>(std::floor((shifted + epsilon) / metroBeatStep));
@@ -961,8 +1088,13 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     beatRemainder = 0.0;
                     eventIndex = 0;
                 }
-                if (playing && (!song || beat + epsilon < end))
+                if (playing && (!song || recActive || beat + epsilon < end))
                 {
+                    if (recActive && precountBeatsLeft <= 0.0 && !recSession->hasStartBeat.load(std::memory_order_relaxed))
+                    {
+                        recSession->actualStartBeat.store(beat, std::memory_order_release);
+                        recSession->hasStartBeat.store(true, std::memory_order_release);
+                    }
                     ++activeFrames;
                     const double shifted = beat - syncPhaseOffset;
                     const auto beatIdx = static_cast<std::int64_t>(std::floor((shifted + epsilon) / metroBeatStep));
@@ -1097,13 +1229,20 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         const bool instrumentTail = live && current && !sendPanic && !playing
             && std::any_of(current->channels.begin(), current->channels.end(), [](const auto& channel)
                 { return channel.instrument.runtime && channel.instrument.runtime->hasHexionTail(); });
-        const int mixFrames = (monitoring || instrumentTail || metroMixedInBlock) ? count : activeFrames;
+        const bool anyExtMonitoring = current != nullptr && extInputEnabled && input != nullptr && inputChannels > 0
+            && std::any_of(current->buses.begin(), current->buses.end(), [](const Bus& b)
+            {
+                return b.inputBinding.hasExternalInput()
+                    && (b.inputBinding.monitorMode == MonitorMode::on
+                        || (b.inputBinding.monitorMode == MonitorMode::whenArmed && b.inputBinding.recordArmed));
+            });
+        const int mixFrames = (monitoring || instrumentTail || metroMixedInBlock || anyExtMonitoring) ? count : activeFrames;
         if (current)
         {
+            const auto previewBus = static_cast<std::size_t>(
+                juce::isPositiveAndBelow(metro.previewBus, static_cast<int>(busCount)) ? metro.previewBus : 0);
             if (metroMixedInBlock && mixFrames > 0)
             {
-                const auto previewBus = static_cast<std::size_t>(
-                    juce::isPositiveAndBelow(metro.previewBus, static_cast<int>(busCount)) ? metro.previewBus : 0);
                 if (current->activeBuses[previewBus])
                 {
                     juce::FloatVectorOperations::add(clipMix->left[previewBus].data(), clipMix->metroLeft.data(), mixFrames);
@@ -1136,14 +1275,57 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     }
                 }
 
+            const bool canRecordAudio = recActive && playing && precountBeatsLeft <= 0.0;
             for (const auto index : current->busOrder)
             {
                 const auto bus = static_cast<std::size_t>(index);
-                if (!current->activeBuses[bus] || mixFrames == 0)
+                DiskRecorderStream* recStream = canRecordAudio ? recSession->streams[bus] : nullptr;
+                const auto& settings = current->buses[bus];
+                const auto& binding = settings.inputBinding;
+                const bool busShouldProcess = current->activeBuses[bus] || (recStream != nullptr);
+
+                bool extValid = false;
+                if (binding.hasExternalInput() && (busShouldProcess || binding.alwaysMeterExt))
+                {
+                    extValid = extractExternalInput(input, inputChannels, offset, count,
+                                                    extInputEnabled, extInputMask, binding,
+                                                    clipMix->extLeft.data(), clipMix->extRight.data());
+                    const bool shouldMonitorForMeter = extValid
+                        && (binding.monitorMode == MonitorMode::on
+                            || (binding.monitorMode == MonitorMode::whenArmed && binding.recordArmed));
+                    if (extValid && (binding.alwaysMeterExt || binding.recordArmed || shouldMonitorForMeter))
+                    {
+                        for (int frame = 0; frame < count; ++frame)
+                        {
+                            extPeaks[bus].left = std::max(extPeaks[bus].left, std::abs(clipMix->extLeft[frame]));
+                            extPeaks[bus].right = std::max(extPeaks[bus].right, std::abs(clipMix->extRight[frame]));
+                        }
+                    }
+                    if (recStream != nullptr && binding.pickup == RecordingPickup::ext)
+                        recStream->pushBlock(clipMix->extLeft.data() + recStartFrame,
+                                             clipMix->extRight.data() + recStartFrame,
+                                             count - recStartFrame);
+                }
+
+                if (!busShouldProcess || mixFrames == 0)
                     continue;
+
+                const bool hasInternal = current->hasInternalInput[bus];
+                const bool shouldMonitor = extValid
+                    && (binding.monitorMode == MonitorMode::on
+                        || (binding.monitorMode == MonitorMode::whenArmed && binding.recordArmed));
+                if (!hasInternal && !shouldMonitor && recStream == nullptr
+                    && !(metroMixedInBlock && bus == previewBus))
+                    continue;
+
                 auto& left = clipMix->left[bus];
                 auto& right = clipMix->right[bus];
-                const auto& settings = current->buses[bus];
+                if (shouldMonitor)
+                {
+                    juce::FloatVectorOperations::add(left.data(), clipMix->extLeft.data(), mixFrames);
+                    juce::FloatVectorOperations::add(right.data(), clipMix->extRight.data(), mixFrames);
+                }
+
                 if (settings.swapStereo)
                     std::swap_ranges(left.begin(), left.begin() + mixFrames, right.begin());
                 if (settings.invertPolarity)
@@ -1152,6 +1334,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         left[frame] = -left[frame];
                         right[frame] = -right[frame];
                     }
+                if (recStream != nullptr && binding.pickup == RecordingPickup::mix)
+                    recStream->pushBlock(left.data() + recStartFrame,
+                                         right.data() + recStartFrame,
+                                         mixFrames - recStartFrame);
                 if (!settings.bypassEffects)
                     for (const auto& effect : settings.effects)
                         if (effect.runtime && !effect.bypass)
@@ -1166,7 +1352,15 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                             effect.runtime->process(left.data(), right.data(), mixFrames, sampleRate, effectiveBpm,
                                                     blockBeat, playing, effect, false, detector);
                         }
+                if (recStream != nullptr && binding.pickup == RecordingPickup::fx)
+                    recStream->pushBlock(left.data() + recStartFrame,
+                                         right.data() + recStartFrame,
+                                         mixFrames - recStartFrame);
                 clipMix->equalizers[bus].process(left.data(), right.data(), mixFrames, settings.trackEQ, sampleRate);
+                if (recStream != nullptr && binding.pickup == RecordingPickup::eq)
+                    recStream->pushBlock(left.data() + recStartFrame,
+                                         right.data() + recStartFrame,
+                                         mixFrames - recStartFrame);
                 const auto gain = settings.muted ? 0.0f : settings.gain;
                 const auto angle = (settings.pan + 1.0f) * (std::numbers::pi_v<float> / 4.0f);
                 const auto leftGain = gain * (settings.circularPan ? std::max(0.0f, std::cos(angle)) : 1.0f - std::max(0.0f, settings.pan));
@@ -1185,12 +1379,17 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     peaks[bus].left = std::max(peaks[bus].left, std::abs(left[frame]));
                     peaks[bus].right = std::max(peaks[bus].right, std::abs(right[frame]));
                 }
-                for (const auto& send : current->audibleSends[bus])
-                {
-                    const auto destination = static_cast<std::size_t>(send.destination);
-                    juce::FloatVectorOperations::addWithMultiply(clipMix->left[destination].data(), left.data(), send.gain, mixFrames);
-                    juce::FloatVectorOperations::addWithMultiply(clipMix->right[destination].data(), right.data(), send.gain, mixFrames);
-                }
+                if (recStream != nullptr && binding.pickup == RecordingPickup::lvl)
+                    recStream->pushBlock(left.data() + recStartFrame,
+                                         right.data() + recStartFrame,
+                                         mixFrames - recStartFrame);
+                if (current->activeBuses[bus])
+                    for (const auto& send : current->audibleSends[bus])
+                    {
+                        const auto destination = static_cast<std::size_t>(send.destination);
+                        juce::FloatVectorOperations::addWithMultiply(clipMix->left[destination].data(), left.data(), send.gain, mixFrames);
+                        juce::FloatVectorOperations::addWithMultiply(clipMix->right[destination].data(), right.data(), send.gain, mixFrames);
+                    }
             }
         }
 
@@ -1208,7 +1407,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         }
     }
 
-    if (song && (requested & playingBit) != 0 && precountBeatsLeft <= 0.0 && (end <= 0.0 || beat + epsilon >= end))
+    if (song && !recActive && (requested & playingBit) != 0 && precountBeatsLeft <= 0.0 && (end <= 0.0 || beat + epsilon >= end))
     {
         auto expected = requested;
         if (command.compare_exchange_strong(expected, requested & ~playingBit))
@@ -1236,6 +1435,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     {
         update(meters[bus].left, peaks[bus].left, bus < busCount);
         update(meters[bus].right, peaks[bus].right, bus < busCount);
+        update(extMeters[bus].left, extPeaks[bus].left, bus < busCount);
+        update(extMeters[bus].right, extPeaks[bus].right, bus < busCount);
     }
     if ((command.load() & ~(playingBit | songBit)) == (requested & ~(playingBit | songBit)))
         displayBeat.store(beat);

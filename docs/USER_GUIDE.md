@@ -10,7 +10,7 @@ Open **Settings** in the transport to choose Slate, Midnight, or Warm Studio. En
 
 ## Set up sound and load samples
 
-1. Open **Audio Settings** and choose your Windows output device. Enable two output channels for stereo.
+1. Open **Audio Settings** (**Settings → Audio**) and choose your Windows output and input devices. Enable stereo output channels and any hardware input channels you plan to record, choose **Playback tracking** (`Driver`, `Hybrid`, or `Mixer`), and verify the live Round-Trip Latency (RTL) readout.
 2. In the **Library** Browser, click **+** in the bottom-right footer (or right-click the tree) to add a Sample, Preset, or Project folder. Drag the divider between the Library and the workspace to resize the sidebar.
 3. Switch between the six saved view tabs (**ALL**, **PROJECT**, **PLUGINS**, **PRESETS**, **SOUNDS**, **STARRED**) at the top. Each tab remembers its own expanded folders, scroll position, and visual thumbnail setting (right-click a tab to toggle thumbnails or reset the view).
 4. Expand **Current project** to inspect live session **History** (double-click to restore a revision), **Patterns**, **Effects**, **Generators**, **Remote control** MIDI links, and in-use **Samples**. Expand **Recent files** for recently used samples, plugins, and projects.
@@ -68,6 +68,22 @@ Drag a knob or type a value in its readout. The change is audible during playbac
 | Reverb | Room size, decay, pre-delay, and damping. Drag the handle on the front corner of the room to resize it. |
 | Delay | Free time or tempo-synced note divisions, feedback, echo tone, and stereo spread. Drag the echo handle horizontally to change time or division and vertically to adjust feedback. The two colours show left and right taps. |
 
+### Record external audio
+
+1. Open **Settings → Audio** and enable the hardware input channels on your audio interface. Check the live **Round-Trip Latency (RTL)** readout and choose **Playback tracking** (`Driver`, `Hybrid`, or `Mixer`).
+2. Open the **Mixer** (**F9**), select an **Insert** track, and switch to the **Track** inspector tab.
+3. Choose an **Audio input**: pick **Mono** (`In 1`, `In 2`) for solo microphones or DI guitars (duplicated evenly to Left and Right), or **Stereo Pairs** (`In 1 - In 2`) for true stereo hardware sources. (`Master` does not bind external hardware inputs, but can be armed to record `MIX`/`FX`/`EQ`/`LVL` mixdowns.)
+4. Choose a **Recording pickup** tap:
+   - **EXT**: Raw hardware ADC input only (pre-mix, pre-effects, pre-EQ, pre-fader) — recommended for vocals and guitars so live monitoring effects are not baked into the WAV file.
+   - **MIX**: External input summed with internally routed tracks and pre-FX polarity/swap, before insert effects.
+   - **FX**: Post-insert effects rack (slots 1–10), before Track EQ.
+   - **EQ**: Post-Track EQ, before stereo width, pan, and fader.
+   - **LVL**: Final post-fader, post-pan stereo output.
+5. Set **Software monitor** (`Off`, `When Armed`, or `On`). When using your audio interface's hardware direct-monitor knob, set **Software monitor** to **Off** to avoid comb filtering, and enable **Always meter external input** to keep pre-fader input levels visible on the strip meter.
+6. Arm one or more Mixer strips with the circular **Record arm** button, optionally enable **Recording precount** (**Ctrl+P**), click **Record audio** in the top transport bar, and press **Play**. Press **Stop** to save 32-bit float WAV takes under `Audio/Recorded/` and place latency-aligned clips on the Playlist (undoable with **Ctrl+Z**). Use **Manual IDC** in the Track inspector if a driver requires extra sample-level offset trimming.
+
+See the [Audio Input and Recording specification](AUDIO_INPUT_SPEC.md) for DSP tap order and latency compensation details.
+
 ## Arrange and mix
 
 1. Click an empty part of a Playlist lane to place the active pattern. Drag a clip to move it in time or between lanes. To layer clips on one lane, place them separately and drag one over the other. Use **+ Lane** to add a lane and double-click a lane name to rename it.
@@ -91,3 +107,5 @@ Drag a knob or type a value in its readout. The change is audible during playbac
 | An insert meter moves but the output is silent | Check its sends to Master, then check Master gain, mute, and the output device. |
 | Audio streaming fell behind | Let the clip cache warm after a seek. If gaps recur, try increasing the device buffer or moving the audio to a local drive. |
 | A sample or clip fails to import | Try a mono or stereo PCM WAV. Put long recordings on the Playlist. |
+| A mono mic only plays in the left ear | In the Mixer Track Inspector, switch **Audio input** from the **Stereo Pairs** section (`In 1 - In 2`) to **Mono** (`In 1`). |
+| Live monitoring sounds hollow or phasey | Hardware direct monitoring and **Software monitor** are both active. Set **Software monitor** to **Off** or turn down the interface's Direct/MIX knob. |

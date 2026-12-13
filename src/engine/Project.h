@@ -6,6 +6,7 @@
 #include "../hexion/Patch.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 
 namespace musika::plugins { class HostedProcessor; }
@@ -20,6 +21,8 @@ inline constexpr int maxClips = 8192;
 inline constexpr int maxPatterns = 128;
 inline constexpr int maxChannels = 128;
 inline constexpr int maxAudioAssets = 256;
+inline constexpr int maxInputChannels = 64;
+inline constexpr int maxManualIdcSamples = 48000;
 inline constexpr Tick timelineLimit = maxBars * ticksPerBar;
 inline constexpr int maxId = 2'000'000'000;
 
@@ -121,6 +124,38 @@ struct Send
     bool operator==(const Send&) const = default;
 };
 
+enum class RecordingPickup : std::uint8_t
+{
+    ext = 0,
+    mix = 1,
+    fx = 2,
+    eq = 3,
+    lvl = 4
+};
+
+enum class MonitorMode : std::uint8_t
+{
+    off = 0,
+    whenArmed = 1,
+    on = 2
+};
+
+struct MixerInputBinding
+{
+    int leftChannel { -1 };
+    int rightChannel { -1 };
+    bool recordArmed { false };
+    RecordingPickup pickup { RecordingPickup::ext };
+    MonitorMode monitorMode { MonitorMode::whenArmed };
+    bool alwaysMeterExt { false };
+    int manualIdcSamples { 0 };
+
+    bool hasExternalInput() const noexcept { return leftChannel >= 0; }
+    bool isStereo() const noexcept { return leftChannel >= 0 && rightChannel >= 0; }
+    bool isMono() const noexcept { return leftChannel >= 0 && rightChannel < 0; }
+    bool operator==(const MixerInputBinding&) const = default;
+};
+
 struct Bus : MixSettings
 {
     std::vector<Send> sends { { 0, 1.0f } };
@@ -128,6 +163,7 @@ struct Bus : MixSettings
     bool invertPolarity {}, swapStereo {}, circularPan {}, bypassEffects {};
     float stereoWidth { 1.0f };
     std::optional<EffectParameters> trackEQ;
+    MixerInputBinding inputBinding;
     bool operator==(const Bus&) const = default;
 };
 
