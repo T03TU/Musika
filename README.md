@@ -1,12 +1,12 @@
-# Musika 0.5.0
+# Musika 0.6.0
 
 Musika is a Windows-first digital audio workstation for sample-based music. It uses C++20 and JUCE for the desktop interface, audio devices, and media decoding.
 
-[Download Musika 0.5.0 for Windows x64](https://github.com/T03TU/Musika/releases/download/v0.5.0/Musika-0.5.0-Windows-x64-Setup.exe)
+[Download Musika 0.6.0 for Windows x64](https://github.com/T03TU/Musika/releases/download/v0.6.0/Musika-0.6.0-Windows-x64-Setup.exe)
 
 Run Setup on Windows 10 or 11 x64, then open **Musika** from the Start menu. See [GitHub Releases](https://github.com/T03TU/Musika/releases) for release notes and checksums.
 
-> **Note:** The `0.5.0` Windows installer is currently unsigned. Verify the release SHA-256 checksum on [GitHub Releases](https://github.com/T03TU/Musika/releases) before running Setup.
+> **Note:** The `0.6.0` Windows installer is currently unsigned. Verify the release SHA-256 checksum on [GitHub Releases](https://github.com/T03TU/Musika/releases) before running Setup.
 
 | Component | Implementation |
 | --- | --- |
@@ -52,7 +52,7 @@ Install [NSIS](https://nsis.sourceforge.io/Download) on the build machine or ext
 $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -D MUSIKA_BUILD_INSTALLER=ON "-DMUSIKA_MAKENSIS=$nsis"
 cmake --build build --config Release --target MusikaInstaller
-Get-FileHash .\out\installer\Musika-0.5.0-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\out\installer\Musika-0.6.0-Windows-x64-Setup.exe -Algorithm SHA256
 ```
 
 CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`.
@@ -60,3 +60,12 @@ CMake builds the Release app, locates the redistributable Visual C++ runtime DLL
 Run Setup on Windows 10 or 11 x64. It installs offline under `%LOCALAPPDATA%\Programs\Musika` for the current Windows user without administrator privileges. Launch Musika from the Start menu. Close Musika before running Setup again to update it or removing it through **Settings → Apps**. The uninstaller removes the installed files, Start menu shortcut, and installer-owned project file registration. Projects, samples, and app settings are kept. Musika runs offline and does not transmit user data or telemetry.
 
 See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [Browser specification](docs/BROWSER_SPEC.md) for its architecture and sidecar format, the [Channel Rack specification](docs/CHANNEL_RACK_SPEC.md) for row actions and customization, the [Channel Sampler specification](docs/CHANNEL_SAMPLER_SPEC.md) for sample DSP and time-stretching, the [Automation Clips specification](docs/AUTOMATION_CLIPS_SPEC.md) for spline, LFO, and formula automation, the [Hexion specification](docs/HEXION_SYNTH_SPEC.md) for synthesizer controls and DSP, the [Metronome and Tempo Tapper specification](docs/METRONOME_TAPPER_SPEC.md) for click DSP and tap-tempo behavior, the [Audio Input and Recording specification](docs/AUDIO_INPUT_SPEC.md) for external hardware routing and latency compensation, and the [changelog](CHANGELOG.md) for release history.
+
+## License and third-party notices
+
+Musika is free software licensed under the **GNU Affero General Public License v3.0 or later** (`AGPL-3.0-or-later`), Copyright (C) 2026 MusikaAudio. See [LICENSE](LICENSE) for full terms and [NOTICE.md](NOTICE.md) for third-party attributions and installed license files.
+
+- **JUCE 8.0.4**: Used under the GNU AGPL-3.0 license (`Licenses/JUCE.md`).
+- **Steinberg VST3 SDK**: Combined via JUCE under GNU GPL-3.0 (`Licenses/VST3.txt`). *VST is a registered trademark of Steinberg Media Technologies GmbH.*
+- **Catch2 v3.7.1**: Boost Software License 1.0 (used exclusively for automated unit tests in `MusikaTests`, not distributed in `Musika.exe`).
+- **Steinberg ASIO SDK (optional)**: Official releases are built with `MUSIKA_ENABLE_ASIO=OFF`. Steinberg's proprietary ASIO SDK is not included or redistributable with AGPL-3.0 builds; `-DMUSIKA_ENABLE_ASIO=ON` is strictly for private local builds.

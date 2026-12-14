@@ -113,8 +113,9 @@ See the [Audio Input and Recording specification](AUDIO_INPUT_SPEC.md) for DSP t
 
 ## Save, relink, and export
 
+- Use **File → About Musika...** to check your installed version, copyright, GNU AGPL-3.0 license terms, Corresponding Source repository link, and third-party component notices (`LICENSE.txt`, `NOTICE.md`, and `Licenses/`).
 - Use **File → Save** to create a `.musika` project. Launch Musika once to register its project icon and double-click `.musika` projects in Windows Explorer to open them. An asterisk marks unsaved edits. Use **Ctrl+Z** to undo and **Ctrl+Y** or **Ctrl+Shift+Z** to redo during the session.
-- To move a project, place its media in a folder beside the manifest before importing and copy the whole project folder. Media outside that folder is saved by absolute path. Older `.musika` projects still open with their original effect processing. Projects with detailed built-in effect settings use schema version 4. Changing a sound control on an older insert switches it to the new processing for that effect.
+- To move a project, place its media in a folder beside the manifest before importing and copy the whole project folder. Media outside that folder is saved by absolute path. Older `.musika` projects still open with their original effect processing and pitching (up through schema v12, automatically writing only the lowest schema version needed for the features in use). Changing a sound control on an older insert switches it to the new processing for that effect.
 - For missing sampler media, select the channel and use **Relink**. For Playlist audio, right-click the affected clip and choose **Relink audio source**. Use audio at the original sample rate and with at least the original number of frames to preserve the edit boundaries.
 - Use **File → Export Song as WAV** and choose 48 or 44.1 kHz. Both export stereo 24-bit PCM through the Master mix from the beginning to the final clip boundary. Export requires the media and plugins used by the arrangement and runs independently of the live transport. Use **Cancel export** in the status area to stop it.
 

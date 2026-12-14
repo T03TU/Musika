@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 MusikaAudio
+
 #pragma once
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -69,6 +72,7 @@ private:
     void showFileMenu();
     enum class SettingsPage { workspace, audio, midi };
     void showSettings(SettingsPage);
+    void showAboutDialog();
     void showTypingOptions();
     void applyMidiScale();
     void toggleTypingPiano();
@@ -238,6 +242,7 @@ private:
     Workspace editorsWorkspace;
     juce::TooltipWindow tooltips { this };
     juce::Component::SafePointer<juce::DialogWindow> settingsWindow;
+    juce::Component::SafePointer<juce::DialogWindow> aboutWindow;
     std::array<juce::TextButton, 4> editors;
     juce::TextButton fileButton { "File" };
     WorkspaceIconButton playButton { "Play", WorkspaceIconButton::Icon::play },

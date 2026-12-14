@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 MusikaAudio
+
 #include "MainWindow.h"
 #include "MidiSettingsPanel.h"
 #include <algorithm>
@@ -444,6 +447,11 @@ void MainContentComponent::applyWorkspaceTheme()
                 tabs->getTabbedButtonBar().setTabBackgroundColour(tab, palette.background);
         window->sendLookAndFeelChange();
     }
+    if (auto* window = aboutWindow.getComponent())
+    {
+        window->setBackgroundColour(palette.background);
+        window->sendLookAndFeelChange();
+    }
     if (effectWindow)
         effectWindow->sendLookAndFeelChange();
     if (tempoTapperWindow)
@@ -625,7 +633,154 @@ private:
     juce::Label latencyTitle, trackingLabel, latencyReadout;
     juce::ComboBox trackingBox;
 };
+
+juce::File findBundledDoc(std::initializer_list<const char*> candidates)
+{
+    auto dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+    for (int depth = 0; depth < 6 && dir.exists(); ++depth)
+    {
+        for (const char* name : candidates)
+        {
+            const auto candidate = dir.getChildFile(name);
+            if (candidate.exists())
+                return candidate;
+        }
+        const auto parent = dir.getParentDirectory();
+        if (parent == dir)
+            break;
+        dir = parent;
+    }
+    return {};
+}
+
+class AboutDialogPanel final : public juce::Component
+{
+public:
+    AboutDialogPanel()
+    {
+        title.setText("Musika " + juce::String(MUSIKA_VERSION), juce::dontSendNotification);
+        title.setFont(workspace::font(20.0f, juce::Font::bold));
+        copyright.setText("Copyright (C) 2026 MusikaAudio  |  GNU AGPL-3.0-or-later", juce::dontSendNotification);
+        copyright.setFont(workspace::font(13.0f));
+
+        legalText.setMultiLine(true, true);
+        legalText.setReadOnly(true);
+        legalText.setScrollbarsShown(true);
+        legalText.setCaretVisible(false);
+        legalText.setFont(workspace::font(12.5f));
+        legalText.setText(
+            "Musika is free software: you can redistribute it and/or modify it under the terms of the "
+            "GNU Affero General Public License as published by the Free Software Foundation, either "
+            "version 3 of the License, or (at your option) any later version.\n\n"
+            "NO WARRANTY: This program is distributed in the hope that it will be useful, WITHOUT ANY "
+            "WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR "
+            "PURPOSE. See the GNU Affero General Public License (LICENSE.txt) for full details.\n\n"
+            "CORRESPONDING SOURCE: Source code for Musika is publicly available at:\n"
+            "https://github.com/T03TU/Musika\n\n"
+            "THIRD-PARTY NOTICES:\n"
+            "- JUCE 8.0.4 (GNU AGPL-3.0) - https://github.com/juce-framework/JUCE\n"
+            "- Steinberg VST3 SDK (GNU GPL-3.0, combined under AGPL-3.0 s.13) - "
+            "VST is a registered trademark of Steinberg Media Technologies GmbH.\n"
+            "- FLAC (BSD), Ogg Vorbis (BSD-3-Clause), Independent JPEG Group jpeglib (IJG), "
+            "libpng (libpng/zlib), zlib (zlib), HarfBuzz (Old MIT), SheenBidi (Apache-2.0).\n"
+            "- Unit test framework (not distributed in Musika.exe): Catch2 v3.7.1 (BSL-1.0).\n"
+            "- Official AGPL-3.0 builds exclude the proprietary Steinberg ASIO SDK (MUSIKA_ENABLE_ASIO=OFF).");
+
+        viewLicense.onClick = []
+        {
+            const auto file = findBundledDoc({ "LICENSE.txt", "LICENSE" });
+            if (file.existsAsFile() && file.startAsProcess())
+                return;
+            juce::URL("https://www.gnu.org/licenses/agpl-3.0.html").launchInDefaultBrowser();
+        };
+        viewNotices.onClick = []
+        {
+            const auto file = findBundledDoc({ "NOTICE.md", "Licenses" });
+            if (file.exists() && file.startAsProcess())
+                return;
+            juce::URL("https://github.com/T03TU/Musika/blob/main/NOTICE.md").launchInDefaultBrowser();
+        };
+        viewSource.onClick = []
+        {
+            juce::URL("https://github.com/T03TU/Musika").launchInDefaultBrowser();
+        };
+        closeButton.onClick = [this]
+        {
+            if (auto* window = findParentComponentOfClass<juce::DialogWindow>())
+                window->exitModalState(0);
+        };
+
+        for (auto* component : std::initializer_list<juce::Component*>{
+                 &title, &copyright, &legalText, &viewLicense, &viewNotices, &viewSource, &closeButton })
+            addAndMakeVisible(*component);
+
+        lookAndFeelChanged();
+        setSize(560, 390);
+    }
+
+    void lookAndFeelChanged() override
+    {
+        const auto& palette = workspace::colours(*this);
+        title.setColour(juce::Label::textColourId, palette.text);
+        copyright.setColour(juce::Label::textColourId, palette.accent);
+        legalText.setColour(juce::TextEditor::backgroundColourId, palette.panel);
+        legalText.setColour(juce::TextEditor::textColourId, palette.text);
+        legalText.setColour(juce::TextEditor::outlineColourId, palette.line);
+        legalText.applyColourToAllText(palette.text, true);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(16);
+        title.setBounds(area.removeFromTop(26));
+        copyright.setBounds(area.removeFromTop(20));
+        area.removeFromTop(10);
+        auto buttons = area.removeFromBottom(30);
+        area.removeFromBottom(12);
+        legalText.setBounds(area);
+
+        viewLicense.setBounds(buttons.removeFromLeft(116));
+        buttons.removeFromLeft(8);
+        viewNotices.setBounds(buttons.removeFromLeft(140));
+        buttons.removeFromLeft(8);
+        viewSource.setBounds(buttons.removeFromLeft(112));
+        closeButton.setBounds(buttons.removeFromRight(84));
+    }
+
+private:
+    juce::Label title, copyright;
+    juce::TextEditor legalText;
+    juce::TextButton viewLicense { "View License" },
+                     viewNotices { "Third-Party Notices" },
+                     viewSource { "Source Code" },
+                     closeButton { "Close" };
+};
 } // namespace
+
+void MainContentComponent::showAboutDialog()
+{
+    releaseTypingKeys(true);
+    if (auto* window = aboutWindow.getComponent())
+    {
+        window->toFront(true);
+        return;
+    }
+
+    const auto colour = theme.colours().background;
+    juce::DialogWindow::LaunchOptions dialog;
+    dialog.dialogTitle = "About Musika";
+    dialog.dialogBackgroundColour = colour;
+    dialog.content.setOwned(new AboutDialogPanel());
+    dialog.componentToCentreAround = this;
+    dialog.escapeKeyTriggersCloseButton = true;
+    dialog.useNativeTitleBar = true;
+    dialog.resizable = false;
+    if (auto* window = dialog.launchAsync())
+    {
+        window->setLookAndFeel(&theme);
+        aboutWindow = window;
+    }
+}
 
 void MainContentComponent::showSettings(SettingsPage page)
 {

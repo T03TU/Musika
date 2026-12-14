@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 MusikaAudio
+
 #include "MainWindow.h"
 #include "ChordPresets.h"
 #include "../engine/SamplerCache.h"
@@ -746,6 +749,12 @@ MainContentComponent::~MainContentComponent()
         audioEngine.getAudioRecorder().stopSession({});
     }
     if (auto* window = settingsWindow.getComponent())
+    {
+        window->setContentOwned(nullptr, false);
+        window->setLookAndFeel(nullptr);
+        window->exitModalState(0);
+    }
+    if (auto* window = aboutWindow.getComponent())
     {
         window->setContentOwned(nullptr, false);
         window->setLookAndFeel(nullptr);
@@ -2203,6 +2212,8 @@ void MainContentComponent::showFileMenu()
     menu.addItem(10, "Scan installed VST3 plugins", !mediaBusy);
     menu.addItem(11, "Scan a VST3 folder...", !mediaBusy);
     menu.addSeparator();
+    menu.addItem(12, "About Musika...");
+    menu.addSeparator();
     menu.addItem(5, "Quit");
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fileButton),
         [safe = SafePointer(this)](int choice)
@@ -2222,6 +2233,7 @@ void MainContentComponent::showFileMenu()
                 case 9: safe->undo(true); break;
                 case 10: safe->scanPlugins(false); break;
                 case 11: safe->scanPlugins(true); break;
+                case 12: safe->showAboutDialog(); break;
                 default: break;
             }
         });

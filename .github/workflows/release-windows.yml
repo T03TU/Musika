@@ -57,6 +57,9 @@ jobs:
           }
           $version = $Matches[1]
 
+          $orgId = if ($env:VAR_ORG_ID) { $env:VAR_ORG_ID } else { $env:SECRET_ORG_ID }
+          $hasSignPathConfig = [bool]($env:SECRET_API_TOKEN -and $orgId)
+
           if ('${{ github.event_name }}' -eq 'push' -and '${{ github.ref_type }}' -eq 'tag') {
             $tagName = '${{ github.ref_name }}'
             if ($tagName -match '^v([0-9]+\.[0-9]+\.[0-9]+)(?:-.+)?$') {
@@ -65,12 +68,16 @@ jobs:
                 exit 1
               }
             }
-            $enableSignPath = 'true'
+            if ($hasSignPathConfig) {
+              $enableSignPath = 'true'
+            } else {
+              Write-Host '::warning::SignPath secrets are not configured; falling back to unsigned release build.'
+              $enableSignPath = 'false'
+            }
           } else {
             $enableSignPath = if ($env:INPUT_SIGN -eq 'true') { 'true' } else { 'false' }
           }
 
-          $orgId = if ($env:VAR_ORG_ID) { $env:VAR_ORG_ID } else { $env:SECRET_ORG_ID }
           $projectSlug = if ($env:VAR_PROJECT_SLUG) { $env:VAR_PROJECT_SLUG } else { 'musika' }
           $policySlug = if ($env:INPUT_POLICY) {
             $env:INPUT_POLICY
@@ -254,6 +261,52 @@ jobs:
           "$hash  $setupName" | Set-Content -LiteralPath "$setupPath.sha256" -Encoding ASCII
           Get-Content -LiteralPath "$setupPath.sha256"
 
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          $version = '${{ steps.config.outputs.version }}'
+          $setupName = "Musika-$version-Windows-x64-Setup.exe"
+          $checksumLine = (Get-Content -LiteralPath "out/installer/$setupName.sha256" -Raw).Trim()
+          $changelog = Get-Content -LiteralPath 'CHANGELOG.md' -Raw
+          $pattern = "(?ms)^##\s+$([regex]::Escape($version))\s*\r?\n(.*?)(?=^##\s+|\z)"
+          if ($changelog -notmatch $pattern) {
+            Write-Error "Could not find section '## $version' in CHANGELOG.md."
+            exit 1
+          }
+          $sectionBody = $Matches[1].Trim()
+          if (-not $sectionBody) {
+            Write-Error "Changelog section '## $version' is empty."
+            exit 1
+          }
+
+          $signingNote = if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
+            "Signed with Authenticode by SignPath Foundation via SignPath.io."
+          } else {
+            "This installer build is **unsigned**. Verify the SHA-256 checksum below before running Setup."
+          }
+
+          $notes = @(
+            $sectionBody
+            ""
+            "## Installer & Verification"
+            ""
+            $signingNote
+            ""
+            '```text'
+            $checksumLine
+            '```'
+            ""
+            "## License & Source Code"
+            ""
+            "Musika is free software licensed under the **GNU Affero General Public License v3.0 or later** (AGPL-3.0-or-later)."
+            ""
+            ('- **Corresponding Source (`v{0}`):** https://github.com/T03TU/Musika/tree/v{0}' -f $version)
+            "- **License:** https://github.com/T03TU/Musika/blob/v$version/LICENSE"
+            "- **Third-Party Notices:** https://github.com/T03TU/Musika/blob/v$version/NOTICE.md"
+          ) -join "`n"
+
+          Set-Content -LiteralPath 'out/installer/release-notes.md' -Value $notes -Encoding UTF8
+
       - name: Upload installer workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -263,10 +316,12 @@ jobs:
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe.sha256
           if-no-files-found: error
 
-      - name: Publish signed installer to GitHub Release
-        if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && steps.config.outputs.enable_signpath == 'true' }}
+      - name: Publish installer to GitHub Release
+        if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
         uses: softprops/action-gh-release@v2
         with:
+          name: Musika ${{ steps.config.outputs.version }}
+          body_path: out/installer/release-notes.md
           files: |
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe.sha256

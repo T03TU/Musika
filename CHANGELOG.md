@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Automation Clips
 
@@ -20,10 +20,6 @@
 - Added WAV `cue ` / `smpl` region/loop metadata parsing and backward-compatible project **schema v10** persistence (retaining `<= v9` when sampler settings are default), full offline `WavExport` parity, and expanded [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md) coverage.
 - Linked **Playlist Audio Clips** directly to their matching **Channel Sampler**: double-clicking any Playlist audio clip (or choosing **Open in Channel Sampler...**) opens its sampler, and any edits (`Reverse`, Precomputed Tools/Valve, live `PITCH`/`RANGE`, `Time stretching`, `START OFFSET`, `Loop`, `INS` Envelope/LFO/SVF Filter, `VOL`/`PAN`/Mute, and `TRACK` routing) reflect immediately in Playlist clip waveforms/durations, Song-mode playback, and WAV exports.
 
-### Stability & Shutdown
-
-- Hardened application shutdown to prevent lingering or suspended processes on exit: `AudioEngine::shutdown()` now stops the sequencer, recording session, MIDI input, and audio device before UI teardown; `AudioRecorder` and `StreamSource` worker threads use bounded `stopThread` timeouts; and closing the window dismisses open file choosers and clears streamed assets cleanly.
-
 ### Channel Rack & Mixer Improvements
 
 - Unified the Channel Rack row menu (`ChannelRackComponent::showChannelMenu()` / `showAutomationActions()`) with **Replace** (`Basic Synth`, `Hexion`, `Sampler`, and scanned VST3 instruments), **Duplicate**, **Delete**, **Rename, color & icon...** (also bound to **F2** in the Channel Rack), and a **Steps** submenu (`Fill every 2/4/8 steps`, `Rotate left`, `Rotate right`), plus drag-to-Playlist (`musika-file:`) for audio sampler rows and deduplicated `Audio` filter visibility (`isAssetVisibleInAudioRows()`).
@@ -32,6 +28,30 @@
 - Added automatic Mixer track naming synchronized from routed and renamed channels (`Project::syncAutoBusName()`), plus right-click **Rename track...** and **Reset name** on Mixer strips propagated to Channel Rack routing dropdowns, the Channel inspector, the Channel Sampler title bar, and Mixer route/send dialogs.
 - Added zero-ghost automation deletion cleanup in `Sequencer::syncAutomationSnapshotAtomics()` so deleting an automation channel clears active target/telemetry atomics, de-zippers, and voices immediately without stale modulation values.
 - Added backward-compatible project **schema v12** persistence (`ProjectSerializer`, retaining `<= v11` when channel colors/icons and Mixer track names are unused).
+
+### Audio Interface, External Input & Disk Recording
+
+- Added multi-channel audio input support in `AudioEngine` and **Settings → Audio** (up to 64 physical input channels with automatic `(0, 2)` output-only fallback, `PlaybackTrackingMode` (`Driver`, `Hybrid`, `Mixer`), live Round-Trip Latency (RTL) telemetry, `workspace.xml` device/tracking persistence, and opt-in Windows Steinberg ASIO support via `MUSIKA_ENABLE_ASIO` / `MUSIKA_ASIO_SDK_DIR`).
+- Added per-bus `MixerInputBinding` in the Mixer Strip and Track Inspector: **Stereo Pairs** (`In 1 - In 2`) and **Mono** dual-duplication (`In 1`) routing, 5 recording pickup taps (`EXT`, `MIX`, `FX`, `EQ`, `LVL`), 3-state Software Monitoring Gate (`Off`, `When Armed`, `On`), **Always meter external input** pre-fader strip metering, and per-track **Manual IDC** (`±48000` samples).
+- Added lock-free SPSC (`juce::AbstractFifo`) 32-bit IEEE float WAV disk recording (`AudioRecorder`) with automatic RTL + positive/negative IDC sample alignment, a dedicated **Record audio** transport button synchronized with precount and Song-mode playback, automatic Playlist `AudioAsset` + non-overlapping `Clip` placement on stop, and atomic `ProjectHistory` undo/redo.
+- Added backward-compatible project schema v9 serialization for `MixerInputBinding` (retaining `<= v8` when all bindings are default).
+
+### Metronome & Tempo Tapper
+
+- Added sample-accurate `MetronomeBank` with 5 resident 32-bit float click presets (`Hi-hat`, `Tick`, `Beep`, `Cowbell`, `Pulse`), `+500c` 4-point cubic Hermite Beat 1 pitch accenting, `4/4`, `3/4`, `5/4`, and `6/8` time signature support, `-12` to `+12 dB` gain with `> 0 dB` `tanh()` soft-clipper, preview mixer bus routing, solo-aware auditioning, and `WavExport` offline suppression.
+- Added `1–2` bar **Recording precount** (`Ctrl+P`) with negative-bar transport countdown and **Precount only when recording** option.
+- Added floating **Tempo Tapper** (`Ctrl+F5` or right-click **BPM**) with `std::chrono::steady_clock` rolling $\Delta t$ averaging, `2500 ms` inactivity reset, `Apply`/`Preview`, `Mute`, `Sync` Beat 1 phase alignment, `Round`, momentary `±2%` `− Nudge` / `Nudge +`, and live jitter/interval telemetry chart.
+
+### Stability & Shutdown
+
+- Hardened application shutdown to prevent lingering or suspended processes on exit: `AudioEngine::shutdown()` now stops the sequencer, recording session, MIDI input, and audio device before UI teardown; `AudioRecorder` and `StreamSource` worker threads use bounded `stopThread` timeouts; and closing the window dismisses open file choosers and clears streamed assets cleanly.
+
+### Licensing, Packaging & Compliance
+
+- Added [NOTICE.md](NOTICE.md) documenting GNU AGPL-3.0-or-later (`LICENSE`), Corresponding Source availability, bundled third-party licenses (JUCE, Steinberg VST3 SDK with trademark notice, FLAC, Ogg Vorbis, jpeglib, libpng, zlib, HarfBuzz, SheenBidi, Catch2 test-only notice), and the exclusion of Steinberg's proprietary ASIO SDK from official releases.
+- Updated `cmake/WindowsInstaller.cmake` and `packaging/Musika.nsi` to install `LICENSE.txt` and `NOTICE.md` alongside `Licenses/`, populate `LegalCopyright` and `URLInfoAbout`, and uninstall all license files cleanly.
+- Added `SPDX-License-Identifier: AGPL-3.0-or-later` and `Copyright (C) 2026 MusikaAudio` headers across all Musika source files in `src/`, and added **File → About Musika...** in the UI for interactive license, warranty, source, and third-party notice access.
+- Updated `.github/workflows/release-windows.yml` to automatically generate release notes from `CHANGELOG.md` and fall back to unsigned GitHub Release publishing when SignPath credentials are not configured.
 
 ## 0.5.0
 
@@ -51,19 +71,6 @@
 - Added a reactive bottom metadata inspector (`Title`, `Date`, `Size`, `Path` over category vector watermarks) that switches to an interactive audio waveform scrubber with sample stats and **Stop** control when an audio file is selected.
 - Added a collapsible **TAGS** filter pill drawer, instant incremental search with automatic ancestor expansion, starring/favorites, and a draggable Library sidebar splitter persisted in `workspace.xml`.
 - Extended drag-and-drop across editors so instruments drop into the Channel Rack, patterns from **Current project** drop onto Playlist lanes, and built-in/VST3 effects drop onto Mixer tracks.
-
-### Audio Interface, External Input & Disk Recording
-
-- Added multi-channel audio input support in `AudioEngine` and **Settings → Audio** (up to 64 physical input channels with automatic `(0, 2)` output-only fallback, `PlaybackTrackingMode` (`Driver`, `Hybrid`, `Mixer`), live Round-Trip Latency (RTL) telemetry, `workspace.xml` device/tracking persistence, and opt-in Windows Steinberg ASIO support via `MUSIKA_ENABLE_ASIO` / `MUSIKA_ASIO_SDK_DIR`).
-- Added per-bus `MixerInputBinding` in the Mixer Strip and Track Inspector: **Stereo Pairs** (`In 1 - In 2`) and **Mono** dual-duplication (`In 1`) routing, 5 recording pickup taps (`EXT`, `MIX`, `FX`, `EQ`, `LVL`), 3-state Software Monitoring Gate (`Off`, `When Armed`, `On`), **Always meter external input** pre-fader strip metering, and per-track **Manual IDC** (`±48000` samples).
-- Added lock-free SPSC (`juce::AbstractFifo`) 32-bit IEEE float WAV disk recording (`AudioRecorder`) with automatic RTL + positive/negative IDC sample alignment, a dedicated **Record audio** transport button synchronized with precount and Song-mode playback, automatic Playlist `AudioAsset` + non-overlapping `Clip` placement on stop, and atomic `ProjectHistory` undo/redo.
-- Added backward-compatible project schema v9 serialization for `MixerInputBinding` (retaining `<= v8` when all bindings are default).
-
-### Metronome & Tempo Tapper
-
-- Added sample-accurate `MetronomeBank` with 5 resident 32-bit float click presets (`Hi-hat`, `Tick`, `Beep`, `Cowbell`, `Pulse`), `+500c` 4-point cubic Hermite Beat 1 pitch accenting, `4/4`, `3/4`, `5/4`, and `6/8` time signature support, `-12` to `+12 dB` gain with `> 0 dB` `tanh()` soft-clipper, preview mixer bus routing, solo-aware auditioning, and `WavExport` offline suppression.
-- Added `1–2` bar **Recording precount** (`Ctrl+P`) with negative-bar transport countdown and **Precount only when recording** option.
-- Added floating **Tempo Tapper** (`Ctrl+F5` or right-click **BPM**) with `std::chrono::steady_clock` rolling $\Delta t$ averaging, `2500 ms` inactivity reset, `Apply`/`Preview`, `Mute`, `Sync` Beat 1 phase alignment, `Round`, momentary `±2%` `− Nudge` / `Nudge +`, and live jitter/interval telemetry chart.
 
 ### Interface
 
@@ -90,19 +97,6 @@
 - Added a selected-track Mixer inspector with ten effect slots, wet/dry and bypass controls, and a switch to bypass the whole effects rack.
 - Added Mixer controls for routing exclusively to a bus and feeding an external detector signal to Musika's Compressor. Solo follows the audible routes and sidechains you need for monitoring. WAV exports use the saved mix.
 - Added track EQ, polarity inversion, left/right swap, stereo width, and optional circular panning, plus dB faders and stereo meters with peak hold.
-
-### Audio Interface, External Input & Disk Recording
-
-- Added multi-channel audio input support in `AudioEngine` and **Settings → Audio** (up to 64 physical input channels with automatic `(0, 2)` output-only fallback, `PlaybackTrackingMode` (`Driver`, `Hybrid`, `Mixer`), live Round-Trip Latency (RTL) telemetry, `workspace.xml` device/tracking persistence, and opt-in Windows Steinberg ASIO support via `MUSIKA_ENABLE_ASIO` / `MUSIKA_ASIO_SDK_DIR`).
-- Added per-bus `MixerInputBinding` in the Mixer Strip and Track Inspector: **Stereo Pairs** (`In 1 - In 2`) and **Mono** dual-duplication (`In 1`) routing, 5 recording pickup taps (`EXT`, `MIX`, `FX`, `EQ`, `LVL`), 3-state Software Monitoring Gate (`Off`, `When Armed`, `On`), **Always meter external input** pre-fader strip metering, and per-track **Manual IDC** (`±48000` samples).
-- Added lock-free SPSC (`juce::AbstractFifo`) 32-bit IEEE float WAV disk recording (`AudioRecorder`) with automatic RTL + positive/negative IDC sample alignment, a dedicated **Record audio** transport button synchronized with precount and Song-mode playback, automatic Playlist `AudioAsset` + non-overlapping `Clip` placement on stop, and atomic `ProjectHistory` undo/redo.
-- Added backward-compatible project schema v9 serialization for `MixerInputBinding` (retaining `<= v8` when all bindings are default).
-
-### Metronome & Tempo Tapper
-
-- Added sample-accurate `MetronomeBank` with 5 resident 32-bit float click presets (`Hi-hat`, `Tick`, `Beep`, `Cowbell`, `Pulse`), `+500c` 4-point cubic Hermite Beat 1 pitch accenting, `4/4`, `3/4`, `5/4`, and `6/8` time signature support, `-12` to `+12 dB` gain with `> 0 dB` `tanh()` soft-clipper, preview mixer bus routing, solo-aware auditioning, and `WavExport` offline suppression.
-- Added `1–2` bar **Recording precount** (`Ctrl+P`) with negative-bar transport countdown and **Precount only when recording** option.
-- Added floating **Tempo Tapper** (`Ctrl+F5` or right-click **BPM**) with `std::chrono::steady_clock` rolling $\Delta t$ averaging, `2500 ms` inactivity reset, `Apply`/`Preview`, `Mute`, `Sync` Beat 1 phase alignment, `Round`, momentary `±2%` `− Nudge` / `Nudge +`, and live jitter/interval telemetry chart.
 
 ### Interface and project files
 

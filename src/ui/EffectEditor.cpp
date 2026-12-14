@@ -1,4 +1,7 @@
-﻿#include "EffectEditor.h"
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 MusikaAudio
+
+#include "EffectEditor.h"
 #include "WorkspaceTheme.h"
 #include <algorithm>
 #include <cmath>

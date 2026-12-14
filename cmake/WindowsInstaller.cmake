@@ -26,6 +26,10 @@ foreach(path_var IN ITEMS MUSIKA_SIGNPATH_DIR MUSIKA_SIGNED_EXE MUSIKA_SIGNED_UN
     endif()
 endforeach()
 
+set(root_notices
+    "${PROJECT_SOURCE_DIR}/LICENSE|LICENSE.txt"
+    "${PROJECT_SOURCE_DIR}/NOTICE.md|NOTICE.md"
+)
 set(juce_modules "${juce_SOURCE_DIR}/modules")
 set(installer_notices
     "${juce_SOURCE_DIR}/LICENSE.md|JUCE.md"
@@ -47,6 +51,14 @@ foreach(runtime IN LISTS CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
     cmake_path(GET runtime FILENAME filename)
     cmake_path(NATIVE_PATH runtime native_source)
     string(APPEND payload_install "  File \"${native_source}\"\n")
+    string(APPEND payload_uninstall "  Delete \"$INSTDIR\\${filename}\"\n")
+endforeach()
+foreach(notice IN LISTS root_notices)
+    string(REPLACE "|" ";" notice "${notice}")
+    list(GET notice 0 source)
+    list(GET notice 1 filename)
+    cmake_path(NATIVE_PATH source native_source)
+    string(APPEND payload_install "  File \"/oname=${filename}\" \"${native_source}\"\n")
     string(APPEND payload_uninstall "  Delete \"$INSTDIR\\${filename}\"\n")
 endforeach()
 

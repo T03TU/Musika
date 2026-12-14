@@ -1,6 +1,6 @@
 # Automated SignPath Release Build
 
-> **Status:** SignPath Foundation open-source code signing is currently **pending application approval**. Until SignPath is approved and the repository secrets/variables below are configured, use **Actions → Build and Sign Windows Installer → Run workflow** with `sign_with_signpath: false` for unsigned CI verification builds.
+> **Status:** SignPath Foundation open-source code signing is currently **pending application approval**. Until SignPath secrets and variables are configured in GitHub Actions, pushing a `v*` tag automatically falls back to building, testing, and publishing an **unsigned** Windows installer with its `.sha256` checksum and generated release notes (and **Actions → Build and Sign Windows Installer → Run workflow** with `sign_with_signpath: false` runs unsigned CI verification builds). Once SignPath is approved and configured, `v*` tag pushes will automatically run the full two-step signing pipeline.
 
 Musika’s [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) workflow is configured to build, test, sign with [SignPath.io](https://signpath.io/), verify, and publish the Windows x64 installer when a version tag (`v*`) is pushed or when run manually via **Actions → Build and Sign Windows Installer → Run workflow**.
 
@@ -49,7 +49,7 @@ In GitHub under **Settings → Secrets and variables → Actions**:
 ## 3. Running a release or dry run
 
 - **Dry-run without SignPath:** Go to **Actions → Build and Sign Windows Installer → Run workflow**, set `sign_with_signpath` to `false`, and run. This validates the Release build, `MusikaTests`, and unsigned NSIS packaging in CI.
-- **Official signed release:** Update `project(Musika VERSION X.Y.Z LANGUAGES CXX)` in [`CMakeLists.txt`](../CMakeLists.txt), commit, push tag `vX.Y.Z` (e.g., `v0.5.1`), approve the two signing requests in SignPath if manual approval is enabled, and the signed `.exe` + `.sha256` will be attached to the GitHub Release.
+- **Release tag publishing (`v*`):** Update `project(Musika VERSION X.Y.Z LANGUAGES CXX)` in [`CMakeLists.txt`](../CMakeLists.txt), update [`CHANGELOG.md`](../CHANGELOG.md), commit, and push tag `vX.Y.Z` (e.g., `v0.6.0`). If SignPath secrets are configured, the workflow signs `Musika.exe`, `Uninstall.exe`, and `Musika-<version>-Windows-x64-Setup.exe` (approve the two signing requests in SignPath if manual approval is enabled) before publishing; if SignPath secrets are not yet configured, it logs a warning and publishes the unsigned installer, `.sha256` checksum, and release notes extracted from `CHANGELOG.md`.
 
 ## 4. Clearing SmartScreen quickly on brand-new releases
 

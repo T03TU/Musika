@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 MusikaAudio
+
 #include "Engine.h"
 #include "Effects.h"
 #include <algorithm>

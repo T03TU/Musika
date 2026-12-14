@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 MusikaAudio
+
 #include "ProjectFileAssociation.h"
 #include <juce_core/juce_core.h>
 
