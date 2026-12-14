@@ -52,6 +52,7 @@ public:
     void setSearchQuery(const juce::String& query);
     void setActiveTag(const juce::String& tag);
     bool toggleStarredNode(const juce::String& nodeId);
+    bool revealFile(const juce::File& file);
 
     const BrowserLayoutSolver& getLayout() const noexcept { return layoutSolver; }
     const InspectorMetadata& getSelectedMetadata() const noexcept { return selectedMetadata; }

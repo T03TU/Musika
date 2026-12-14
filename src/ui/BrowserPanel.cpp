@@ -1164,6 +1164,64 @@ bool BrowserPanel::toggleStarredNode(const juce::String& nodeId)
     return nowStarred;
 }
 
+bool BrowserPanel::revealFile(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return false;
+
+    const auto targetPath = file.getFullPathName();
+    std::vector<juce::String> pathIds;
+    std::function<const BrowserNode*(const BrowserNode&)> findNode = [&](const BrowserNode& node) -> const BrowserNode*
+    {
+        if (node.sourceFile.getFullPathName() == targetPath)
+            return &node;
+        for (const auto& child : node.children)
+        {
+            if (const auto* hit = findNode(child))
+            {
+                pathIds.push_back(node.id);
+                return hit;
+            }
+        }
+        return nullptr;
+    };
+
+    if (activeTab != TabId::all && activeTab != TabId::sounds)
+        setActiveTab(TabId::all);
+    if (searchBox.getText().isNotEmpty())
+        setSearchQuery({});
+    if (activeTag.isNotEmpty())
+        setActiveTag({});
+
+    const BrowserNode* found = nullptr;
+    for (const auto& root : treeRoots)
+    {
+        found = findNode(root);
+        if (found != nullptr)
+            break;
+    }
+    if (found == nullptr)
+        return false;
+
+    auto& expanded = stateStore.tab(activeTab).expandedNodeIds;
+    for (const auto& id : pathIds)
+        expanded.insert(id);
+    rebuildLayoutOnly();
+    selectNode(found, false);
+
+    for (const auto& row : layoutSolver.rows)
+    {
+        if (row.node != nullptr && row.node->id == found->id && treeViewport)
+        {
+            const int viewH = std::max(1, treeViewport->getViewHeight());
+            treeViewport->setViewPosition(0, std::max(0, row.topY - viewH / 3));
+            break;
+        }
+    }
+    persistState();
+    return true;
+}
+
 void BrowserPanel::updateTabButtonStyles()
 {
     for (int i = 0; i < static_cast<int>(TabId::count); ++i)

@@ -45,6 +45,11 @@ add_library(MusikaCore STATIC
     src/engine/MidiScale.h
     src/engine/MidiMapping.h
     src/engine/Project.h
+    src/engine/SamplerSettings.h
+    src/engine/SamplerStretch.cpp
+    src/engine/SamplerStretch.h
+    src/engine/SamplerCache.cpp
+    src/engine/SamplerCache.h
     src/engine/EffectParameters.cpp
     src/engine/EffectParameters.h
     src/engine/ProjectHistory.h
@@ -166,6 +171,8 @@ target_sources(Musika PRIVATE
     src/ui/EffectEditor.h
     src/ui/HexionEditor.cpp
     src/ui/HexionEditor.h
+    src/ui/ChannelSamplerEditor.cpp
+    src/ui/ChannelSamplerEditor.h
     src/ui/PlaylistComponent.cpp
     src/ui/PlaylistComponent.h
 )
@@ -199,7 +206,9 @@ add_executable(MusikaTests
     tests/WorkspaceTests.cpp
     tests/BrowserTests.cpp
     tests/AudioInputRecordingTests.cpp
+    tests/ChannelSamplerTests.cpp
     src/ui/HexionEditor.cpp
+    src/ui/ChannelSamplerEditor.cpp
     src/ui/BrowserModel.cpp
     src/ui/BrowserThumbnails.cpp
     src/ui/BrowserPanel.cpp

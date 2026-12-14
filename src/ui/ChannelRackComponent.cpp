@@ -507,6 +507,13 @@ void ChannelRackComponent::drawAudioRows(juce::Graphics& g) const
 void ChannelRackComponent::showStepActions(int channelId, juce::Component& anchor)
 {
     juce::PopupMenu menu;
+    if (const auto chIdx = channelIndex(channelId);
+        juce::isPositiveAndBelow(chIdx, static_cast<int>(project.channels.size()))
+        && project.channels[static_cast<std::size_t>(chIdx)].instrument.kind == engine::ProcessorKind::none)
+    {
+        menu.addItem(10, "Open Sampler...");
+        menu.addSeparator();
+    }
     menu.addItem(2, "Fill every 2 steps");
     menu.addItem(4, "Fill every 4 steps");
     menu.addItem(8, "Fill every 8 steps");
@@ -516,11 +523,18 @@ void ChannelRackComponent::showStepActions(int channelId, juce::Component& ancho
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
         [safe = SafePointer(this), revision = interactionRevision, channelId](int choice)
         {
-            if (!safe || choice == 0 || safe->interactionRevision != revision
-                || (safe->canEditSequence && !safe->canEditSequence()))
+            if (!safe || choice == 0 || safe->interactionRevision != revision)
                 return;
             const auto ch = safe->channelIndex(channelId);
             if (!juce::isPositiveAndBelow(ch, safe->instrumentCount()))
+                return;
+            if (choice == 10)
+            {
+                if (safe->onOpenSampler)
+                    safe->onOpenSampler(ch);
+                return;
+            }
+            if (safe->canEditSequence && !safe->canEditSequence())
                 return;
             auto& row = safe->currentPattern.getChannels()[static_cast<std::size_t>(ch)];
             const auto count = safe->currentPattern.stepCount();
@@ -535,7 +549,10 @@ void ChannelRackComponent::showStepActions(int channelId, juce::Component& ancho
 
 void ChannelRackComponent::showAudioActions(int assetId)
 {
+    const auto* asset = project.findAsset(assetId);
     juce::PopupMenu menu;
+    menu.addItem(3, "Open in Channel Sampler...", asset != nullptr && asset->file.existsAsFile());
+    menu.addSeparator();
     menu.addItem(1, "Relink audio...");
     menu.addItem(2, "Remove unused source", !project.usesAudioSource(assetId));
     menu.showMenuAsync(juce::PopupMenu::Options(),
@@ -543,7 +560,9 @@ void ChannelRackComponent::showAudioActions(int assetId)
         {
             if (!safe || safe->interactionRevision != revision || safe->project.findAsset(assetId) == nullptr)
                 return;
-            if (choice == 1 && safe->onRelinkAudio)
+            if (choice == 3 && safe->onOpenAudioSampler)
+                safe->onOpenAudioSampler(assetId);
+            else if (choice == 1 && safe->onRelinkAudio)
                 safe->onRelinkAudio(assetId);
             else if (choice == 2 && safe->onRemoveAudio)
                 safe->onRemoveAudio(assetId);
@@ -573,6 +592,8 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
             const auto id = project.assets[static_cast<std::size_t>(index)].id;
             if (right || e.x >= labelWidth - 36)
                 showAudioActions(id);
+            else if (left && e.getNumberOfClicks() >= 2 && onOpenAudioSampler)
+                onOpenAudioSampler(id);
             else
                 audioDragId = id;
         }
@@ -592,9 +613,26 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
             selectChannel(ch);
             if (onChannelSelected)
                 onChannelSelected(ch);
+            if (e.getNumberOfClicks() >= 2
+                && project.channels[static_cast<std::size_t>(ch)].instrument.kind == engine::ProcessorKind::none
+                && onOpenSampler)
+            {
+                onOpenSampler(ch);
+            }
         }
         else if (controls[static_cast<std::size_t>(ch)]->actions.isVisible())
             showStepActions(project.channels[static_cast<std::size_t>(ch)].id, controls[static_cast<std::size_t>(ch)]->actions);
+        else if (project.channels[static_cast<std::size_t>(ch)].instrument.kind == engine::ProcessorKind::none && onOpenSampler)
+        {
+            juce::PopupMenu menu;
+            menu.addItem(1, "Open Sampler...");
+            menu.showMenuAsync(juce::PopupMenu::Options(),
+                [safe = SafePointer(this), revision = interactionRevision, ch](int choice)
+                {
+                    if (safe && safe->interactionRevision == revision && choice == 1 && safe->onOpenSampler)
+                        safe->onOpenSampler(ch);
+                });
+        }
         return;
     }
 

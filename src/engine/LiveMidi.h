@@ -18,6 +18,7 @@ struct LiveMidiEvent
     unsigned source {};
     int channel {}, key {}, pitch {}, value {}, target {};
     double time {};
+    float startOffset { 0.0f };
 
     bool sameKey(const LiveMidiEvent& other) const noexcept
     {
@@ -54,6 +55,7 @@ public:
     void setAudioAvailable(bool available) noexcept { audioAvailable.store(available); reset(); }
     void submit(LiveMidiEvent event, const juce::String& device = {});
     void preview(int channelId, int pitch, int velocity);
+    void previewAt(int channelId, int pitch, int velocity, float startOffset);
     void setRoutes(std::vector<MidiRoute> next);
     void reset() noexcept { generation.fetch_add(1, std::memory_order_acq_rel); }
     bool readAudio(LiveMidiEvent& event) noexcept { return read(audio, event); }

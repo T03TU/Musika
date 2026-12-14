@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Channel Sampler
+
+- Added a floating **Channel Sampler** settings window (`ChannelSamplerEditor` / `ChannelSamplerWindow`) with vector FL-inspired mode icons (Waveform / Envelope / Wrench), custom beveled value-arc rotary knobs, recessed dropdown menus, a live center header parameter readout pill, and a persistent master strip (**ON** LED, **PAN**, **VOL**, **PITCH** + **RANGE** `1–48` semitones, and **TRACK** insert selector) synchronized bi-directionally with the Channel Rack and Channel Inspector. Open it by double-clicking any sampler or audio row in the Channel Rack, clicking **Sampler** in the Channel Inspector, or choosing **Open Sampler...** in the row menu (supports WAVs up to `48,000,000` samples).
+- Implemented a non-blocking two-stage sampler DSP pipeline:
+  - **Stage A (Cancellable Async Precomputed Cache)**: Rebuilds cached 32-bit float PCM buffers on a background `std::jthread` with cooperative `std::stop_token` cancellation (using fast synchronous paths for clear/short buffers while keeping slider drags 60 FPS and showing a `"Processing audio..."` overlay on heavy jobs) for **Wrench Tools** (`Remove DC offset`, `Reverse polarity`, `Normalize`, `Fade stereo`, `Reverse`, `Swap stereo`, `SMP START`, `LENGTH`, `IN`, `OUT`, `CROSSFADE`, `TRIM`), **Legacy Valve** effects (`BOOST`, `CLIP`, `EQ`, `RM MIX`/`RM FREQ`, `CUT`/`RES`, `REVERB`, `STEREO DELAY`, `POGO`), automatic sample-rate conversion (`Resample`), and optimized coarse-to-fine WSOLA / slice time-stretching (`Stretch`, `Stretch Pro` with `FORMANT` tilt, `e3 generic`, `e3 mono`, `Slice stretch`, `Slice map`).
+  - **Stage B (Real-Time Polyphonic Voice Engine)**: Upgraded `Sequencer` sampler voices with 4-point cubic Hermite interpolation, per-frame **live pitch & `Resample` time-stretch modulation** on already-playing voices (`PITCH`, `RANGE`, `tsPitch`, `tsMul`, `tsTime`), automatable `START OFFSET`, live forward and ping-pong loop sustain (`Use loop points`, `Ping pong loop`), 6 cosine S-curve `DeclickMode` boundary envelopes, optional `-3 dB` circular panning law, and **INS** / **MISC** articulation.
+- Added the **INS** tab (5 independent DAHDSR envelopes and tempo-synced LFOs targeting `Pan`, `Vol`, `Mod X`, `Mod Y`, and `Pitch`, plus a resonant multi-mode State-Variable Filter) and the **MISC** tab (`Cut` / `Cut By` choke groups, `Max Polyphony`, `Portamento` slide, and `Root Note` mapping).
+- Added a high-speed 4096-bin peak-mipmap **Waveform Viewport** displaying the post-precomputed buffer, beat grid, `START OFFSET` and loop markers, step-length + tempo-sync icon badge, sample telemetry (`kHz`, bit depth, peak dBFS, `REV` flag), horizontal mouse-wheel zoom overview strip, click-to-audition through the assigned Mixer track, and a dedicated **Stop Audition** vector button.
+- Added WAV `cue ` / `smpl` region/loop metadata parsing and backward-compatible project **schema v10** persistence (retaining `<= v9` when sampler settings are default), full offline `WavExport` parity, and expanded [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md) coverage.
+- Linked **Playlist Audio Clips** directly to their matching **Channel Sampler**: double-clicking any Playlist audio clip (or choosing **Open in Channel Sampler...**) opens its sampler, and any edits (`Reverse`, Precomputed Tools/Valve, live `PITCH`/`RANGE`, `Time stretching`, `START OFFSET`, `Loop`, `INS` Envelope/LFO/SVF Filter, `VOL`/`PAN`/Mute, and `TRACK` routing) reflect immediately in Playlist clip waveforms/durations, Song-mode playback, and WAV exports.
+
+### Stability & Shutdown
+
+- Hardened application shutdown to prevent lingering or suspended processes on exit: `AudioEngine::shutdown()` now stops the sequencer, recording session, MIDI input, and audio device before UI teardown; `AudioRecorder` and `StreamSource` worker threads use bounded `stopThread` timeouts; and closing the window dismisses open file choosers and clears streamed assets cleanly.
+
 ## 0.5.0
 
 ### Hexion synthesizer

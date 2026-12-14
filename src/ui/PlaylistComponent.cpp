@@ -89,8 +89,16 @@ void PlaylistComponent::paint(juce::Graphics& g)
             return;
         const auto* asset = project.findAsset(clip.assetId);
         const auto* pattern = project.findPattern(clip.patternId);
-        const bool missing = asset != nullptr && (!asset->stream || asset->stream->failed());
-        const auto clipColour = missing ? juce::Colour(0xfff2a098) : asset ? audio : accent;
+        const auto* linked = asset != nullptr ? project.findSamplerForAsset(*asset) : nullptr;
+        const auto activeSample = linked != nullptr
+            ? ((linked->sampler.keepOnDisk || !linked->cachedSample) ? linked->sample : linked->cachedSample)
+            : std::shared_ptr<const Sample> {};
+        const bool hasWave = activeSample != nullptr && activeSample->audio.getNumSamples() > 0 && activeSample->audio.getNumChannels() > 0;
+        const bool missing = asset != nullptr && !hasWave && (!asset->stream || asset->stream->failed());
+        const bool mutedSampler = linked != nullptr && linked->mix.muted;
+        const auto clipColour = missing ? juce::Colour(0xfff2a098)
+            : mutedSampler ? muted.withAlpha(0.7f)
+            : asset ? audio : accent;
         g.setColour(clipColour.interpolatedWith(panel, 0.72f));
         g.fillRoundedRectangle(area, 5.0f);
         g.setColour(clipColour.withAlpha(0.85f));
@@ -120,19 +128,29 @@ void PlaylistComponent::paint(juce::Graphics& g)
                 }
             }
         }
-        if (asset != nullptr && asset->stream && area.getWidth() >= 12.0f)
+        if (asset != nullptr && (hasWave || asset->stream) && area.getWidth() >= 12.0f)
         {
             auto wave = area.withTrimmedTop(21.0f).reduced(3.0f, 4.0f);
             auto x = std::max(static_cast<int>(wave.getX()), visible.getX());
             const auto limit = std::min(static_cast<int>(wave.getRight()), visible.getRight());
-            g.setColour(clipColour.withAlpha(0.8f));
+            const float gainVisual = linked != nullptr
+                ? (linked->mix.muted ? 0.35f : std::clamp(linked->mix.gain / 0.8f, 0.1f, 1.4f))
+                : 1.0f;
+            const double assetTotalFrames = static_cast<double>(std::max<juce::int64>(1, asset->frames));
+            const float startOffset = linked != nullptr ? std::clamp(linked->sampler.startOffset, 0.0f, 0.999f) : 0.0f;
+            const std::array<float, 512>* samplePeaks = hasWave ? &peaksForSample(*activeSample) : nullptr;
+            g.setColour(clipColour.withAlpha(mutedSampler ? 0.45f : 0.85f));
             for (; x < limit; ++x)
             {
                 const auto fraction = std::clamp((x - wave.getX()) / wave.getWidth(), 0.0f, 1.0f);
-                const double frame = static_cast<double>(clip.sourceStart) + fraction * static_cast<double>(clip.sourceLength);
-                const auto bin = std::clamp(static_cast<int>(frame * StreamSource::waveformBins / static_cast<double>(asset->stream->length())),
-                                            0, StreamSource::waveformBins - 1);
-                const auto height = std::min(1.0f, asset->stream->peak(bin)) * wave.getHeight() * 0.5f;
+                const float effFraction = std::clamp(startOffset + fraction * (1.0f - startOffset), 0.0f, 1.0f);
+                const double frame = static_cast<double>(clip.sourceStart) + effFraction * static_cast<double>(clip.sourceLength);
+                const int bin = std::clamp(static_cast<int>(frame * StreamSource::waveformBins / assetTotalFrames),
+                                           0, StreamSource::waveformBins - 1);
+                const float peakVal = samplePeaks != nullptr
+                    ? (*samplePeaks)[static_cast<std::size_t>(bin)]
+                    : asset->stream->peak(bin);
+                const auto height = std::min(1.0f, peakVal * gainVisual) * wave.getHeight() * 0.5f;
                 g.drawVerticalLine(x, wave.getCentreY() - height, wave.getCentreY() + height);
             }
             const auto drawFade = [&](juce::int64 length, juce::int64 offset, float x, float direction)
@@ -151,8 +169,21 @@ void PlaylistComponent::paint(juce::Graphics& g)
             drawFade(clip.fadeIn, clip.fadeInOffset, area.getX(), 1.0f);
             drawFade(clip.fadeOut, clip.fadeOutOffset, area.getRight(), -1.0f);
         }
-        const auto name = asset != nullptr ? asset->file.getFileNameWithoutExtension()
-                                          : pattern != nullptr ? pattern->data.getName() : juce::String();
+        auto name = asset != nullptr ? asset->file.getFileNameWithoutExtension()
+                                     : pattern != nullptr ? pattern->data.getName() : juce::String();
+        if (linked != nullptr && asset != nullptr)
+        {
+            juce::String tags;
+            if (linked->mix.muted) tags += " [MUTE]";
+            if (linked->sampler.tools.reverse && !linked->sampler.keepOnDisk) tags += " [REV]";
+            const double st = static_cast<double>(linked->sampler.pitchKnob)
+                * static_cast<double>(std::clamp(linked->sampler.pitchRangeSemitones, 1, 48));
+            if (std::abs(st) >= 0.05)
+                tags += " [" + juce::String(st > 0 ? "+" : "") + juce::String(st, 1) + "st]";
+            if (std::abs(linked->sampler.stretchMul - 1.0f) >= 0.02f)
+                tags += " [" + juce::String(static_cast<int>(std::llround(linked->sampler.stretchMul * 100.0f))) + "%]";
+            name += tags;
+        }
         g.setColour(text);
         g.drawFittedText(missing ? "Missing: " + name : name, area.toNearestInt().withHeight(23).reduced(6, 2),
                          juce::Justification::centredLeft, 1);
@@ -248,6 +279,10 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         selected = hit->id;
         if (e.mods.isPopupMenu())
             showClipMenu(selected, tickAt(e.x, true));
+        else if (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2 && hit->isAudio() && onOpenAudioSampler)
+        {
+            onOpenAudioSampler(hit->assetId);
+        }
         else
         {
             original = *hit;
@@ -390,6 +425,8 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
     menu.addItem(2, "Delete");
     if (clip->isAudio())
     {
+        menu.addItem(6, "Open in Channel Sampler...");
+        menu.addSeparator();
         menu.addItem(3, "Split at cursor", at > clip->start && toBeats(at - clip->start) < project.clipBeats(*clip)
                                            && project.clips.size() < maxClips);
         menu.addItem(4, "Relink audio source");
@@ -450,12 +487,59 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
             target->patternId = copy.id;
             state.patterns.push_back(std::move(copy));
         }
+        else if (choice == 6)
+        {
+            if (safe->onOpenAudioSampler) safe->onOpenAudioSampler(target->assetId);
+            return;
+        }
         else if (choice >= 100 && choice < 100 + static_cast<int>(state.buses.size()))
+        {
             target->destination = choice - 100;
+            if (const auto* asset = state.findAsset(target->assetId))
+                if (auto* linked = state.findSamplerForAsset(*asset))
+                    linked->destination = target->destination;
+        }
         else
             return;
         safe->commit();
     });
+}
+
+const std::array<float, 512>& PlaylistComponent::peaksForSample(const Sample& sample) const
+{
+    const int frames = sample.audio.getNumSamples();
+    const int channels = sample.audio.getNumChannels();
+    for (const auto& entry : samplerPeaks)
+        if (entry.sample == &sample && entry.frames == frames && entry.channels == channels)
+            return entry.peaks;
+
+    if (samplerPeaks.size() >= 32)
+        samplerPeaks.erase(samplerPeaks.begin());
+
+    CachedWave entry { &sample, frames, channels, {} };
+    if (frames > 0 && channels > 0)
+    {
+        const float* ch0 = sample.audio.getReadPointer(0);
+        const float* ch1 = channels > 1 ? sample.audio.getReadPointer(1) : nullptr;
+        for (int bin = 0; bin < 512; ++bin)
+        {
+            const int f0 = static_cast<int>((static_cast<double>(bin) / 512.0) * frames);
+            const int f1 = std::min(frames, std::max(f0 + 1, static_cast<int>((static_cast<double>(bin + 1) / 512.0) * frames)));
+            const int stride = std::max(1, (f1 - f0) / 16);
+            float pk = 0.0f;
+            for (int f = f0; f < f1; f += stride)
+            {
+                float mag = std::abs(ch0[f]);
+                if (ch1 != nullptr)
+                    mag = std::max(mag, std::abs(ch1[f]));
+                if (std::isfinite(mag))
+                    pk = std::max(pk, mag);
+            }
+            entry.peaks[static_cast<std::size_t>(bin)] = pk;
+        }
+    }
+    samplerPeaks.push_back(std::move(entry));
+    return samplerPeaks.back().peaks;
 }
 
 void PlaylistComponent::renameLane(int lane)

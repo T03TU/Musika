@@ -48,6 +48,7 @@ public:
 
     void shutdown() override
     {
+        audioEngine.shutdown();
         mainWindow.reset();
         audioEngine.shutdown();
     }

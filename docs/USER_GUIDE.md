@@ -31,6 +31,16 @@ Use the checkbox at the far left of a Rack row to enable or mute the channel. Dr
 
 Choose **Hexion** from the instrument menu to add the six-operator synthesizer. Use the editor keyboard or the Piano Roll to audition the factory patches. Reopen the editor with **Open instrument** in the Channel panel. See the [Hexion synthesizer specification](HEXION_SYNTH_SPEC.md) for the routing matrix, sound-design controls, and Draft and Render settings.
 
+### Shape samples with the Channel Sampler
+
+- Double-click any sampler row's name in the **Channel Rack** (or click **Sampler** in the **Channel** inspector, or choose **Open Sampler...** in the row `...` menu) to open the 3-tab **Channel Sampler** window (**SMP**, **INS**, **MISC**). See the [Channel Sampler specification](CHANNEL_SAMPLER_SPEC.md) for DSP details.
+- **Header strip**: Toggle **ON**, drag **PAN**, **VOL**, **PITCH**, or drag/scroll the **RANGE** (`1–48` semitones) and **TRACK** (`--` Master or `Insert 1–N`) LCD readouts. Changes stay synchronized with the Channel Rack and Channel inspector.
+- **File & Waveform Viewport**: Drop an audio file onto the window (or click **...**) to swap the sample, click **Find** to locate it in the Library Browser, or click **X** to unload. Left-click anywhere on the bottom waveform to audition from that exact position through the assigned Mixer insert. Scroll the mouse wheel over the waveform to zoom horizontally, and click the `16 []` badge to toggle tempo-sync length snapping.
+- **Precomputed Effects vs. Playback**: Controls under **Precomputed effects** (**Tools** tab: `Remove DC offset`, `Reverse polarity`, `Normalize`, `Fade stereo`, `Reverse`, `Swap stereo`, `SMP START`, `LENGTH`, `IN`, `OUT`, `CROSSFADE`, `TRIM`; **Valve** tab: `BOOST`, `CLIP`, `EQ`, `RM MIX`/`FRQ`, `CUT`/`RES`, `REVERB`, `ST DEL`, `POGO`) process a cached RAM buffer once on commit at zero runtime CPU cost and update the waveform immediately. Enabling **Keep on disk** bypasses and dims precomputed effects. Controls under **Playback** (`START OFFSET`, loop `START`/`END`, `Use loop points`, `Ping pong loop`) and **Declicking mode** run in real time per voice.
+- **Time Stretching**: Right-click the **TIME** knob to tempo-lock a sample (`Autodetect`, `1 beat`, `2 beats`, `1–4 bars`) and select **Resample**, **Stretch**, **Stretch Pro** (with **FORMANT**), **e3 generic**, **e3 mono**, **Slice stretch**, or **Slice map**.
+- **INS & MISC Tabs**: Switch to **INS** to shape **Pan**, **Vol**, **Mod X**, **Mod Y**, and **Pitch** with DAHDSR envelopes, tempo-synced LFOs, and a multi-mode SVF filter. Switch to **MISC** to configure **CUT / CUT BY** choke groups (e.g., closed hi-hat cutting open hi-hat, or overlapping 808 notes), **MAX POLY**, **Portamento**, and **Root Note**.
+- **Power Shortcuts**: Middle-click or double-click any rotary knob to reset it to its default value, hold **Ctrl** while dragging for 10× fine precision, and press **Esc** to close the window.
+
 ### Play and record with MIDI
 
 - Open the **Settings** gear and choose **MIDI**, or press **F10** to go directly there. Enable your controller and play a key to check that **Notes received** increases. Choose an instrument in the Rack to hear it through its mixer route. Musika remembers enabled inputs and reconnects when Windows reports the same device identifier.

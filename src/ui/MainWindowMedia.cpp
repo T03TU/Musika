@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "../engine/SamplerCache.h"
 #include "../engine/StreamSource.h"
 #include "../storage/WavExport.h"
 
@@ -191,6 +192,8 @@ void MainContentComponent::relinkSample()
                     }
                     found->file = file;
                     found->sample = sample;
+                    found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
+                                                                  safe->project.bpm, safe->deviceRate());
                     safe->publishEdit();
                     safe->refreshChannel();
                     safe->setStatus("Linked " + file.getFileName());

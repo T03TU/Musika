@@ -44,8 +44,11 @@ void AudioEngine::loadDeviceState(const juce::XmlElement* savedAudioDeviceXml)
 
 void AudioEngine::shutdown()
 {
+    sequencer.stop();
     sequencer.endAudioRecording();
     recorder.stopSession({});
+    midi.setAudioAvailable(false);
+    midi.reset();
     deviceManager.removeChangeListener(this);
     deviceManager.removeAudioCallback(this);
     deviceManager.closeAudioDevice();
