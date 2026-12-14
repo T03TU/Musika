@@ -28,7 +28,7 @@ concurrency:
 jobs:
   build-windows-installer:
     name: Windows x64 Installer
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     steps:
       - name: Checkout repository
