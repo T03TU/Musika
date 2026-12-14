@@ -146,6 +146,8 @@ private:
     void updateTitle();
     using MediaWork = std::function<Action(std::stop_token)>;
     void runMediaWork(MediaWork);
+    void scheduleSamplerCacheRebuild(int channelId, bool forceAsync = false);
+    void stopSamplerCacheWorker();
     void promptExport(int sampleRate);
     bool exporting {};
     void replaceProject(engine::Project next, const juce::File& file = {});
@@ -298,6 +300,8 @@ private:
     unsigned lastUnderruns {};
     std::atomic<float> exportProgress {};
     std::jthread mediaWorker;
+    std::jthread samplerCacheWorker;
+    std::uint64_t samplerCacheGeneration {};
     engine::MetronomeSettings metronomeSettings;
     std::unique_ptr<TempoTapperWindow> tempoTapperWindow;
     struct RightClickListener final : public juce::MouseListener

@@ -187,9 +187,10 @@ void applyValveDsp(juce::AudioBuffer<float>& buf, double sampleRate, const Preco
 std::shared_ptr<const Sample> rebuildPrecomputedCache(const Sample& raw,
                                                       const SamplerSettings& settings,
                                                       double projectBpm,
-                                                      double targetSampleRate)
+                                                      double targetSampleRate,
+                                                      std::stop_token stop)
 {
-    if (settings.keepOnDisk || raw.audio.getNumChannels() <= 0 || raw.audio.getNumSamples() <= 0)
+    if (stop.stop_requested() || settings.keepOnDisk || raw.audio.getNumChannels() <= 0 || raw.audio.getNumSamples() <= 0)
         return nullptr;
 
     const double effectiveTargetRate = targetSampleRate > 0.0 ? targetSampleRate : raw.sampleRate;
@@ -207,8 +208,10 @@ std::shared_ptr<const Sample> rebuildPrecomputedCache(const Sample& raw,
     result->embeddedLoopEnd = raw.embeddedLoopEnd;
 
     juce::AudioBuffer<float> buf = needsResample
-        ? resampleCubicHermite(raw.audio, raw.sampleRate, effectiveTargetRate)
+        ? resampleCubicHermite(raw.audio, raw.sampleRate, effectiveTargetRate, stop)
         : raw.audio;
+    if (stop.stop_requested() || buf.getNumSamples() <= 0)
+        return nullptr;
     double currentRate = needsResample ? effectiveTargetRate : raw.sampleRate;
 
     std::vector<int> markers = raw.cueMarkers;
@@ -319,9 +322,15 @@ std::shared_ptr<const Sample> rebuildPrecomputedCache(const Sample& raw,
         }
     }
 
+    if (stop.stop_requested())
+        return nullptr;
+
     // 8. Legacy Valve DSP
     if (!settings.valve.isDefault())
         applyValveDsp(buf, currentRate, settings.valve);
+
+    if (stop.stop_requested())
+        return nullptr;
 
     // 9. Fade In / Fade Out
     if (fx.fadeIn > 1.0e-5f && frames > 1)
@@ -386,6 +395,9 @@ std::shared_ptr<const Sample> rebuildPrecomputedCache(const Sample& raw,
             buf.applyGain(1.0f / peak);
     }
 
+    if (stop.stop_requested())
+        return nullptr;
+
     // 12. Offline Time Stretching
     if (needsOfflineStretch && buf.getNumSamples() > 1 && currentRate > 0.0)
     {
@@ -399,15 +411,23 @@ std::shared_ptr<const Sample> rebuildPrecomputedCache(const Sample& raw,
                 timeRatio = (targetSec / curSec) * static_cast<double>(settings.stretchMul);
         }
 
-        if (settings.stretchMode == StretchMode::e3Generic || settings.stretchMode == StretchMode::e3Mono)
+        if (settings.stretchMode == StretchMode::stretch || settings.stretchMode == StretchMode::stretchPro)
         {
-            buf = stretchOfflineWsola(buf, currentRate, timeRatio, pitchRatio, settings.stretchMode == StretchMode::e3Mono);
+            const float formant = settings.stretchMode == StretchMode::stretchPro ? settings.formantShift : 0.0f;
+            buf = stretchOfflineWsola(buf, currentRate, timeRatio, pitchRatio, false, formant, stop);
+        }
+        else if (settings.stretchMode == StretchMode::e3Generic || settings.stretchMode == StretchMode::e3Mono)
+        {
+            buf = stretchOfflineWsola(buf, currentRate, timeRatio, pitchRatio,
+                                      settings.stretchMode == StretchMode::e3Mono, 0.0f, stop);
         }
         else if (settings.stretchMode == StretchMode::sliceStretch || settings.stretchMode == StretchMode::sliceMap)
         {
             buf = stretchOfflineSlices(buf, currentRate, markers, timeRatio, pitchRatio,
-                                       settings.stretchMode == StretchMode::sliceStretch);
+                                       settings.stretchMode == StretchMode::sliceStretch, stop);
         }
+        if (stop.stop_requested() || buf.getNumSamples() <= 0)
+            return nullptr;
     }
 
     // Sanitize any non-finite samples

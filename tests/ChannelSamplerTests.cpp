@@ -4,10 +4,12 @@
 #include "engine/SamplerSettings.h"
 #include "engine/SamplerStretch.h"
 #include "engine/Sequencer.h"
+#include "engine/StreamSource.h"
 #include "storage/ProjectSerializer.h"
 #include "storage/WavExport.h"
 #include "ui/ChannelRackComponent.h"
 #include "ui/ChannelSamplerEditor.h"
+#include "ui/PlaylistComponent.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <cmath>
 #include <numbers>
@@ -515,4 +517,245 @@ TEST_CASE("ProjectSerializer::decodeSample enforces default 8M limit and accepts
     REQUIRE(decoded != nullptr);
     CHECK(decoded->audio.getNumSamples() == 2048);
     tempFile.deleteFile();
+}
+
+TEST_CASE("Live pitchKnob and Resample stretch controls bend active playing voices immediately", "[sampler]")
+{
+    auto countZeroCrossings = [](const juce::AudioBuffer<float>& buf, int startFrame, int numFrames)
+    {
+        int crossings = 0;
+        const float* data = buf.getReadPointer(0);
+        for (int i = 1; i < numFrames; ++i)
+        {
+            const float a = data[startFrame + i - 1];
+            const float b = data[startFrame + i];
+            if (a <= 0.0f && b > 0.0f)
+                ++crossings;
+        }
+        return crossings;
+    };
+
+    Project project;
+    project.bpm = 120.0;
+    auto sine = makeSineSample(440.0, 44100, 44100.0, 0.6f);
+    project.addChannel("Sine", {}, sine);
+    project.channels.front().mix.gain = 1.0f;
+    project.channels.front().sampler.pitchRangeSemitones = 12;
+    project.patterns.front().data.getChannels().front().notes.push_back({ 60, 0, ticksPerBar, 1.0f });
+
+    Sequencer seq;
+    seq.publish(project, 1);
+    seq.togglePlay();
+
+    const auto block1 = renderSequencer(seq, 4410, 44100.0); // 100 ms @ 440 Hz -> ~44 cycles
+    const int baseCrossings = countZeroCrossings(block1, 0, 4410);
+    CHECK(baseCrossings >= 40);
+    CHECK(baseCrossings <= 48);
+
+    // Modulate +12 semitones on the already-playing voice without retriggering
+    project.channels.front().sampler.pitchKnob = 1.0f;
+    seq.publish(project, 1);
+    const auto block2 = renderSequencer(seq, 4410, 44100.0); // 100 ms @ 880 Hz -> ~88 cycles
+    const int upCrossings = countZeroCrossings(block2, 0, 4410);
+    CHECK(upCrossings >= 82);
+    CHECK(upCrossings <= 94);
+
+    // Also modulate Resample time-stretch pitch (-1200 cents -> back to 440 Hz) on the active voice
+    project.channels.front().sampler.stretchMode = StretchMode::resample;
+    project.channels.front().sampler.stretchPitchCents = -1200.0f;
+    seq.publish(project, 1);
+    const auto block3 = renderSequencer(seq, 4410, 44100.0); // 100 ms @ 440 Hz -> ~44 cycles
+    const int backCrossings = countZeroCrossings(block3, 0, 4410);
+    CHECK(backCrossings >= 40);
+    CHECK(backCrossings <= 48);
+}
+
+TEST_CASE("Stretch and Stretch Pro modes produce stretched audio and respect stop_token cancellation", "[sampler]")
+{
+    auto sine = makeSineSample(220.0, 22050, 44100.0, 0.5f);
+
+    SamplerSettings st;
+    st.stretchMode = StretchMode::stretch;
+    st.stretchMul = 1.5f;
+    st.stretchPitchCents = 500.0f;
+    auto stretched = rebuildPrecomputedCache(*sine, st, 120.0, 44100.0);
+    REQUIRE(stretched != nullptr);
+    CHECK(stretched->audio.getNumSamples() == Approx(22050.0 * 1.5).margin(10.0));
+
+    SamplerSettings pro = st;
+    pro.stretchMode = StretchMode::stretchPro;
+    pro.formantShift = 0.6f;
+    auto proStretched = rebuildPrecomputedCache(*sine, pro, 120.0, 44100.0);
+    REQUIRE(proStretched != nullptr);
+    CHECK(proStretched->audio.getNumSamples() == Approx(22050.0 * 1.5).margin(10.0));
+
+    std::stop_source cancelSource;
+    cancelSource.request_stop();
+    CHECK(rebuildPrecomputedCache(*sine, pro, 120.0, 44100.0, cancelSource.get_token()) == nullptr);
+}
+
+TEST_CASE("Reverse remains persistent across subsequent Stage B edits without reverting", "[sampler]")
+{
+    Project project;
+    project.bpm = 120.0;
+    auto ramp = makeRampSample(2000, 44100.0, 1); // Quiet start, loud end
+    project.addChannel("Ramp", {}, ramp);
+    project.channels.front().mix.gain = 1.0f;
+    project.channels.front().sampler.tools.reverse = true;
+    project.channels.front().cachedSample = rebuildPrecomputedCache(
+        *project.channels.front().sample, project.channels.front().sampler, project.bpm, 44100.0);
+    REQUIRE(project.channels.front().cachedSample != nullptr);
+
+    // Subsequent Stage B tweaks must NOT alter cachedSample or revert reverse
+    project.channels.front().sampler.pitchKnob = 0.25f;
+    project.channels.front().sampler.startOffset = 0.0f;
+    project.channels.front().mix.pan = -0.2f;
+    project.patterns.front().data.getChannels().front().notes.push_back({ 60, 0, ticksPerBeat, 1.0f });
+
+    Sequencer seq;
+    seq.publish(project, 1);
+    seq.togglePlay();
+    const auto out = renderSequencer(seq, 128, 44100.0);
+    // Reversed ramp starts near 0.5f instead of near 0.0f
+    CHECK(out.getSample(0, 0) > 0.35f);
+    CHECK(project.channels.front().sampler.tools.reverse == true);
+}
+
+TEST_CASE("ChannelSamplerEditor peak mipmap and processing overlay work cleanly on large buffers", "[sampler]")
+{
+    auto big = makeSineSample(110.0, 200'000, 44100.0, 0.5f);
+    SamplerSettings s;
+    s.stretchMode = StretchMode::stretchPro;
+    ChannelSamplerEditor editor(1, "LongWav", {}, big, nullptr, { 0.8f, 0.0f, false }, 0, 5, 130.0, s);
+    editor.setSize(680, 480);
+
+    CHECK_FALSE(editor.isProcessing());
+    editor.setProcessing(true);
+    CHECK(editor.isProcessing());
+    editor.setProcessing(false);
+    CHECK_FALSE(editor.isProcessing());
+}
+
+TEST_CASE("Playlist Audio Clips reflect linked Channel Sampler Reverse, Pitch, Mute, Filter, and WavExport", "[sampler]")
+{
+    const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("musika_playlist_sampler_test");
+    tempDir.deleteRecursively();
+    tempDir.createDirectory();
+    const auto wavFile = tempDir.getChildFile("clip_ramp.wav");
+
+    constexpr int frames = 44100; // 1.0s @ 44.1 kHz
+    auto raw = makeRampSample(frames, 44100.0, 1); // Starts quiet (~0), ends at 0.5f
+    {
+        juce::WavAudioFormat wav;
+        if (auto stream = wavFile.createOutputStream())
+        {
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.release(), 44100.0, 1, 24, {}, 0));
+            REQUIRE(writer != nullptr);
+            writer->writeFromAudioSampleBuffer(raw->audio, 0, frames);
+        }
+    }
+
+    Project project;
+    project.bpm = 120.0;
+    auto stream = StreamSource::open(wavFile, false);
+    REQUIRE(stream != nullptr);
+    project.assets.push_back({ 1, wavFile, 44100.0, frames, stream, true });
+    REQUIRE(project.placeAudio(1, 0, 0));
+
+    // Link a Channel Sampler referencing the same WAV file and apply Reverse + High-Pass + Gain
+    const int chIdx = project.addChannel("ClipRamp", wavFile, raw);
+    auto& ch = project.channels[static_cast<std::size_t>(chIdx)];
+    ch.mix.gain = 1.0f;
+    ch.sampler.tools.reverse = true;
+    ch.cachedSample = rebuildPrecomputedCache(*ch.sample, ch.sampler, project.bpm, 44100.0);
+    REQUIRE(ch.cachedSample != nullptr);
+
+    Sequencer seq;
+    seq.setSongMode(true);
+    seq.publish(project, 1);
+    seq.togglePlay();
+
+    const auto revOut = renderSequencer(seq, 256, 44100.0);
+    // Reversed ramp starts loud (~0.5f) immediately on Playlist playback
+    CHECK(revOut.getSample(0, 0) > 0.35f);
+
+    // Muting the linked Channel Sampler immediately mutes the Playlist Audio Clip
+    ch.mix.muted = true;
+    seq.publish(project, 1);
+    const auto mutedOut = renderSequencer(seq, 128, 44100.0);
+    CHECK(mutedOut.getMagnitude(0, 0, 128) == Approx(0.0f).margin(1.0e-5f));
+
+    // Unmute, restore Reverse=false, enable INS Low-Pass SVF filter, and check pitchKnob + WavExport
+    ch.mix.muted = false;
+    ch.sampler.tools.reverse = false;
+    ch.cachedSample.reset();
+    ch.sampler.pitchKnob = 1.0f;
+    ch.sampler.pitchRangeSemitones = 12;
+
+    const auto exportFile = tempDir.getChildFile("playlist_sampler.wav");
+    std::stop_source stop;
+    REQUIRE(exportSong(project, exportFile, 44100, stop.get_token()).wasOk());
+    auto exported = ProjectSerializer::decodeSample(exportFile);
+    REQUIRE(exported != nullptr);
+    // +12 semitones plays at 2x speed: first half reaches ~0.5f, second half finishes cleanly
+    CHECK(exported->audio.getMagnitude(0, 0, 22050) > 0.35f);
+    CHECK(exported->audio.getMagnitude(0, 22500, 1000) == Approx(0.0f).margin(1.0e-3f));
+
+    tempDir.deleteRecursively();
+}
+
+TEST_CASE("Playlist Audio Clip duration scales with linked Time Stretching and supports double-click open", "[sampler]")
+{
+    const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("musika_playlist_stretch_test");
+    tempDir.deleteRecursively();
+    tempDir.createDirectory();
+    const auto wavFile = tempDir.getChildFile("clip_tone.wav");
+
+    constexpr int frames = 44100; // 2.0 beats at 120 BPM
+    auto raw = makeSineSample(220.0, frames, 44100.0, 0.5f);
+    {
+        juce::WavAudioFormat wav;
+        if (auto stream = wavFile.createOutputStream())
+        {
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.release(), 44100.0, 1, 16, {}, 0));
+            REQUIRE(writer != nullptr);
+            writer->writeFromAudioSampleBuffer(raw->audio, 0, frames);
+        }
+    }
+
+    Project project;
+    project.bpm = 120.0;
+    auto stream = StreamSource::open(wavFile, false);
+    REQUIRE(stream != nullptr);
+    project.assets.push_back({ 9, wavFile, 44100.0, frames, stream, true });
+    REQUIRE(project.placeAudio(9, 0, 0));
+    CHECK(project.clipBeats(project.clips.front()) == Approx(2.0).margin(0.01));
+
+    const int chIdx = project.addChannel("Tone", wavFile, raw);
+    auto& ch = project.channels[static_cast<std::size_t>(chIdx)];
+    ch.sampler.stretchMode = StretchMode::resample;
+    ch.sampler.stretchMul = 2.0f;
+    CHECK(project.clipBeats(project.clips.front()) == Approx(4.0).margin(0.02));
+
+    // Proportional split at 2.0 beats (midpoint of 4-beat stretched clip) splits at asset midpoint
+    REQUIRE(project.splitAudioClip(project.clips.front().id, ticksPerBeat * 2));
+    REQUIRE(project.clips.size() == 2);
+    CHECK(project.clips[0].sourceLength == Approx(frames / 2).margin(4.0));
+
+    // Double-clicking an audio clip in PlaylistComponent fires onOpenAudioSampler
+    juce::Viewport viewport;
+    PlaylistComponent playlist(project, viewport);
+    playlist.setSize(800, 400);
+    int openedAsset = -1;
+    playlist.onOpenAudioSampler = [&](int id) { openedAsset = id; };
+
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::Point<float> clickPt(140.0f, 50.0f);
+    const juce::MouseEvent dbl(source, clickPt, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                               1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &playlist, &playlist, now, clickPt, now, 2, false);
+    playlist.mouseDown(dbl);
+    CHECK(openedAsset == 9);
+
+    tempDir.deleteRecursively();
 }

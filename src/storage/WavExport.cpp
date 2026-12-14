@@ -80,6 +80,10 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
             return juce::Result::fail("Could not prepare " + channel.name + ". " + error);
     }
 
+    end = 0.0;
+    for (const auto& clip : offline.clips)
+        end = std::max(end, toBeats(clip.start) + offline.clipBeats(clip));
+
     for (auto& bus : offline.buses)
         for (auto& slot : bus.effects)
         {

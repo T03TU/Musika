@@ -477,6 +477,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlist.onPlaceAudio = [this](int id, int lane, Tick tick) { placeRackAudio(id, lane, tick); };
     playlist.onPlacePattern = [this](int patId, int lane, Tick tick) { placePatternClip(patId, lane, tick); };
     rack.onRelinkAudio = playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
+    playlist.onOpenAudioSampler = [this](int assetId) { openAudioAssetInSampler(assetId); };
     playlist.onSeek = [this](double beat)
     {
         finishRecording();
@@ -608,6 +609,7 @@ MainContentComponent::~MainContentComponent()
     effectWindow.reset();
     hexionWindow.reset();
     samplerWindow.reset();
+    stopSamplerCacheWorker();
     if (tempoTapperWindow)
     {
         tempoTapperWindow->setLookAndFeel(nullptr);
@@ -1498,6 +1500,110 @@ void MainContentComponent::runMediaWork(MediaWork work)
     });
 }
 
+void MainContentComponent::stopSamplerCacheWorker()
+{
+    ++samplerCacheGeneration;
+    samplerCacheWorker.request_stop();
+    if (samplerCacheWorker.joinable())
+        samplerCacheWorker.join();
+}
+
+void MainContentComponent::scheduleSamplerCacheRebuild(int channelId, bool forceAsync)
+{
+    stopSamplerCacheWorker();
+
+    auto& channels = project.channels;
+    const auto found = std::find_if(channels.begin(), channels.end(),
+        [channelId](const auto& item) { return item.id == channelId; });
+    if (found == channels.end() || !found->sample)
+    {
+        if (samplerWindow && editingSamplerChannel == channelId)
+            samplerWindow->editor().setProcessing(false);
+        return;
+    }
+
+    const auto rawSample = found->sample;
+    const auto settingsCopy = found->sampler;
+    const double targetRate = deviceRate();
+    const double projBpm = project.bpm;
+
+    const bool rateMismatch = settingsCopy.autoResample && rawSample->sampleRate > 0.0 && targetRate > 0.0
+        && std::abs(rawSample->sampleRate - targetRate) > 1.0;
+    if (settingsCopy.keepOnDisk || (!rateMismatch && !settingsCopy.hasPrecomputedFx() && !settingsCopy.hasOfflineStretch()))
+    {
+        found->cachedSample.reset();
+        if (samplerWindow && editingSamplerChannel == channelId)
+        {
+            samplerWindow->editor().setProcessing(false);
+            samplerWindow->editor().syncFromChannel(
+                found->name, found->file, found->sample, found->cachedSample,
+                found->mix, found->destination, static_cast<int>(project.buses.size()),
+                project.bpm, found->sampler);
+        }
+        sequencer().publish(project, project.patterns[static_cast<std::size_t>(activePattern)].id, mixer.soloTracks(), projectEpoch);
+        playlist.fit();
+        playlist.repaint();
+        return;
+    }
+
+    if (!forceAsync && rawSample->audio.getNumSamples() <= 262'144 && !settingsCopy.hasOfflineStretch())
+    {
+        found->cachedSample = rebuildPrecomputedCache(*rawSample, settingsCopy, projBpm, targetRate);
+        if (samplerWindow && editingSamplerChannel == channelId)
+        {
+            samplerWindow->editor().setProcessing(false);
+            samplerWindow->editor().syncFromChannel(
+                found->name, found->file, found->sample, found->cachedSample,
+                found->mix, found->destination, static_cast<int>(project.buses.size()),
+                project.bpm, found->sampler);
+        }
+        sequencer().publish(project, project.patterns[static_cast<std::size_t>(activePattern)].id, mixer.soloTracks(), projectEpoch);
+        playlist.fit();
+        playlist.repaint();
+        return;
+    }
+
+    const auto epoch = projectEpoch;
+    const auto generation = samplerCacheGeneration;
+    if (samplerWindow && editingSamplerChannel == channelId)
+        samplerWindow->editor().setProcessing(true);
+
+    samplerCacheWorker = std::jthread([safe = SafePointer(this), rawSample, settingsCopy, projBpm, targetRate, epoch, generation, channelId](std::stop_token stop)
+    {
+        auto built = rebuildPrecomputedCache(*rawSample, settingsCopy, projBpm, targetRate, stop);
+        if (stop.stop_requested())
+            return;
+
+        juce::MessageManager::callAsync([safe, built = std::move(built), epoch, generation, channelId]
+        {
+            if (!safe || safe->projectEpoch != epoch || safe->samplerCacheGeneration != generation)
+                return;
+
+            auto& chs = safe->project.channels;
+            const auto chIt = std::find_if(chs.begin(), chs.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (chIt != chs.end())
+                chIt->cachedSample = std::move(built);
+
+            if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+            {
+                safe->samplerWindow->editor().setProcessing(false);
+                if (chIt != chs.end())
+                    safe->samplerWindow->editor().syncFromChannel(
+                        chIt->name, chIt->file, chIt->sample, chIt->cachedSample,
+                        chIt->mix, chIt->destination, static_cast<int>(safe->project.buses.size()),
+                        safe->project.bpm, chIt->sampler);
+            }
+            safe->sequencer().publish(safe->project,
+                safe->project.patterns[static_cast<std::size_t>(safe->activePattern)].id,
+                safe->mixer.soloTracks(), safe->projectEpoch);
+            safe->refreshChannel();
+            safe->playlist.fit();
+            safe->playlist.repaint();
+        });
+    });
+}
+
 void MainContentComponent::publishEdit(bool commit)
 {
     auto& pattern = project.patterns[static_cast<std::size_t>(activePattern)];
@@ -1513,6 +1619,8 @@ void MainContentComponent::publishEdit(bool commit)
     sequencer().publish(project, pattern.id, mixer.soloTracks(), projectEpoch);
     updateMoveSequenceControl();
     refreshRack();
+    playlist.fit();
+    playlist.repaint();
     updateTitle();
     syncBrowser();
 }
@@ -1548,6 +1656,7 @@ void MainContentComponent::undo(bool redo)
     samplerWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
+    stopSamplerCacheWorker();
     history.restore(project, redo);
     hydrateProcessors();
     for (auto& channel : project.channels)
@@ -1555,7 +1664,12 @@ void MainContentComponent::undo(bool redo)
         if (channel.instrument.runtime)
             channel.instrument.runtime->restoreState(channel.instrument.state);
         if (channel.instrument.kind == ProcessorKind::none && channel.sample)
-            channel.cachedSample = rebuildPrecomputedCache(*channel.sample, channel.sampler, project.bpm, deviceRate());
+        {
+            if (channel.sample->audio.getNumSamples() <= 262'144 && !channel.sampler.hasOfflineStretch())
+                channel.cachedSample = rebuildPrecomputedCache(*channel.sample, channel.sampler, project.bpm, deviceRate());
+            else
+                channel.cachedSample.reset();
+        }
     }
     for (auto& bus : project.buses)
         for (auto& effect : bus.effects)
@@ -1573,7 +1687,12 @@ void MainContentComponent::undo(bool redo)
         for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
             if (project.channels[static_cast<std::size_t>(i)].id == reopenSampler
                 && project.channels[static_cast<std::size_t>(i)].instrument.kind == ProcessorKind::none)
+            {
                 openSampler(i);
+                const auto& reopened = project.channels[static_cast<std::size_t>(i)];
+                if (reopened.sample && (reopened.sample->audio.getNumSamples() > 262'144 || reopened.sampler.hasOfflineStretch()))
+                    scheduleSamplerCacheRebuild(reopened.id, true);
+            }
     updateTitle();
     syncBrowser();
 }
@@ -1707,6 +1826,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     effectWindow.reset();
     hexionWindow.reset();
     samplerWindow.reset();
+    stopSamplerCacheWorker();
     if (tempoTapperWindow)
     {
         tempoTapperWindow->setLookAndFeel(nullptr);

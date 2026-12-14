@@ -202,7 +202,9 @@ struct SamplerSettings
 
     bool hasOfflineStretch() const noexcept
     {
-        const bool isOfflineMode = stretchMode == StretchMode::e3Generic
+        const bool isOfflineMode = stretchMode == StretchMode::stretch
+            || stretchMode == StretchMode::stretchPro
+            || stretchMode == StretchMode::e3Generic
             || stretchMode == StretchMode::e3Mono
             || stretchMode == StretchMode::sliceStretch
             || stretchMode == StretchMode::sliceMap;
@@ -210,7 +212,13 @@ struct SamplerSettings
             return false;
         return stretchTimeBeats > 0.0
             || std::abs(stretchMul - 1.0f) > 1.0e-4f
-            || std::abs(stretchPitchCents) > 0.01f;
+            || std::abs(stretchPitchCents) > 0.01f
+            || (stretchMode == StretchMode::stretchPro && std::abs(formantShift) > 1.0e-4f);
+    }
+
+    bool usesRealtimeStretch() const noexcept
+    {
+        return keepOnDisk || stretchMode == StretchMode::resample;
     }
 
     bool hasInstrumentArticulation() const noexcept

@@ -57,6 +57,12 @@ struct PlaybackAudioClip
     std::shared_ptr<StreamSource> stream;
     double start {};
     double end {};
+    std::shared_ptr<const Sample> samplerSample;
+    SamplerSettings sampler {};
+    MixSettings samplerMix { 1.0f, 0.0f, false };
+    bool hasSampler { false };
+    double sourceAssetFrames { 0.0 };
+    double sourceAssetRate { 0.0 };
 };
 
 struct PlaybackSnapshot
@@ -145,6 +151,7 @@ private:
         double releaseElapsedSamples {};
         double sampleRate { 44100.0 };
         double noteOnPitchRatio { 1.0 };
+        int notePitch { 60 };
         std::array<double, 2> svfIc1 {}, svfIc2 {};
     };
     struct MidiVoice
@@ -178,6 +185,8 @@ private:
     bool initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
                           int pitch, float velocity, float notePan, double durationBeats,
                           double elapsedBeats, double sampleRate, float startOffsetOverride) noexcept;
+    double computeSamplerIncrement(const Voice& voice, const PlaybackChannel& ch,
+                                   double hostSampleRate, double hostBpm) const noexcept;
     void applySamplerChoke(std::size_t channelIndex, int cutGroup, int maxPolyphony, double sampleRate) noexcept;
     void triggerMetronomeVoice(const Sample& sample, double sampleRate, bool downbeat) noexcept;
     void handleLive(const LiveMidiEvent&, double sampleRate) noexcept;

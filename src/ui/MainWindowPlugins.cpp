@@ -375,28 +375,69 @@ void MainContentComponent::openSampler(int channelIndex)
             if (found == channels.end() || found->instrument.kind != ProcessorKind::none)
                 return;
 
+            const bool wasOffline = found->sampler.hasOfflineStretch();
+            const bool isOfflineMode = newSampler.stretchMode != StretchMode::resample;
+            const bool stretchChanged = found->sampler.stretchMode != newSampler.stretchMode
+                || (isOfflineMode && (found->sampler.stretchMul != newSampler.stretchMul
+                                      || found->sampler.stretchTimeBeats != newSampler.stretchTimeBeats
+                                      || found->sampler.stretchPitchCents != newSampler.stretchPitchCents
+                                      || found->sampler.formantShift != newSampler.formantShift));
+
             const bool cacheNeedsRebuild = found->sampler.keepOnDisk != newSampler.keepOnDisk
                 || found->sampler.autoResample != newSampler.autoResample
                 || found->sampler.tools != newSampler.tools
                 || found->sampler.valve != newSampler.valve
-                || found->sampler.stretchMode != newSampler.stretchMode
-                || found->sampler.stretchMul != newSampler.stretchMul
-                || found->sampler.stretchTimeBeats != newSampler.stretchTimeBeats
-                || found->sampler.stretchPitchCents != newSampler.stretchPitchCents;
+                || (wasOffline && newSampler.stretchMode == StretchMode::resample)
+                || stretchChanged;
 
             found->mix = newMix;
             found->destination = std::clamp(newDest, 0, static_cast<int>(safe->project.buses.size()) - 1);
             found->sampler = newSampler;
+            if (found->file != juce::File())
+                for (auto& clip : safe->project.clips)
+                    if (clip.isAudio())
+                        if (const auto* asset = safe->project.findAsset(clip.assetId); asset && asset->file == found->file)
+                            clip.destination = found->destination;
 
-            if (cacheNeedsRebuild && found->sample)
+            if (cacheNeedsRebuild && found->sample && commit)
             {
-                found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
-                                                              safe->project.bpm, safe->deviceRate());
-                if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
-                    safe->samplerWindow->editor().syncFromChannel(
-                        found->name, found->file, found->sample, found->cachedSample,
-                        found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
-                        safe->project.bpm, found->sampler);
+                const double rate = safe->deviceRate();
+                const bool needsRateConv = found->sampler.autoResample && found->sample->sampleRate > 0.0 && rate > 0.0
+                    && std::abs(found->sample->sampleRate - rate) > 1.0;
+                const bool trivialClear = found->sampler.keepOnDisk
+                    || (!needsRateConv && !found->sampler.hasPrecomputedFx() && !found->sampler.hasOfflineStretch());
+
+                if (trivialClear)
+                {
+                    safe->stopSamplerCacheWorker();
+                    found->cachedSample.reset();
+                    if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                    {
+                        safe->samplerWindow->editor().setProcessing(false);
+                        safe->samplerWindow->editor().syncFromChannel(
+                            found->name, found->file, found->sample, found->cachedSample,
+                            found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
+                            safe->project.bpm, found->sampler);
+                    }
+                }
+                else if (found->sample->audio.getNumSamples() <= 262'144 && !found->sampler.hasOfflineStretch())
+                {
+                    safe->stopSamplerCacheWorker();
+                    found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
+                                                                  safe->project.bpm, rate);
+                    if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                    {
+                        safe->samplerWindow->editor().setProcessing(false);
+                        safe->samplerWindow->editor().syncFromChannel(
+                            found->name, found->file, found->sample, found->cachedSample,
+                            found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
+                            safe->project.bpm, found->sampler);
+                    }
+                }
+                else
+                {
+                    safe->scheduleSamplerCacheRebuild(channelId, true);
+                }
             }
             if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
                 safe->samplerWindow->updateTitle(found->name, found->destination);
@@ -425,12 +466,10 @@ void MainContentComponent::openSampler(int channelIndex)
                             safe->setStatus("Could not decode " + file.getFileName());
                         return;
                     }
+                    safe->stopSamplerCacheWorker();
                     found->file = file;
                     found->sample = sample;
-                    if (sample->audio.getNumSamples() > 8'000'000)
-                        found->sampler.keepOnDisk = true;
-                    found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
-                                                                  safe->project.bpm, safe->deviceRate());
+                    found->cachedSample.reset();
                     if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
                     {
                         safe->samplerWindow->editor().syncFromChannel(
@@ -441,6 +480,21 @@ void MainContentComponent::openSampler(int channelIndex)
                     }
                     safe->publishEdit(true);
                     safe->refreshChannel();
+                    if (found->sample->audio.getNumSamples() <= 262'144 && !found->sampler.hasOfflineStretch())
+                    {
+                        found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
+                                                                      safe->project.bpm, safe->deviceRate());
+                        if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                            safe->samplerWindow->editor().syncFromChannel(
+                                found->name, found->file, found->sample, found->cachedSample,
+                                found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
+                                safe->project.bpm, found->sampler);
+                        safe->publishEdit(false);
+                    }
+                    else
+                    {
+                        safe->scheduleSamplerCacheRebuild(channelId, true);
+                    }
                     safe->setStatus("Loaded " + file.getFileName());
                 };
             });
@@ -465,14 +519,18 @@ void MainContentComponent::openSampler(int channelIndex)
                 [channelId](const auto& item) { return item.id == channelId; });
             if (found == channels.end())
                 return;
+            safe->stopSamplerCacheWorker();
             found->file = {};
             found->sample.reset();
             found->cachedSample.reset();
             if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+            {
+                safe->samplerWindow->editor().setProcessing(false);
                 safe->samplerWindow->editor().syncFromChannel(
                     found->name, found->file, found->sample, found->cachedSample,
                     found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
                     safe->project.bpm, found->sampler);
+            }
             safe->publishEdit(true);
             safe->refreshChannel();
         };
@@ -488,6 +546,12 @@ void MainContentComponent::openSampler(int channelIndex)
             safe->audioEngine.getLiveMidi().previewAt(channelId, pitch, 110, normalizedOffset);
         };
 
+        editor->onStopAudition = [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->audioEngine.getLiveMidi().reset();
+        };
+
         const juce::String busLabel = channel.destination <= 0 ? "Master" : "Insert " + juce::String(channel.destination);
         samplerWindow = std::make_unique<ChannelSamplerWindow>(channel.name + " (" + busLabel + ")", std::move(editor));
         samplerWindow->centreAroundComponent(this, samplerWindow->getWidth(), samplerWindow->getHeight());
@@ -497,6 +561,15 @@ void MainContentComponent::openSampler(int channelIndex)
                 return false;
             return safe->keyPressed(key);
         };
+    }
+
+    if (channel.sample && !channel.cachedSample && !channel.sampler.keepOnDisk)
+    {
+        const double rate = deviceRate();
+        const bool needsRate = channel.sampler.autoResample && channel.sample->sampleRate > 0.0 && rate > 0.0
+            && std::abs(channel.sample->sampleRate - rate) > 1.0;
+        if (needsRate || channel.sampler.hasPrecomputedFx() || channel.sampler.hasOfflineStretch())
+            scheduleSamplerCacheRebuild(channelId, true);
     }
 
     samplerWindow->setVisible(true);
@@ -544,8 +617,6 @@ void MainContentComponent::openAudioAssetInSampler(int assetId)
             }
             const auto name = file.getFileNameWithoutExtension();
             const int index = safe->project.addChannel(name, file, sample);
-            if (sample->audio.getNumSamples() > 8'000'000)
-                safe->project.channels[static_cast<std::size_t>(index)].sampler.keepOnDisk = true;
             safe->workingPattern.addChannel(name);
             safe->channelPicker.addItem(name, index + 1);
             safe->selectChannel(index);

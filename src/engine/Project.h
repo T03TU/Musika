@@ -230,6 +230,63 @@ struct Project
         return found == assets.end() ? nullptr : &*found;
     }
 
+    const SamplerChannel* findSamplerForAsset(const AudioAsset& asset) const noexcept
+    {
+        if (asset.file == juce::File())
+            return nullptr;
+        for (const auto& ch : channels)
+            if (ch.instrument.kind == ProcessorKind::none && ch.file == asset.file)
+                return &ch;
+        return nullptr;
+    }
+
+    SamplerChannel* findSamplerForAsset(const AudioAsset& asset) noexcept
+    {
+        if (asset.file == juce::File())
+            return nullptr;
+        for (auto& ch : channels)
+            if (ch.instrument.kind == ProcessorKind::none && ch.file == asset.file)
+                return &ch;
+        return nullptr;
+    }
+
+    double samplerTimeScale(const AudioAsset& asset) const noexcept
+    {
+        const auto* linked = findSamplerForAsset(asset);
+        if (linked == nullptr)
+            return 1.0;
+
+        const auto& s = linked->sampler;
+        double scale = 1.0;
+        const auto& raw = linked->sample;
+        const auto& cached = linked->cachedSample;
+        if (!s.keepOnDisk && cached && raw && cached->sampleRate > 0.0 && raw->sampleRate > 0.0
+            && cached->audio.getNumSamples() > 0 && raw->audio.getNumSamples() > 0)
+        {
+            const double rawSec = static_cast<double>(raw->audio.getNumSamples()) / raw->sampleRate;
+            const double cachedSec = static_cast<double>(cached->audio.getNumSamples()) / cached->sampleRate;
+            if (rawSec > 1.0e-6)
+                scale *= (cachedSec / rawSec);
+        }
+
+        if (s.usesRealtimeStretch())
+        {
+            const auto* active = (s.keepOnDisk || !cached) ? raw.get() : cached.get();
+            const double activeSec = (active != nullptr && active->sampleRate > 0.0 && active->audio.getNumSamples() > 0)
+                ? static_cast<double>(active->audio.getNumSamples()) / active->sampleRate
+                : (asset.sampleRate > 0.0 && asset.frames > 0 ? static_cast<double>(asset.frames) / asset.sampleRate : 0.0);
+
+            if (s.stretchTimeBeats > 0.0 && bpm > 0.0 && activeSec > 1.0e-6)
+            {
+                const double targetSec = s.stretchTimeBeats * 60.0 / bpm;
+                scale *= (targetSec / activeSec);
+            }
+            scale *= std::max(0.05, static_cast<double>(s.stretchMul));
+        }
+
+        return std::clamp(scale, 0.0625, 16.0);
+    }
+
     bool usesAudioSource(int id) const noexcept
     {
         return std::any_of(clips.begin(), clips.end(), [id](const auto& clip) { return clip.assetId == id; });
@@ -262,10 +319,12 @@ struct Project
         if (target == clips.end() || !target->isAudio() || at <= target->start || clips.size() >= maxClips)
             return false;
         const auto* asset = findAsset(target->assetId);
-        if (asset == nullptr || toBeats(at - target->start) >= clipBeats(*target))
+        const double totalBeats = asset != nullptr ? clipBeats(*target) : 0.0;
+        if (asset == nullptr || totalBeats <= 0.0 || toBeats(at - target->start) >= totalBeats)
             return false;
 
-        const auto cut = static_cast<juce::int64>(std::llround(toBeats(at - target->start) * 60.0 / bpm * asset->sampleRate));
+        const double fraction = std::clamp(toBeats(at - target->start) / totalBeats, 0.0, 1.0);
+        const auto cut = static_cast<juce::int64>(std::llround(fraction * static_cast<double>(target->sourceLength)));
         if (cut <= 0 || cut >= target->sourceLength)
             return false;
 
@@ -288,7 +347,7 @@ struct Project
         if (clip.isAudio())
         {
             if (const auto* asset = findAsset(clip.assetId); asset != nullptr && asset->sampleRate > 0.0)
-                return static_cast<double>(clip.sourceLength) / asset->sampleRate * bpm / 60.0;
+                return static_cast<double>(clip.sourceLength) / asset->sampleRate * bpm / 60.0 * samplerTimeScale(*asset);
         }
         else if (const auto* pattern = findPattern(clip.patternId))
             return toBeats(pattern->data.length());

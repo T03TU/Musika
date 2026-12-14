@@ -324,9 +324,17 @@ struct Sequencer::MixBlock
         const PlaybackEvent* end {};
         double offset {};
     };
+    struct ClipFilterState
+    {
+        int clipId {};
+        double lastBeat { -10.0 };
+        std::array<double, 2> ic1 {}, ic2 {};
+    };
     std::array<Plane, maxBusCount> left {}, right {};
     std::array<TrackEqualizer, maxBusCount> equalizers;
     std::array<Cursor, maxClips> patterns;
+    std::array<ClipFilterState, maxClips> clipFilters {};
+    std::size_t clipFilterCount {};
     std::array<Voice, 128> voices {};
     std::array<MidiVoice, 2048> midiVoices {};
     std::array<LiveVoice, 256> liveVoices {};
@@ -334,6 +342,7 @@ struct Sequencer::MixBlock
     Plane instrumentLeft {}, instrumentRight {};
     Plane metroLeft {}, metroRight {};
     Plane extLeft {}, extRight {};
+    Plane clipScratchLeft {}, clipScratchRight {};
 };
 
 namespace
@@ -465,8 +474,24 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
             if (const auto* asset = project.findAsset(clip.assetId); asset && asset->stream)
             {
                 auto routed = clip;
-                routed.destination = destination(clip.destination);
-                audioClips.push_back({ routed, asset->stream, start, end });
+                const auto* linked = project.findSamplerForAsset(*asset);
+                routed.destination = (linked != nullptr && linked->destination > 0)
+                    ? destination(linked->destination)
+                    : destination(clip.destination);
+
+                PlaybackAudioClip entry { routed, asset->stream, start, end };
+                if (linked != nullptr)
+                {
+                    entry.hasSampler = true;
+                    entry.sampler = linked->sampler;
+                    entry.samplerMix = linked->mix;
+                    entry.samplerSample = (linked->sampler.keepOnDisk || !linked->cachedSample)
+                        ? linked->sample
+                        : linked->cachedSample;
+                    entry.sourceAssetFrames = static_cast<double>(asset->frames);
+                    entry.sourceAssetRate = asset->sampleRate;
+                }
+                audioClips.push_back(std::move(entry));
             }
         }
         else if (const auto* pattern = project.findPattern(clip.patternId))
@@ -672,6 +697,39 @@ StereoPeak Sequencer::extStereoMeter(int bus) const noexcept
     return { meter.left.load(std::memory_order_relaxed), meter.right.load(std::memory_order_relaxed) };
 }
 
+double Sequencer::computeSamplerIncrement(const Voice& voice, const PlaybackChannel& ch,
+                                            double hostSampleRate, double hostBpm) const noexcept
+{
+    if (voice.sample == nullptr || voice.sample->sampleRate <= 0.0 || hostSampleRate <= 0.0)
+        return voice.baseIncrement;
+
+    if (voice.isTone)
+        return voice.baseIncrement;
+
+    const auto& s = ch.sampler;
+    const int numSamples = voice.sample->audio.getNumSamples();
+    double pitchSemis = static_cast<double>(voice.notePitch - s.misc.rootNote)
+        + static_cast<double>(s.pitchKnob) * static_cast<double>(std::clamp(s.pitchRangeSemitones, 1, 48));
+
+    double stretchFactor = 1.0;
+    if (s.usesRealtimeStretch() && numSamples > 0)
+    {
+        pitchSemis += static_cast<double>(s.stretchPitchCents) / 100.0;
+        if (s.stretchTimeBeats > 0.0 && hostBpm > 0.0)
+        {
+            const double targetSec = s.stretchTimeBeats * 60.0 / hostBpm;
+            const double rawSec = static_cast<double>(numSamples) / voice.sample->sampleRate;
+            if (targetSec > 1.0e-5)
+                stretchFactor *= (rawSec / targetSec);
+        }
+        if (s.stretchMul > 0.0f)
+            stretchFactor /= std::max(0.05, static_cast<double>(s.stretchMul));
+    }
+
+    const double inc = (voice.sample->sampleRate / hostSampleRate) * std::exp2(pitchSemis / 12.0) * stretchFactor;
+    return (std::isfinite(inc) && inc > 0.0) ? inc : voice.baseIncrement;
+}
+
 bool Sequencer::initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
                                  int pitch, float velocity, float notePan, double durationBeats,
                                  double elapsedBeats, double sampleRate, float startOffsetOverride) noexcept
@@ -683,30 +741,19 @@ bool Sequencer::initSamplerVoice(Voice& out, std::size_t channelIndex, const Pla
     const bool isTone = ch.instrument.kind == ProcessorKind::tone;
     const auto& s = ch.sampler;
     const int numSamples = sample->audio.getNumSamples();
+    const double pitchSemis = static_cast<double>(pitch - (isTone ? 60 : s.misc.rootNote))
+        + (isTone ? 0.0 : static_cast<double>(s.pitchKnob) * static_cast<double>(std::clamp(s.pitchRangeSemitones, 1, 48)));
 
-    double pitchSemis = static_cast<double>(pitch - (isTone ? 60 : s.misc.rootNote));
-    if (!isTone)
-        pitchSemis += static_cast<double>(s.pitchKnob) * static_cast<double>(std::clamp(s.pitchRangeSemitones, 1, 48));
+    Voice temp {};
+    temp.sample = sample;
+    temp.isTone = isTone;
+    temp.isSampler = !isTone;
+    temp.notePitch = pitch;
+    temp.baseIncrement = (sample->sampleRate / sampleRate) * std::exp2(pitchSemis / 12.0);
 
-    double stretchFactor = 1.0;
-    if (!isTone && (s.stretchMode == StretchMode::resample || s.stretchMode == StretchMode::stretch || s.stretchMode == StretchMode::stretchPro))
-    {
-        pitchSemis += static_cast<double>(s.stretchPitchCents) / 100.0;
-        if (s.stretchMode == StretchMode::resample)
-        {
-            if (s.stretchTimeBeats > 0.0 && current != nullptr && current->bpm > 0.0)
-            {
-                const double targetSec = s.stretchTimeBeats * 60.0 / current->bpm;
-                const double rawSec = static_cast<double>(numSamples) / sample->sampleRate;
-                if (targetSec > 1.0e-5)
-                    stretchFactor *= (rawSec / targetSec);
-            }
-            if (s.stretchMul > 0.0f)
-                stretchFactor /= static_cast<double>(s.stretchMul);
-        }
-    }
-
-    const double baseIncrement = (sample->sampleRate / sampleRate) * std::exp2(pitchSemis / 12.0) * stretchFactor;
+    const double baseIncrement = isTone
+        ? temp.baseIncrement
+        : computeSamplerIncrement(temp, ch, sampleRate, current != nullptr ? current->bpm : 120.0);
     if (!std::isfinite(baseIncrement) || baseIncrement <= 0.0)
         return false;
 
@@ -753,6 +800,7 @@ bool Sequencer::initSamplerVoice(Voice& out, std::size_t channelIndex, const Pla
     out.chokeStep = 0.0f;
     out.sampleRate = sampleRate;
     out.noteOnPitchRatio = std::exp2(pitchSemis / 12.0);
+    out.notePitch = pitch;
     return true;
 }
 
@@ -1023,6 +1071,29 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             auto* previous = current;
             current = next;
             retired.store(previous);
+
+            const auto syncActiveVoice = [this](Voice& v) noexcept
+            {
+                if (!v.isSampler || v.sample == nullptr || current == nullptr || v.channel >= current->channels.size())
+                    return;
+                const auto& ch = current->channels[v.channel];
+                const auto& s = ch.sampler;
+                const int n = v.sample->audio.getNumSamples();
+                if (n <= 0)
+                    return;
+                v.declickMode = s.declickMode;
+                v.loop = s.useLoopPoints && n > 1;
+                v.pingPong = s.pingPongLoop;
+                v.loopStartFrame = std::clamp(static_cast<double>(s.loopStart) * n, 0.0, static_cast<double>(n - 1));
+                v.loopEndFrame = std::clamp(static_cast<double>(s.loopEnd) * n, v.loopStartFrame + 1.0, static_cast<double>(n));
+                if (!v.pingPong)
+                    v.direction = 1;
+            };
+            for (std::size_t i = 0; i < activeVoices; ++i)
+                syncActiveVoice(voices[i]);
+            for (auto& lv : liveVoices)
+                if (lv.sample.sample != nullptr)
+                    syncActiveVoice(lv.sample);
         }
 
     const auto metro = getMetronomeSettings();
@@ -1038,6 +1109,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         previousFrameBeat = beat - 2.0 * epsilon;
         activeVoices = 0;
         nextVoice = 0;
+        clipMix->clipFilterCount = 0;
         restoreVoices = beat > 0.0;
         panicMidi = true;
         precountBeatsLeft = 0.0;
@@ -1177,7 +1249,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         {
             if (audio.start > beat + current->bpm / 120.0)
                 break;
-            if (audio.end > beat)
+            if (audio.end > beat && (!audio.hasSampler || audio.samplerSample == nullptr))
                 audio.stream->prefetch(static_cast<double>(audio.clip.sourceStart)
                     + std::max(0.0, beat - audio.start) * 60.0 / current->bpm * audio.stream->sampleRate());
         }
@@ -1276,6 +1348,26 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                                                           sequence.data() + (lastEvent - sequence.begin()), clip.start };
             }
 
+            const auto findClipFilter = [&](int clipId, double startBeat) noexcept -> MixBlock::ClipFilterState&
+            {
+                for (std::size_t i = 0; i < clipMix->clipFilterCount; ++i)
+                    if (clipMix->clipFilters[i].clipId == clipId)
+                    {
+                        auto& st = clipMix->clipFilters[i];
+                        if (std::abs(startBeat - st.lastBeat) > step * 4.0)
+                        {
+                            st.ic1 = {};
+                            st.ic2 = {};
+                        }
+                        return st;
+                    }
+                auto& slot = clipMix->clipFilters[clipMix->clipFilterCount < maxClips
+                    ? clipMix->clipFilterCount++
+                    : static_cast<std::size_t>(clipId % static_cast<int>(maxClips))];
+                slot = { clipId, startBeat, {}, {} };
+                return slot;
+            };
+
             for (const auto& audio : current->audioClips)
             {
                 if (audio.start >= beat + count * step)
@@ -1284,15 +1376,229 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 const int endFrame = frameAt(audio.end);
                 if (endFrame <= startFrame)
                     continue;
-                const auto sourceRate = audio.stream->sampleRate();
-                const auto sourceFrame = static_cast<double>(audio.clip.sourceStart)
-                    + std::max(0.0, beat + startFrame * step - audio.start) * 60.0 / current->bpm * sourceRate;
                 const auto bus = static_cast<std::size_t>(audio.clip.destination);
                 if (!current->directInputs[bus])
                     continue;
-                if (!audio.stream->mix(clipMix->left[bus].data() + startFrame, clipMix->right[bus].data() + startFrame,
-                                       endFrame - startFrame, sourceFrame, sourceRate / sampleRate, audio.clip))
-                    missed = true;
+
+                if (!audio.hasSampler)
+                {
+                    const auto sourceRate = audio.stream->sampleRate();
+                    const auto sourceFrame = static_cast<double>(audio.clip.sourceStart)
+                        + std::max(0.0, beat + startFrame * step - audio.start) * 60.0 / current->bpm * sourceRate;
+                    if (!audio.stream->mix(clipMix->left[bus].data() + startFrame, clipMix->right[bus].data() + startFrame,
+                                           endFrame - startFrame, sourceFrame, sourceRate / sampleRate, audio.clip))
+                        missed = true;
+                    continue;
+                }
+
+                if (audio.samplerMix.muted)
+                    continue;
+
+                const auto& s = audio.sampler;
+                const int mixCount = endFrame - startFrame;
+                const double basePitchSemis = static_cast<double>(60 - s.misc.rootNote)
+                    + static_cast<double>(s.pitchKnob) * static_cast<double>(std::clamp(s.pitchRangeSemitones, 1, 48))
+                    + (s.usesRealtimeStretch() ? static_cast<double>(s.stretchPitchCents) / 100.0 : 0.0);
+
+                if (audio.samplerSample != nullptr && audio.samplerSample->audio.getNumSamples() > 0
+                    && audio.samplerSample->audio.getNumChannels() > 0)
+                {
+                    const auto& buf = audio.samplerSample->audio;
+                    const int numSamples = buf.getNumSamples();
+                    const int numCh = buf.getNumChannels();
+                    const float* ch0 = buf.getReadPointer(0);
+                    const float* ch1 = buf.getReadPointer(numCh - 1);
+                    const double srcRate = audio.samplerSample->sampleRate > 0.0
+                        ? audio.samplerSample->sampleRate
+                        : std::max(1000.0, audio.sourceAssetRate);
+                    const double assetFrames = audio.sourceAssetFrames > 0.0
+                        ? audio.sourceAssetFrames
+                        : static_cast<double>(numSamples);
+                    const double startFrac = std::clamp(static_cast<double>(audio.clip.sourceStart) / assetFrames, 0.0, 0.9999);
+                    const double endFrac = std::clamp(static_cast<double>(audio.clip.sourceStart + audio.clip.sourceLength) / assetFrames,
+                                                      startFrac, 1.0);
+                    const double rawSpanFrames = std::max(1.0, (endFrac - startFrac) * static_cast<double>(numSamples));
+                    const double effStart = startFrac * static_cast<double>(numSamples)
+                        + std::clamp(static_cast<double>(s.startOffset), 0.0, 0.999) * rawSpanFrames;
+                    const double effEnd = endFrac * static_cast<double>(numSamples);
+                    const double effSpan = std::max(1.0, effEnd - effStart);
+
+                    double stretchFactor = 1.0;
+                    if (s.usesRealtimeStretch())
+                    {
+                        if (s.stretchTimeBeats > 0.0 && current->bpm > 0.0)
+                        {
+                            const double targetSec = s.stretchTimeBeats * 60.0 / current->bpm;
+                            const double rawSec = static_cast<double>(numSamples) / srcRate;
+                            if (targetSec > 1.0e-5)
+                                stretchFactor *= (rawSec / targetSec);
+                        }
+                        if (s.stretchMul > 0.0f)
+                            stretchFactor /= std::max(0.05, static_cast<double>(s.stretchMul));
+                    }
+
+                    const double clipBeatSpan = std::max(1.0e-9, audio.end - audio.start);
+                    const double loopStartFrame = std::clamp(static_cast<double>(s.loopStart) * numSamples,
+                                                             0.0, static_cast<double>(std::max(0, numSamples - 1)));
+                    const double loopEndFrame = std::clamp(static_cast<double>(s.loopEnd) * numSamples,
+                                                           loopStartFrame + 1.0, static_cast<double>(numSamples));
+                    const double loopSpan = std::max(1.0, loopEndFrame - loopStartFrame);
+                    const bool loopEnabled = s.useLoopPoints && numSamples > 1;
+                    const bool useArt = s.hasInstrumentArticulation();
+                    const bool useDeclick = s.declickMode != DeclickMode::outOnlyNoBleeding
+                        || s.startOffset > 0.0f || s.tools.smpStart > 0.0f || s.tools.smpLength < 1.0f;
+                    auto& filterState = findClipFilter(audio.clip.id, beat + startFrame * step);
+
+                    for (int f = startFrame; f < endFrame; ++f)
+                    {
+                        const double curBeat = beat + f * step;
+                        const double elapsedBeats = std::max(0.0, curBeat - audio.start);
+                        const double elapsedSec = elapsedBeats * 60.0 / current->bpm;
+                        const double elapsedMs = elapsedSec * 1000.0;
+                        const double elapsedOutSamples = elapsedSec * sampleRate;
+
+                        float envVol = 1.0f;
+                        float envPanOffset = 0.0f;
+                        float modXOffset = 0.0f;
+                        float modYOffset = 0.0f;
+                        double pitchSemi = basePitchSemis;
+                        if (useArt)
+                        {
+                            const auto& ins = s.instrument;
+                            if (ins.volume.env.enabled)
+                                envVol *= evalDahdsr(ins.volume.env, elapsedMs, false, 0.0);
+                            if (ins.volume.lfo.enabled)
+                                envVol *= std::clamp(1.0f + evalLfo(ins.volume.lfo, elapsedMs, current->bpm), 0.0f, 2.0f);
+                            if (ins.pan.env.enabled)
+                                envPanOffset += (evalDahdsr(ins.pan.env, elapsedMs, false, 0.0) - 0.5f) * 2.0f * ins.pan.env.amount;
+                            if (ins.pan.lfo.enabled)
+                                envPanOffset += evalLfo(ins.pan.lfo, elapsedMs, current->bpm);
+                            if (ins.pitch.env.enabled)
+                                pitchSemi += static_cast<double>(evalDahdsr(ins.pitch.env, elapsedMs, false, 0.0) * ins.pitch.env.amount) * 12.0;
+                            if (ins.pitch.lfo.enabled)
+                                pitchSemi += static_cast<double>(evalLfo(ins.pitch.lfo, elapsedMs, current->bpm)) * 12.0;
+                            if (ins.modX.env.enabled)
+                                modXOffset += evalDahdsr(ins.modX.env, elapsedMs, false, 0.0) * ins.modX.env.amount;
+                            if (ins.modX.lfo.enabled)
+                                modXOffset += evalLfo(ins.modX.lfo, elapsedMs, current->bpm);
+                            if (ins.modY.env.enabled)
+                                modYOffset += evalDahdsr(ins.modY.env, elapsedMs, false, 0.0) * ins.modY.env.amount;
+                            if (ins.modY.lfo.enabled)
+                                modYOffset += evalLfo(ins.modY.lfo, elapsedMs, current->bpm);
+                        }
+
+                        const double inc = (srcRate / sampleRate) * std::exp2(pitchSemi / 12.0) * stretchFactor;
+                        if (!std::isfinite(inc) || inc <= 0.0)
+                            continue;
+
+                        double pos = effStart + elapsedOutSamples * inc;
+                        if (loopEnabled)
+                        {
+                            if (pos >= loopEndFrame)
+                            {
+                                const double rel = std::fmod(pos - loopStartFrame, s.pingPongLoop ? 2.0 * loopSpan : loopSpan);
+                                pos = (s.pingPongLoop && rel > loopSpan)
+                                    ? loopEndFrame - (rel - loopSpan)
+                                    : loopStartFrame + rel;
+                            }
+                        }
+                        else if (pos >= effEnd)
+                        {
+                            continue;
+                        }
+
+                        const double clampedPos = std::clamp(pos, 0.0, static_cast<double>(std::max(0, numSamples - 1)));
+                        float leftVal = hermiteReadSample(ch0, numSamples, clampedPos);
+                        float rightVal = hermiteReadSample(ch1, numSamples, clampedPos);
+
+                        float clipFade = 1.0f;
+                        const double progress = std::clamp(elapsedBeats / clipBeatSpan, 0.0, 1.0);
+                        const double clipSourcePos = progress * static_cast<double>(audio.clip.sourceLength);
+                        if (audio.clip.fadeIn > 0)
+                            clipFade = std::min(clipFade, static_cast<float>(
+                                (clipSourcePos + static_cast<double>(audio.clip.fadeInOffset)) / static_cast<double>(audio.clip.fadeIn)));
+                        if (audio.clip.fadeOut > 0)
+                            clipFade = std::min(clipFade, static_cast<float>(
+                                (static_cast<double>(audio.clip.sourceLength) - clipSourcePos + static_cast<double>(audio.clip.fadeOutOffset))
+                                / static_cast<double>(audio.clip.fadeOut)));
+
+                        const float declick = useDeclick
+                            ? declickGain(elapsedOutSamples, std::max(0.0, effEnd - clampedPos), inc,
+                                          sampleRate, effSpan, loopEnabled, s.declickMode)
+                            : 1.0f;
+
+                        const float scale = std::clamp(clipFade, 0.0f, 1.0f) * declick * envVol;
+                        leftVal *= scale;
+                        rightVal *= scale;
+
+                        if (useArt && s.instrument.filterEnabled)
+                        {
+                            const float cutoff = std::clamp(s.instrument.filterCutoff + modXOffset, 0.0f, 1.0f);
+                            const float res = std::clamp(s.instrument.filterResonance + modYOffset, 0.0f, 1.0f);
+                            leftVal = applySvfSample(leftVal, 0, filterState.ic1, filterState.ic2,
+                                                     s.instrument.filterType, cutoff, res, sampleRate);
+                            rightVal = applySvfSample(rightVal, 1, filterState.ic1, filterState.ic2,
+                                                      s.instrument.filterType, cutoff, res, sampleRate);
+                        }
+
+                        Stereo level { leftVal, rightVal };
+                        MixSettings effectiveMix = audio.samplerMix;
+                        if (std::abs(envPanOffset) > 1.0e-5f)
+                            effectiveMix.pan = std::clamp(effectiveMix.pan + envPanOffset, -1.0f, 1.0f);
+                        level.apply(effectiveMix, s.circularPan);
+                        clipMix->left[bus][f] += level.left;
+                        clipMix->right[bus][f] += level.right;
+                    }
+                    filterState.lastBeat = beat + endFrame * step;
+                }
+                else
+                {
+                    const auto sourceRate = audio.stream->sampleRate();
+                    double stretchFactor = 1.0;
+                    if (s.usesRealtimeStretch())
+                    {
+                        if (s.stretchTimeBeats > 0.0 && current->bpm > 0.0 && audio.sourceAssetFrames > 0.0)
+                        {
+                            const double targetSec = s.stretchTimeBeats * 60.0 / current->bpm;
+                            const double rawSec = audio.sourceAssetFrames / sourceRate;
+                            if (targetSec > 1.0e-5)
+                                stretchFactor *= (rawSec / targetSec);
+                        }
+                        if (s.stretchMul > 0.0f)
+                            stretchFactor /= std::max(0.05, static_cast<double>(s.stretchMul));
+                    }
+                    const double inc = (sourceRate / sampleRate) * std::exp2(basePitchSemis / 12.0) * stretchFactor;
+                    const double elapsedSec = std::max(0.0, beat + startFrame * step - audio.start) * 60.0 / current->bpm;
+                    const double startOffsetFrames = std::clamp(static_cast<double>(s.startOffset), 0.0, 0.999)
+                        * static_cast<double>(audio.clip.sourceLength);
+                    const double sourceFrame = static_cast<double>(audio.clip.sourceStart) + startOffsetFrames
+                        + elapsedSec * sampleRate * inc;
+
+                    std::fill_n(clipMix->clipScratchLeft.begin(), mixCount, 0.0f);
+                    std::fill_n(clipMix->clipScratchRight.begin(), mixCount, 0.0f);
+                    if (!audio.stream->mix(clipMix->clipScratchLeft.data(), clipMix->clipScratchRight.data(),
+                                           mixCount, sourceFrame, inc, audio.clip))
+                        missed = true;
+
+                    auto& filterState = findClipFilter(audio.clip.id, beat + startFrame * step);
+                    for (int i = 0; i < mixCount; ++i)
+                    {
+                        float l = clipMix->clipScratchLeft[i];
+                        float r = clipMix->clipScratchRight[i];
+                        if (s.instrument.filterEnabled)
+                        {
+                            l = applySvfSample(l, 0, filterState.ic1, filterState.ic2, s.instrument.filterType,
+                                               s.instrument.filterCutoff, s.instrument.filterResonance, sampleRate);
+                            r = applySvfSample(r, 1, filterState.ic1, filterState.ic2, s.instrument.filterType,
+                                               s.instrument.filterCutoff, s.instrument.filterResonance, sampleRate);
+                        }
+                        Stereo level { l, r };
+                        level.apply(audio.samplerMix, s.circularPan);
+                        clipMix->left[bus][startFrame + i] += level.left;
+                        clipMix->right[bus][startFrame + i] += level.right;
+                    }
+                    filterState.lastBeat = beat + endFrame * step;
+                }
             }
         }
 
@@ -1303,7 +1609,12 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             const auto& channel = current->channels[voice.channel];
             const auto& s = channel.sampler;
 
-            double currentInc = voice.increment;
+            const double hostBpm = current != nullptr ? current->bpm : 120.0;
+            double currentInc = voice.isSampler
+                ? computeSamplerIncrement(voice, channel, sampleRate, hostBpm)
+                : voice.increment;
+            voice.baseIncrement = currentInc;
+            voice.increment = currentInc;
             float envVol = 1.0f;
             float envPanOffset = 0.0f;
             float modXOffset = 0.0f;
@@ -1331,7 +1642,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 if (ins.pitch.lfo.enabled)
                     pitchShiftSemi += static_cast<double>(evalLfo(ins.pitch.lfo, elapsedMs, current->bpm)) * 12.0;
                 if (std::abs(pitchShiftSemi) > 1.0e-4)
-                    currentInc = voice.baseIncrement * std::exp2(pitchShiftSemi / 12.0);
+                    currentInc *= std::exp2(pitchShiftSemi / 12.0);
 
                 if (ins.modX.env.enabled)
                     modXOffset += evalDahdsr(ins.modX.env, elapsedMs, voice.released, relMs) * ins.modX.env.amount;

@@ -1,19 +1,22 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <stop_token>
 #include <vector>
 
 namespace musika::engine
 {
 /**
  * Clean-room WSOLA (Waveform Similarity Overlap-Add) offline time-stretcher
- * and pitch-shifter for e3Generic / e3Mono sampler modes.
+ * and pitch-shifter for Stretch / Stretch Pro / e3Generic / e3Mono sampler modes.
  */
 juce::AudioBuffer<float> stretchOfflineWsola(const juce::AudioBuffer<float>& input,
                                              double sampleRate,
                                              double timeRatio,
                                              double pitchRatio,
-                                             bool monoOptimized);
+                                             bool monoOptimized,
+                                             float formantShift = 0.0f,
+                                             std::stop_token stop = {});
 
 /**
  * Transient-aware beat/slice time-stretcher for SliceStretch / SliceMap modes.
@@ -24,7 +27,8 @@ juce::AudioBuffer<float> stretchOfflineSlices(const juce::AudioBuffer<float>& in
                                               const std::vector<int>& markers,
                                               double timeRatio,
                                               double pitchRatio,
-                                              bool stretchSlices);
+                                              bool stretchSlices,
+                                              std::stop_token stop = {});
 
 /**
  * Automatic transient onset detector returning sorted sample frame indices.
@@ -41,5 +45,6 @@ float hermiteReadSample(const float* data, int length, double position) noexcept
  */
 juce::AudioBuffer<float> resampleCubicHermite(const juce::AudioBuffer<float>& input,
                                               double sourceRate,
-                                              double targetRate);
+                                              double targetRate,
+                                              std::stop_token stop = {});
 } // namespace musika::engine

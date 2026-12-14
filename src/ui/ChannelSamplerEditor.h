@@ -43,6 +43,8 @@ public:
                          double projectBpm,
                          const engine::SamplerSettings& settings);
     void updateBusCount(int busCount);
+    void setProcessing(bool isProcessing);
+    bool isProcessing() const noexcept { return processingState; }
     void finishGesture();
     bool isEditing() const noexcept { return dragging; }
     int getChannelId() const noexcept { return channelId; }
@@ -61,9 +63,11 @@ public:
     std::function<void(const juce::File&)> onLocateInBrowser;
     std::function<void()> onUnloadSample;
     std::function<void(float normalizedOffset)> onAuditionAt;
+    std::function<void()> onStopAudition;
 
 private:
-    class KnobLook;
+    class SamplerLookAndFeel;
+    class IconButton;
     class LedToggle;
     class LcdSpinner;
     class WaveformView;
@@ -71,10 +75,12 @@ private:
 
     void configureKnob(juce::Slider& slider, double min, double max, double step, double resetVal,
                        const juce::String& tooltip, std::function<void()> onChange,
-                       juce::Colour ringColour = juce::Colours::transparentBlack);
+                       juce::Colour ringColour = juce::Colours::transparentBlack,
+                       std::function<juce::String(double)> formatter = {});
+    void showReadout(const juce::String& title, const juce::String& value);
+    void updateIdleReadout();
     void emitEdit(bool commit);
     void refreshUiFromModel();
-    void updateTitleAndTelemetry();
     void showTimeMenu(juce::Component& anchor);
 
     int channelId {};
@@ -93,12 +99,15 @@ private:
     int insTarget { 1 }; // 0=Pan, 1=Vol, 2=ModX, 3=ModY, 4=Pitch
     bool dragging { false };
     bool syncing { false };
+    bool processingState { false };
 
-    std::unique_ptr<KnobLook> knobLook;
+    std::unique_ptr<SamplerLookAndFeel> samplerLook;
     std::vector<std::pair<juce::Slider*, std::unique_ptr<juce::MouseListener>>> sliderHooks;
 
     // Header bar
-    std::array<juce::TextButton, 3> tabButtons;
+    std::array<std::unique_ptr<IconButton>, 3> tabButtons;
+    juce::String readoutText { "READY" };
+    juce::Rectangle<int> readoutBounds;
     std::unique_ptr<LedToggle> onLed;
     juce::Slider panKnob, volKnob, pitchKnob;
     std::unique_ptr<LcdSpinner> rangeSpinner, trackSpinner;
@@ -107,7 +116,7 @@ private:
     // SMP Page
     juce::Component smpPage;
     juce::Label fileTitle, fileNameLbl, contentTitle, declickLbl, playbackTitle, stretchTitle, stretchModeLbl, preTitle;
-    juce::TextButton browseBtn { "..." }, locateBtn { "Find" }, unloadBtn { "X" };
+    std::unique_ptr<IconButton> browseBtn, locateBtn, unloadBtn, stopAuditionBtn;
 
     std::unique_ptr<LedToggle> keepOnDiskLed, loadRegionsLed, resampleLed, loadSlicesLed;
     juce::ComboBox declickBox;
@@ -120,7 +129,7 @@ private:
     juce::Label tsPitchLbl, tsMulLbl, tsTimeLbl, formantLbl;
     juce::ComboBox stretchModeBox;
 
-    juce::TextButton wrenchTabBtn { "Tools" }, valveTabBtn { "Valve" };
+    std::unique_ptr<IconButton> wrenchTabBtn, valveTabBtn;
     juce::Component preToolsGroup, preValveGroup;
     std::unique_ptr<LedToggle> dcOffsetLed, revPolarityLed, normalizeLed, fadeStereoLed, reverseLed, swapStereoLed;
     juce::Slider smpStartKnob, smpLengthKnob, fadeInKnob, fadeOutKnob, crossfadeKnob, trimKnob;

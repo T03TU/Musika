@@ -3,18 +3,21 @@
 #include "Project.h"
 #include "SamplerSettings.h"
 #include <memory>
+#include <stop_token>
 
 namespace musika::engine
 {
 /**
  * Stage A offline precomputed cache builder.
  * Returns nullptr when keepOnDisk is enabled or no resampling / precomputed FX /
- * offline stretching transforms are needed (meaning raw Sample can be used directly).
+ * offline stretching transforms are needed (meaning raw Sample can be used directly),
+ * or when cooperatively cancelled via std::stop_token.
  */
 std::shared_ptr<const Sample> rebuildPrecomputedCache(const Sample& raw,
                                                       const SamplerSettings& settings,
                                                       double projectBpm,
-                                                      double targetSampleRate);
+                                                      double targetSampleRate,
+                                                      std::stop_token stop = {});
 
 /**
  * Returns peak amplitude in dBFS (clamped to -96.0 dBFS for silence).

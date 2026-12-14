@@ -37,9 +37,19 @@ public:
     std::function<void(int, int, engine::Tick)> onPlaceAudio;
     std::function<void(int, int, engine::Tick)> onPlacePattern;
     std::function<void(int)> onRelink;
+    std::function<void(int)> onOpenAudioSampler;
     std::function<void(const juce::String&)> onStatus;
 
 private:
+    struct CachedWave
+    {
+        const engine::Sample* sample {};
+        int frames {};
+        int channels {};
+        std::array<float, 512> peaks {};
+    };
+    const std::array<float, 512>& peaksForSample(const engine::Sample&) const;
+
     enum class Gesture { move, trimLeft, trimRight, slip, fadeIn, fadeOut };
     static constexpr int headerWidth = 108;
     static constexpr int rulerHeight = 32;
@@ -59,6 +69,7 @@ private:
 
     engine::Project& project;
     juce::Viewport& view;
+    mutable std::vector<CachedWave> samplerPeaks;
     int selected {};
     bool seeking {};
     std::optional<engine::Clip> original, preview;
