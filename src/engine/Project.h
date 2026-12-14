@@ -3,6 +3,7 @@
 #include "Pattern.h"
 #include "EffectParameters.h"
 #include "MidiMapping.h"
+#include "SamplerSettings.h"
 #include "../hexion/Patch.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
@@ -32,6 +33,10 @@ struct Sample
 {
     juce::AudioBuffer<float> audio;
     double sampleRate {};
+    std::vector<int> cueMarkers;
+    int embeddedLoopStart { -1 };
+    int embeddedLoopEnd { -1 };
+    int bitDepth { 24 };
 };
 
 struct MixSettings
@@ -76,7 +81,16 @@ struct SamplerChannel
     MixSettings mix { 0.8f };
     int destination {};
     ProcessorSlot instrument;
-    bool operator==(const SamplerChannel&) const = default;
+    SamplerSettings sampler;
+    std::shared_ptr<const Sample> cachedSample;
+    std::shared_ptr<StreamSource> diskStream;
+
+    bool operator==(const SamplerChannel& other) const
+    {
+        return id == other.id && file == other.file && sample == other.sample
+            && name == other.name && mix == other.mix && destination == other.destination
+            && instrument == other.instrument && sampler == other.sampler;
+    }
 };
 
 struct NamedPattern

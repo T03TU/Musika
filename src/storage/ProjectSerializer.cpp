@@ -1,4 +1,5 @@
 #include "ProjectSerializer.h"
+#include "../engine/SamplerCache.h"
 #include "../engine/StreamSource.h"
 #include <algorithm>
 #include <cmath>
@@ -157,6 +158,299 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, 
             return false;
     }
     return slot.name.isNotEmpty() && (slot.kind != ProcessorKind::vst3 || slot.description.isNotEmpty());
+}
+
+juce::var articulatorData(const SamplerArticulator& art)
+{
+    return object({
+        { "envEnabled", art.env.enabled },
+        { "delayMs", art.env.delayMs },
+        { "attackMs", art.env.attackMs },
+        { "holdMs", art.env.holdMs },
+        { "decayMs", art.env.decayMs },
+        { "sustain", art.env.sustain },
+        { "releaseMs", art.env.releaseMs },
+        { "envAmount", art.env.amount },
+        { "lfoEnabled", art.lfo.enabled },
+        { "lfoSpeedHz", art.lfo.speedHz },
+        { "lfoAmount", art.lfo.amount },
+        { "lfoAttackMs", art.lfo.attackMs },
+        { "lfoTempoSync", art.lfo.tempoSync }
+    });
+}
+
+bool readArticulator(const juce::var& v, SamplerArticulator& art)
+{
+    if (!v.isObject())
+        return false;
+    const auto envEnabled = v.getProperty("envEnabled", false);
+    const auto lfoEnabled = v.getProperty("lfoEnabled", false);
+    const auto lfoTempoSync = v.getProperty("lfoTempoSync", false);
+    if (!envEnabled.isBool() || !lfoEnabled.isBool() || !lfoTempoSync.isBool())
+        return false;
+
+    const auto delayMs = number(v.getProperty("delayMs", 0.0), 0.0, 5000.0, -1.0);
+    const auto attackMs = number(v.getProperty("attackMs", 0.0), 0.0, 5000.0, -1.0);
+    const auto holdMs = number(v.getProperty("holdMs", 0.0), 0.0, 5000.0, -1.0);
+    const auto decayMs = number(v.getProperty("decayMs", 200.0), 0.0, 10000.0, -1.0);
+    const auto sustain = number(v.getProperty("sustain", 1.0), 0.0, 1.0, -1.0);
+    const auto releaseMs = number(v.getProperty("releaseMs", 20.0), 0.0, 10000.0, -1.0);
+    const auto envAmount = number(v.getProperty("envAmount", 0.0), -1.0, 1.0, -2.0);
+    const auto lfoSpeedHz = number(v.getProperty("lfoSpeedHz", 4.0), 0.05, 50.0, -1.0);
+    const auto lfoAmount = number(v.getProperty("lfoAmount", 0.0), -1.0, 1.0, -2.0);
+    const auto lfoAttackMs = number(v.getProperty("lfoAttackMs", 0.0), 0.0, 5000.0, -1.0);
+
+    if (delayMs < 0 || attackMs < 0 || holdMs < 0 || decayMs < 0 || sustain < 0 || releaseMs < 0
+        || envAmount < -1.0 || lfoSpeedHz < 0 || lfoAmount < -1.0 || lfoAttackMs < 0)
+        return false;
+
+    art.env = {
+        static_cast<bool>(envEnabled),
+        static_cast<float>(delayMs), static_cast<float>(attackMs),
+        static_cast<float>(holdMs), static_cast<float>(decayMs),
+        static_cast<float>(sustain), static_cast<float>(releaseMs),
+        static_cast<float>(envAmount)
+    };
+    art.lfo = {
+        static_cast<bool>(lfoEnabled),
+        static_cast<float>(lfoSpeedHz), static_cast<float>(lfoAmount),
+        static_cast<float>(lfoAttackMs), static_cast<bool>(lfoTempoSync)
+    };
+    return true;
+}
+
+juce::var samplerData(const SamplerSettings& s)
+{
+    auto tools = object({
+        { "removeDcOffset", s.tools.removeDcOffset },
+        { "reversePolarity", s.tools.reversePolarity },
+        { "normalize", s.tools.normalize },
+        { "fadeStereo", s.tools.fadeStereo },
+        { "reverse", s.tools.reverse },
+        { "swapStereo", s.tools.swapStereo },
+        { "smpStart", s.tools.smpStart },
+        { "smpLength", s.tools.smpLength },
+        { "fadeIn", s.tools.fadeIn },
+        { "fadeOut", s.tools.fadeOut },
+        { "crossfade", s.tools.crossfade },
+        { "trimThreshold", s.tools.trimThreshold }
+    });
+    auto valve = object({
+        { "boost", s.valve.boost },
+        { "clip", s.valve.clip },
+        { "eqTilt", s.valve.eqTilt },
+        { "rmMix", s.valve.rmMix },
+        { "rmFreq", s.valve.rmFreq },
+        { "cut", s.valve.cut },
+        { "res", s.valve.res },
+        { "reverbMix", s.valve.reverbMix },
+        { "reverbHall", s.valve.reverbHall },
+        { "stereoDelay", s.valve.stereoDelay },
+        { "pogo", s.valve.pogo }
+    });
+    auto ins = object({
+        { "pan", articulatorData(s.instrument.pan) },
+        { "volume", articulatorData(s.instrument.volume) },
+        { "modX", articulatorData(s.instrument.modX) },
+        { "modY", articulatorData(s.instrument.modY) },
+        { "pitch", articulatorData(s.instrument.pitch) },
+        { "filterEnabled", s.instrument.filterEnabled },
+        { "filterType", static_cast<int>(s.instrument.filterType) },
+        { "filterCutoff", s.instrument.filterCutoff },
+        { "filterResonance", s.instrument.filterResonance }
+    });
+    auto misc = object({
+        { "cutGroup", s.misc.cutGroup },
+        { "cutByGroup", s.misc.cutByGroup },
+        { "maxPolyphony", s.misc.maxPolyphony },
+        { "portamento", s.misc.portamento },
+        { "slideTimeMs", s.misc.slideTimeMs },
+        { "rootNote", s.misc.rootNote }
+    });
+
+    return object({
+        { "pitchKnob", s.pitchKnob },
+        { "pitchRangeSemitones", s.pitchRangeSemitones },
+        { "circularPan", s.circularPan },
+        { "keepOnDisk", s.keepOnDisk },
+        { "loadRegions", s.loadRegions },
+        { "autoResample", s.autoResample },
+        { "loadSliceMarkers", s.loadSliceMarkers },
+        { "declickMode", static_cast<int>(s.declickMode) },
+        { "startOffset", s.startOffset },
+        { "loopStart", s.loopStart },
+        { "loopEnd", s.loopEnd },
+        { "useLoopPoints", s.useLoopPoints },
+        { "pingPongLoop", s.pingPongLoop },
+        { "stretchPitchCents", s.stretchPitchCents },
+        { "stretchMul", s.stretchMul },
+        { "stretchTimeBeats", s.stretchTimeBeats },
+        { "stretchMode", static_cast<int>(s.stretchMode) },
+        { "formantShift", s.formantShift },
+        { "stepLength", s.stepLength },
+        { "tempoSyncLoop", s.tempoSyncLoop },
+        { "tools", tools },
+        { "valve", valve },
+        { "instrument", ins },
+        { "misc", misc }
+    });
+}
+
+bool readSampler(const juce::var& v, SamplerSettings& s)
+{
+    if (!v.isObject())
+        return false;
+
+    const auto pitchKnob = number(v.getProperty("pitchKnob", 0.0), -1.0, 1.0, -2.0);
+    const auto pitchRange = integer(v.getProperty("pitchRangeSemitones", 2), 1, 48);
+    const auto declick = integer(v.getProperty("declickMode", 0), 0, 5);
+    const auto stretchMode = integer(v.getProperty("stretchMode", 0), 0, 6);
+    const auto startOffset = number(v.getProperty("startOffset", 0.0), 0.0, 1.0, -1.0);
+    const auto loopStart = number(v.getProperty("loopStart", 0.0), 0.0, 1.0, -1.0);
+    const auto loopEnd = number(v.getProperty("loopEnd", 1.0), 0.0, 1.0, -1.0);
+    const auto stretchPitch = number(v.getProperty("stretchPitchCents", 0.0), -1200.0, 1200.0, -2000.0);
+    const auto stretchMul = number(v.getProperty("stretchMul", 1.0), 0.25, 4.0, -1.0);
+    const auto stretchTime = number(v.getProperty("stretchTimeBeats", 0.0), 0.0, 256.0, -1.0);
+    const auto formant = number(v.getProperty("formantShift", 0.0), -1.0, 1.0, -2.0);
+    const auto stepLength = integer(v.getProperty("stepLength", 16), 1, 256);
+
+    if (pitchKnob < -1.0 || pitchRange < 1 || declick < 0 || stretchMode < 0
+        || startOffset < 0.0 || loopStart < 0.0 || loopEnd < 0.0
+        || stretchPitch < -1200.0 || stretchMul < 0.25 || stretchTime < 0.0
+        || formant < -1.0 || stepLength < 1)
+        return false;
+
+    for (const auto& [key, field] : std::initializer_list<std::pair<const char*, bool SamplerSettings::*>> {
+             { "circularPan", &SamplerSettings::circularPan },
+             { "keepOnDisk", &SamplerSettings::keepOnDisk },
+             { "loadRegions", &SamplerSettings::loadRegions },
+             { "autoResample", &SamplerSettings::autoResample },
+             { "loadSliceMarkers", &SamplerSettings::loadSliceMarkers },
+             { "useLoopPoints", &SamplerSettings::useLoopPoints },
+             { "pingPongLoop", &SamplerSettings::pingPongLoop },
+             { "tempoSyncLoop", &SamplerSettings::tempoSyncLoop } })
+    {
+        const auto flag = v.getProperty(key, s.*field);
+        if (!flag.isBool())
+            return false;
+        s.*field = static_cast<bool>(flag);
+    }
+
+    s.pitchKnob = static_cast<float>(pitchKnob);
+    s.pitchRangeSemitones = pitchRange;
+    s.declickMode = static_cast<DeclickMode>(declick);
+    s.startOffset = static_cast<float>(startOffset);
+    s.loopStart = static_cast<float>(loopStart);
+    s.loopEnd = static_cast<float>(loopEnd);
+    s.stretchPitchCents = static_cast<float>(stretchPitch);
+    s.stretchMul = static_cast<float>(stretchMul);
+    s.stretchTimeBeats = stretchTime;
+    s.stretchMode = static_cast<StretchMode>(stretchMode);
+    s.formantShift = static_cast<float>(formant);
+    s.stepLength = stepLength;
+
+    if (v.hasProperty("tools"))
+    {
+        const auto tv = v.getProperty("tools", {});
+        if (!tv.isObject())
+            return false;
+        for (const auto& [key, field] : std::initializer_list<std::pair<const char*, bool PrecomputedTools::*>> {
+                 { "removeDcOffset", &PrecomputedTools::removeDcOffset },
+                 { "reversePolarity", &PrecomputedTools::reversePolarity },
+                 { "normalize", &PrecomputedTools::normalize },
+                 { "fadeStereo", &PrecomputedTools::fadeStereo },
+                 { "reverse", &PrecomputedTools::reverse },
+                 { "swapStereo", &PrecomputedTools::swapStereo } })
+        {
+            const auto flag = tv.getProperty(key, false);
+            if (!flag.isBool())
+                return false;
+            s.tools.*field = static_cast<bool>(flag);
+        }
+        const auto smpStart = number(tv.getProperty("smpStart", 0.0), 0.0, 1.0, -1.0);
+        const auto smpLength = number(tv.getProperty("smpLength", 1.0), 0.0, 1.0, -1.0);
+        const auto fadeIn = number(tv.getProperty("fadeIn", 0.0), 0.0, 1.0, -1.0);
+        const auto fadeOut = number(tv.getProperty("fadeOut", 0.0), 0.0, 1.0, -1.0);
+        const auto crossfade = number(tv.getProperty("crossfade", 0.0), 0.0, 1.0, -1.0);
+        const auto trim = number(tv.getProperty("trimThreshold", 0.0), 0.0, 1.0, -1.0);
+        if (smpStart < 0 || smpLength < 0 || fadeIn < 0 || fadeOut < 0 || crossfade < 0 || trim < 0)
+            return false;
+        s.tools.smpStart = static_cast<float>(smpStart);
+        s.tools.smpLength = static_cast<float>(smpLength);
+        s.tools.fadeIn = static_cast<float>(fadeIn);
+        s.tools.fadeOut = static_cast<float>(fadeOut);
+        s.tools.crossfade = static_cast<float>(crossfade);
+        s.tools.trimThreshold = static_cast<float>(trim);
+    }
+
+    if (v.hasProperty("valve"))
+    {
+        const auto vv = v.getProperty("valve", {});
+        if (!vv.isObject())
+            return false;
+        const auto clip = vv.getProperty("clip", false);
+        const auto reverbHall = vv.getProperty("reverbHall", false);
+        if (!clip.isBool() || !reverbHall.isBool())
+            return false;
+        const auto boost = number(vv.getProperty("boost", 0.0), 0.0, 1.0, -1.0);
+        const auto eqTilt = number(vv.getProperty("eqTilt", 0.0), -1.0, 1.0, -2.0);
+        const auto rmMix = number(vv.getProperty("rmMix", 0.0), 0.0, 1.0, -1.0);
+        const auto rmFreq = number(vv.getProperty("rmFreq", 0.25), 0.0, 1.0, -1.0);
+        const auto cut = number(vv.getProperty("cut", 1.0), 0.0, 1.0, -1.0);
+        const auto res = number(vv.getProperty("res", 0.0), 0.0, 1.0, -1.0);
+        const auto reverbMix = number(vv.getProperty("reverbMix", 0.0), 0.0, 1.0, -1.0);
+        const auto stereoDelay = number(vv.getProperty("stereoDelay", 0.0), -1.0, 1.0, -2.0);
+        const auto pogo = number(vv.getProperty("pogo", 0.0), -1.0, 1.0, -2.0);
+        if (boost < 0 || eqTilt < -1 || rmMix < 0 || rmFreq < 0 || cut < 0 || res < 0
+            || reverbMix < 0 || stereoDelay < -1 || pogo < -1)
+            return false;
+        s.valve = {
+            static_cast<float>(boost), static_cast<bool>(clip), static_cast<float>(eqTilt),
+            static_cast<float>(rmMix), static_cast<float>(rmFreq), static_cast<float>(cut),
+            static_cast<float>(res), static_cast<float>(reverbMix), static_cast<bool>(reverbHall),
+            static_cast<float>(stereoDelay), static_cast<float>(pogo)
+        };
+    }
+
+    if (v.hasProperty("instrument"))
+    {
+        const auto iv = v.getProperty("instrument", {});
+        if (!iv.isObject())
+            return false;
+        if ((iv.hasProperty("pan") && !readArticulator(iv.getProperty("pan", {}), s.instrument.pan))
+            || (iv.hasProperty("volume") && !readArticulator(iv.getProperty("volume", {}), s.instrument.volume))
+            || (iv.hasProperty("modX") && !readArticulator(iv.getProperty("modX", {}), s.instrument.modX))
+            || (iv.hasProperty("modY") && !readArticulator(iv.getProperty("modY", {}), s.instrument.modY))
+            || (iv.hasProperty("pitch") && !readArticulator(iv.getProperty("pitch", {}), s.instrument.pitch)))
+            return false;
+        const auto filterEnabled = iv.getProperty("filterEnabled", false);
+        const auto filterType = integer(iv.getProperty("filterType", 0), 0, 2);
+        const auto filterCutoff = number(iv.getProperty("filterCutoff", 1.0), 0.0, 1.0, -1.0);
+        const auto filterResonance = number(iv.getProperty("filterResonance", 0.0), 0.0, 1.0, -1.0);
+        if (!filterEnabled.isBool() || filterType < 0 || filterCutoff < 0 || filterResonance < 0)
+            return false;
+        s.instrument.filterEnabled = static_cast<bool>(filterEnabled);
+        s.instrument.filterType = static_cast<SamplerFilterType>(filterType);
+        s.instrument.filterCutoff = static_cast<float>(filterCutoff);
+        s.instrument.filterResonance = static_cast<float>(filterResonance);
+    }
+
+    if (v.hasProperty("misc"))
+    {
+        const auto mv = v.getProperty("misc", {});
+        if (!mv.isObject())
+            return false;
+        const auto cutGroup = integer(mv.getProperty("cutGroup", 0), 0, 64);
+        const auto cutByGroup = integer(mv.getProperty("cutByGroup", 0), 0, 64);
+        const auto maxPoly = integer(mv.getProperty("maxPolyphony", 0), 0, 64);
+        const auto portamento = mv.getProperty("portamento", false);
+        const auto slideMs = number(mv.getProperty("slideTimeMs", 0.0), 0.0, 2000.0, -1.0);
+        const auto rootNote = integer(mv.getProperty("rootNote", 60), 0, 127);
+        if (cutGroup < 0 || cutByGroup < 0 || maxPoly < 0 || !portamento.isBool() || slideMs < 0 || rootNote < 0)
+            return false;
+        s.misc = { cutGroup, cutByGroup, maxPoly, static_cast<bool>(portamento), static_cast<float>(slideMs), rootNote };
+    }
+    return true;
 }
 
 bool readEvents(const juce::var& item, Pattern& pattern, ChannelData& row, int version)
@@ -386,18 +680,44 @@ bool readArrangement(const juce::var& root, const juce::File& parent, Project& p
 }
 }
 
-std::shared_ptr<const engine::Sample> ProjectSerializer::decodeSample(const juce::File& file)
+std::shared_ptr<const engine::Sample> ProjectSerializer::decodeSample(const juce::File& file, juce::int64 maxSamples)
 {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-    constexpr juce::int64 sampleLimit = 8'000'000;
+    const juce::int64 sampleLimit = std::clamp<juce::int64>(maxSamples, 1, 200'000'000);
     if (reader == nullptr || reader->lengthInSamples <= 0 || reader->lengthInSamples > sampleLimit
         || reader->numChannels == 0 || !std::isfinite(reader->sampleRate) || reader->sampleRate <= 0.0)
         return {};
 
     auto sample = std::make_shared<engine::Sample>();
     sample->sampleRate = reader->sampleRate;
+    sample->bitDepth = reader->bitsPerSample > 0 ? static_cast<int>(reader->bitsPerSample) : 24;
+    if (const auto cues = reader->metadataValues.getValue("NumCuePoints", "").getIntValue(); cues > 0)
+    {
+        for (int i = 0; i < std::min(cues, 512); ++i)
+        {
+            const auto key = "Cue" + juce::String(i) + "Offset";
+            if (reader->metadataValues.containsKey(key))
+            {
+                const int offset = reader->metadataValues.getValue(key, "0").getIntValue();
+                if (offset >= 0 && offset < reader->lengthInSamples)
+                    sample->cueMarkers.push_back(offset);
+            }
+        }
+        std::sort(sample->cueMarkers.begin(), sample->cueMarkers.end());
+        sample->cueMarkers.erase(std::unique(sample->cueMarkers.begin(), sample->cueMarkers.end()), sample->cueMarkers.end());
+    }
+    if (reader->metadataValues.containsKey("Loop0Start") && reader->metadataValues.containsKey("Loop0End"))
+    {
+        const int ls = reader->metadataValues.getValue("Loop0Start", "-1").getIntValue();
+        const int le = reader->metadataValues.getValue("Loop0End", "-1").getIntValue();
+        if (ls >= 0 && le > ls && le <= reader->lengthInSamples)
+        {
+            sample->embeddedLoopStart = ls;
+            sample->embeddedLoopEnd = le;
+        }
+    }
     sample->audio.setSize(reader->numChannels == 1 ? 1 : 2, static_cast<int>(reader->lengthInSamples));
     if (!reader->read(&sample->audio, 0, sample->audio.getNumSamples(), 0, true, true))
         return {};
@@ -413,6 +733,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     Array channels, patterns, lanes, assets, clips, buses;
     const auto parent = file.getParentDirectory();
     int version = 2;
+    bool usesSamplerSettings = false;
     for (const auto& channel : state.channels)
     {
         auto entry = object({ { "id", channel.id }, { "file", relativePath(channel.file, parent) }, { "name", channel.name },
@@ -422,6 +743,11 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
         {
             entry.getDynamicObject()->setProperty("instrument", processorData(channel.instrument));
             version = 3;
+        }
+        if (!channel.sampler.isDefault())
+        {
+            entry.getDynamicObject()->setProperty("sampler", samplerData(channel.sampler));
+            usesSamplerSettings = true;
         }
         channels.add(entry);
     }
@@ -541,7 +867,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     const bool usesMidi = !state.midiRoutes.empty() || !state.midiLinks.empty();
     const bool usesHexion = std::any_of(state.channels.begin(), state.channels.end(),
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::hexion; });
-    const int schemaVersion = usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
+    const int schemaVersion = usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
     const auto root = object({ { "schemaVersion", schemaVersion }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
@@ -570,7 +896,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 9);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 10);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
@@ -600,6 +926,9 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         channel.destination = integer(entry.getProperty("mixerTrack", {}), 0, static_cast<int>(loaded.buses.size()) - 1, 0);
         if (version >= 3 && entry.hasProperty("instrument")
             && !readProcessor(entry.getProperty("instrument", {}), channel.instrument, true, version))
+            return invalid;
+        if (version >= 10 && entry.hasProperty("sampler")
+            && !readSampler(entry.getProperty("sampler", {}), channel.sampler))
             return invalid;
     }
 
@@ -657,10 +986,17 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
     }
 
     for (auto& channel : loaded.channels)
+    {
         if (channel.instrument.kind == ProcessorKind::tone)
             channel.sample = makeTone();
         else if (channel.instrument.kind == ProcessorKind::none && channel.file != juce::File())
-            channel.sample = decodeSample(channel.file);
+        {
+            channel.sample = decodeSample(channel.file, 48'000'000);
+            if (channel.sample)
+                channel.cachedSample = rebuildPrecomputedCache(*channel.sample, channel.sampler,
+                                                               loaded.bpm, channel.sample->sampleRate);
+        }
+    }
     for (auto& asset : loaded.assets)
         if (auto stream = StreamSource::open(asset.file);
             stream && stream->sampleRate() == asset.sampleRate && stream->length() >= asset.frames)

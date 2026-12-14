@@ -1,4 +1,5 @@
 #include "WavExport.h"
+#include "../engine/SamplerCache.h"
 #include "../engine/Sequencer.h"
 #include "../engine/StreamSource.h"
 #include "../plugins/HostedProcessor.h"
@@ -62,6 +63,9 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
     for (std::size_t i = 0; i < offline.channels.size(); ++i)
     {
         auto& channel = offline.channels[i];
+        if (channel.instrument.kind == ProcessorKind::none && channel.sample)
+            channel.cachedSample = rebuildPrecomputedCache(*channel.sample, channel.sampler,
+                                                           offline.bpm, static_cast<double>(sampleRate));
         if (channel.instrument.kind != ProcessorKind::hexion)
             continue;
         channel.instrument.runtime.reset();

@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "../engine/SamplerCache.h"
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -340,6 +341,222 @@ void MainContentComponent::openInstrument()
         openHexion(channel.id, channel.name, slot.hexionPatch);
     else
         showPluginEditor(slot);
+}
+
+void MainContentComponent::openSampler(int channelIndex)
+{
+    if (!juce::isPositiveAndBelow(channelIndex, static_cast<int>(project.channels.size())))
+        return;
+    const auto& channel = project.channels[static_cast<std::size_t>(channelIndex)];
+    if (channel.instrument.kind != ProcessorKind::none)
+        return;
+
+    const int channelId = channel.id;
+    if (!samplerWindow || editingSamplerChannel != channelId)
+    {
+        if (samplerWindow)
+            samplerWindow->editor().finishGesture();
+        samplerWindow.reset();
+        editingSamplerChannel = channelId;
+
+        auto editor = std::make_unique<ChannelSamplerEditor>(
+            channel.id, channel.name, channel.file, channel.sample, channel.cachedSample,
+            channel.mix, channel.destination, static_cast<int>(project.buses.size()),
+            project.bpm, channel.sampler);
+
+        editor->onEdit = [safe = SafePointer(this), epoch = projectEpoch, channelId](
+            const MixSettings& newMix, int newDest, const SamplerSettings& newSampler, bool commit)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            auto& channels = safe->project.channels;
+            const auto found = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (found == channels.end() || found->instrument.kind != ProcessorKind::none)
+                return;
+
+            const bool cacheNeedsRebuild = found->sampler.keepOnDisk != newSampler.keepOnDisk
+                || found->sampler.autoResample != newSampler.autoResample
+                || found->sampler.tools != newSampler.tools
+                || found->sampler.valve != newSampler.valve
+                || found->sampler.stretchMode != newSampler.stretchMode
+                || found->sampler.stretchMul != newSampler.stretchMul
+                || found->sampler.stretchTimeBeats != newSampler.stretchTimeBeats
+                || found->sampler.stretchPitchCents != newSampler.stretchPitchCents;
+
+            found->mix = newMix;
+            found->destination = std::clamp(newDest, 0, static_cast<int>(safe->project.buses.size()) - 1);
+            found->sampler = newSampler;
+
+            if (cacheNeedsRebuild && found->sample)
+            {
+                found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
+                                                              safe->project.bpm, safe->deviceRate());
+                if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                    safe->samplerWindow->editor().syncFromChannel(
+                        found->name, found->file, found->sample, found->cachedSample,
+                        found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
+                        safe->project.bpm, found->sampler);
+            }
+            if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                safe->samplerWindow->updateTitle(found->name, found->destination);
+
+            safe->publishEdit(commit);
+            safe->refreshChannel();
+        };
+
+        editor->onLoadFile = [safe = SafePointer(this), epoch = projectEpoch, channelId](const juce::File& file)
+        {
+            if (!safe || safe->projectEpoch != epoch || safe->mediaBusy)
+                return;
+            safe->runMediaWork([safe, epoch, channelId, file](std::stop_token) -> Action
+            {
+                auto sample = storage::ProjectSerializer::decodeSample(file, 48'000'000);
+                return [safe, epoch, channelId, file, sample = std::move(sample)]
+                {
+                    if (!safe || safe->projectEpoch != epoch)
+                        return;
+                    auto& channels = safe->project.channels;
+                    const auto found = std::find_if(channels.begin(), channels.end(),
+                        [channelId](const auto& item) { return item.id == channelId; });
+                    if (found == channels.end() || !sample)
+                    {
+                        if (safe && !sample)
+                            safe->setStatus("Could not decode " + file.getFileName());
+                        return;
+                    }
+                    found->file = file;
+                    found->sample = sample;
+                    if (sample->audio.getNumSamples() > 8'000'000)
+                        found->sampler.keepOnDisk = true;
+                    found->cachedSample = rebuildPrecomputedCache(*found->sample, found->sampler,
+                                                                  safe->project.bpm, safe->deviceRate());
+                    if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                    {
+                        safe->samplerWindow->editor().syncFromChannel(
+                            found->name, found->file, found->sample, found->cachedSample,
+                            found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
+                            safe->project.bpm, found->sampler);
+                        safe->samplerWindow->updateTitle(found->name, found->destination);
+                    }
+                    safe->publishEdit(true);
+                    safe->refreshChannel();
+                    safe->setStatus("Loaded " + file.getFileName());
+                };
+            });
+        };
+
+        editor->onLocateInBrowser = [safe = SafePointer(this)](const juce::File& file)
+        {
+            if (!safe)
+                return;
+            if (!safe->libraryExpanded)
+                safe->togglePanel(safe->libraryExpanded);
+            if (!safe->browser.revealFile(file))
+                safe->setStatus("Could not locate " + file.getFileName() + " in Browser folders.");
+        };
+
+        editor->onUnloadSample = [safe = SafePointer(this), epoch = projectEpoch, channelId]
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            auto& channels = safe->project.channels;
+            const auto found = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (found == channels.end())
+                return;
+            found->file = {};
+            found->sample.reset();
+            found->cachedSample.reset();
+            if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
+                safe->samplerWindow->editor().syncFromChannel(
+                    found->name, found->file, found->sample, found->cachedSample,
+                    found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
+                    safe->project.bpm, found->sampler);
+            safe->publishEdit(true);
+            safe->refreshChannel();
+        };
+
+        editor->onAuditionAt = [safe = SafePointer(this), channelId](float normalizedOffset)
+        {
+            if (!safe)
+                return;
+            const auto& channels = safe->project.channels;
+            const auto found = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            const int pitch = found != channels.end() ? found->sampler.misc.rootNote : 60;
+            safe->audioEngine.getLiveMidi().previewAt(channelId, pitch, 110, normalizedOffset);
+        };
+
+        const juce::String busLabel = channel.destination <= 0 ? "Master" : "Insert " + juce::String(channel.destination);
+        samplerWindow = std::make_unique<ChannelSamplerWindow>(channel.name + " (" + busLabel + ")", std::move(editor));
+        samplerWindow->centreAroundComponent(this, samplerWindow->getWidth(), samplerWindow->getHeight());
+        samplerWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+        {
+            if (!safe)
+                return false;
+            return safe->keyPressed(key);
+        };
+    }
+
+    samplerWindow->setVisible(true);
+    samplerWindow->toFront(true);
+}
+
+void MainContentComponent::openAudioAssetInSampler(int assetId)
+{
+    const auto* asset = project.findAsset(assetId);
+    if (asset == nullptr || !asset->file.existsAsFile())
+    {
+        setStatus("Relink audio source before opening in Channel Sampler.");
+        return;
+    }
+
+    for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+    {
+        const auto& ch = project.channels[static_cast<std::size_t>(i)];
+        if (ch.instrument.kind == ProcessorKind::none && ch.file == asset->file)
+        {
+            selectChannel(i);
+            openSampler(i);
+            return;
+        }
+    }
+
+    if (project.channels.size() >= maxChannels)
+    {
+        setStatus("This project already has 128 channels.");
+        return;
+    }
+
+    const juce::File file = asset->file;
+    runMediaWork([safe = SafePointer(this), file, epoch = projectEpoch](std::stop_token) -> Action
+    {
+        auto sample = storage::ProjectSerializer::decodeSample(file, 48'000'000);
+        return [safe, file, sample = std::move(sample), epoch]
+        {
+            if (!safe || safe->projectEpoch != epoch || safe->project.channels.size() >= maxChannels)
+                return;
+            if (!sample)
+            {
+                safe->setStatus("Could not open " + file.getFileName() + " in Channel Sampler (max 48,000,000 samples).");
+                return;
+            }
+            const auto name = file.getFileNameWithoutExtension();
+            const int index = safe->project.addChannel(name, file, sample);
+            if (sample->audio.getNumSamples() > 8'000'000)
+                safe->project.channels[static_cast<std::size_t>(index)].sampler.keepOnDisk = true;
+            safe->workingPattern.addChannel(name);
+            safe->channelPicker.addItem(name, index + 1);
+            safe->selectChannel(index);
+            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio)
+                safe->setRackFilter(ChannelRackComponent::Filter::all);
+            safe->publishEdit();
+            safe->revealRackRow(safe->rack.instrumentRowY(index));
+            safe->openSampler(index);
+            safe->setStatus("Opened " + file.getFileName() + " in Channel Sampler.");
+        };
+    });
 }
 
 void MainContentComponent::openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch> patch)

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Channel Sampler
+
+- Added a floating **Channel Sampler** settings window (`ChannelSamplerEditor` / `ChannelSamplerWindow`) with a persistent master header strip (**ON** LED, **PAN**, **VOL**, **PITCH** + **RANGE** `1–48` semitones, and **TRACK** insert selector) synchronized bi-directionally with the Channel Rack and Channel Inspector. Open it by double-clicking any sampler row in the Channel Rack, clicking **Sampler** in the Channel Inspector, or choosing **Open Sampler...** in the row menu.
+- Implemented a two-stage sampler DSP pipeline:
+  - **Stage A (Offline Precomputed Cache)**: Rebuilds a cached 32-bit float PCM buffer on commit with zero runtime CPU cost for **Wrench Tools** (`Remove DC offset`, `Reverse polarity`, `Normalize`, `Fade stereo`, `Reverse`, `Swap stereo`, `SMP START`, `LENGTH`, `IN`, `OUT`, `CROSSFADE`, `TRIM`), **Legacy Valve** effects (`BOOST`, `CLIP`, `EQ`, `RM MIX`/`RM FREQ`, `CUT`/`RES`, `REVERB`, `STEREO DELAY`, `POGO`), automatic sample-rate conversion (`Resample`), and clean-room offline time-stretching (`e3 generic`, `e3 mono`, `Slice stretch`, `Slice map`).
+  - **Stage B (Real-Time Polyphonic Voice Engine)**: Upgraded `Sequencer` sampler voices with 4-point cubic Hermite interpolation, automatable `START OFFSET`, forward and ping-pong loop sustain (`Use loop points`, `Ping pong loop`), 6 cosine S-curve `DeclickMode` boundary envelopes, optional `-3 dB` circular panning law, and **INS** / **MISC** articulation.
+- Added the **INS** tab (5 independent DAHDSR envelopes and tempo-synced LFOs targeting `Pan`, `Vol`, `Mod X`, `Mod Y`, and `Pitch`, plus a resonant multi-mode State-Variable Filter) and the **MISC** tab (`Cut` / `Cut By` choke groups, `Max Polyphony`, `Portamento` slide, and `Root Note` mapping).
+- Added an interactive bottom **Waveform Viewport** displaying the post-precomputed buffer, beat grid, `START OFFSET` and loop markers, `16 []` step-length and tempo-sync badge, sample telemetry (`kHz`, bit depth, peak dBFS), horizontal mouse-wheel zoom overview, and click-to-audition at the clicked horizontal offset through the channel's assigned Mixer track.
+- Added WAV `cue ` / `smpl` region/loop metadata parsing and backward-compatible project **schema v10** persistence (retaining `<= v9` when sampler settings are default), along with full offline `WavExport` parity.
+
+### Stability & Shutdown
+
+- Hardened application shutdown to prevent lingering or suspended processes on exit: `AudioEngine::shutdown()` now stops the sequencer, recording session, MIDI input, and audio device before UI teardown; `AudioRecorder` and `StreamSource` worker threads use bounded `stopThread` timeouts; and closing the window dismisses open file choosers and clears streamed assets cleanly.
+
 ## 0.5.0
 
 ### Hexion synthesizer

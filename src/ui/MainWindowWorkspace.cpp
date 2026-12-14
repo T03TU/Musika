@@ -223,10 +223,11 @@ void MainContentComponent::resized()
         stack(routing, 33);
         inspector.removeFromTop(5);
         stack(relink, 32);
+        stack(openSamplerButton, 30);
         stack(sampleStatus, 25);
     }
     for (auto* control : std::initializer_list<juce::Component*> {
-         &inspectorTitle, &channelPicker, &mute, &gain, &pan, &routingTitle, &routing, &relink, &sampleStatus })
+         &inspectorTitle, &channelPicker, &mute, &gain, &pan, &routingTitle, &routing, &relink, &openSamplerButton, &sampleStatus })
         control->setVisible(showInspector);
 
     if (editorsWorkspace.getBounds() == space)

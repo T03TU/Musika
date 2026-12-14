@@ -101,13 +101,19 @@ void LiveMidi::setRoutes(std::vector<MidiRoute> next)
 
 void LiveMidi::preview(int channelId, int pitch, int velocity)
 {
+    previewAt(channelId, pitch, velocity, 0.0f);
+}
+
+void LiveMidi::previewAt(int channelId, int pitch, int velocity, float startOffset)
+{
     const juce::SpinLock::ScopedLockType lock(producer);
     if (!audioAvailable.load() || pitch < 0 || pitch > 127)
         return;
     const auto time = juce::Time::getMillisecondCounterHiRes();
     lastNote.store(time, std::memory_order_relaxed);
     if (!audio.push({ LiveMidiEvent::Kind::note, LiveMidiEvent::audition, 1, pitch, pitch,
-                      velocity, channelId, time }, generation.load(std::memory_order_acquire)))
+                      velocity, channelId, time, std::clamp(startOffset, 0.0f, 0.99f) },
+                    generation.load(std::memory_order_acquire)))
         reset();
 }
 

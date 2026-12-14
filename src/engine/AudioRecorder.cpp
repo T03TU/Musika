@@ -270,7 +270,7 @@ void AudioRecorder::stopSession(std::function<void(std::vector<RecordedTrackResu
 
     activeSession->acceptingAudio.store(false, std::memory_order_release);
     writerThread.signalThreadShouldExit();
-    writerThread.stopThread(-1);
+    writerThread.stopThread(3000);
 
     applySubTickAlignmentIfReady();
 

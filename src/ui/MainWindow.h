@@ -10,6 +10,7 @@
 #include "PianoRollComponent.h"
 #include "EffectEditor.h"
 #include "HexionEditor.h"
+#include "ChannelSamplerEditor.h"
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
 #include "Workspace.h"
@@ -102,6 +103,8 @@ private:
     void updateChannelMix();
     void showInstruments(juce::Component& anchor);
     void openInstrument();
+    void openSampler(int channelIndex);
+    void openAudioAssetInSampler(int assetId);
     void openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch>);
     void showEffects(int bus, int slot, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
@@ -167,6 +170,8 @@ private:
     std::unique_ptr<EffectWindow> effectWindow;
     std::unique_ptr<HexionWindow> hexionWindow;
     int editingHexionChannel {};
+    std::unique_ptr<ChannelSamplerWindow> samplerWindow;
+    int editingSamplerChannel {};
     double preparedProcessorRate {};
     BrowserPanel browser;
     ChannelRackComponent rack;
@@ -207,7 +212,7 @@ private:
                         tapTempoButton { "Tempo Tapper", WorkspaceIconButton::Icon::tapTempo },
                         audioButton { "Audio Settings", WorkspaceIconButton::Icon::audioSettings },
                         settingsButton { "Settings", WorkspaceIconButton::Icon::settings };
-    juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" };
+    juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" }, openSamplerButton { "Sampler" };
     WorkspaceIconButton typingPiano { "Typing piano", WorkspaceIconButton::Icon::piano },
                         typingOptions { "Piano input", WorkspaceIconButton::Icon::inputSettings },
                         recordNotes { "Record notes", WorkspaceIconButton::Icon::record },

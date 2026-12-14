@@ -1,5 +1,6 @@
 #include "Sequencer.h"
 #include "AudioRecorder.h"
+#include "SamplerStretch.h"
 #include "StreamSource.h"
 #include "../plugins/HostedProcessor.h"
 #include <algorithm>
@@ -43,14 +44,136 @@ struct Stereo
         right += source.right * gain;
     }
 
-    void apply(const MixSettings& mix) noexcept
+    void apply(const MixSettings& mix, bool circularPan = false) noexcept
     {
         const float gain = mix.muted ? 0.0f : mix.gain;
-        left *= gain * (1.0f - std::max(0.0f, mix.pan));
-        right *= gain * (1.0f + std::min(0.0f, mix.pan));
+        if (circularPan)
+        {
+            const float angle = (std::clamp(mix.pan, -1.0f, 1.0f) + 1.0f) * (std::numbers::pi_v<float> / 4.0f);
+            left *= gain * std::max(0.0f, std::cos(angle));
+            right *= gain * std::sin(angle);
+        }
+        else
+        {
+            left *= gain * (1.0f - std::max(0.0f, mix.pan));
+            right *= gain * (1.0f + std::min(0.0f, mix.pan));
+        }
     }
 
 };
+
+float evalDahdsr(const DahdsrEnvelope& env, double elapsedMs, bool released, double releaseMs) noexcept
+{
+    if (!env.enabled)
+        return 1.0f;
+
+    auto sustainLevel = std::clamp(env.sustain, 0.0f, 1.0f);
+    auto envelopeAt = [&](double tMs) -> float
+    {
+        if (tMs < env.delayMs)
+            return 0.0f;
+        tMs -= env.delayMs;
+        if (env.attackMs > 0.0f && tMs < env.attackMs)
+            return static_cast<float>(tMs / env.attackMs);
+        tMs -= env.attackMs;
+        if (tMs < env.holdMs)
+            return 1.0f;
+        tMs -= env.holdMs;
+        if (env.decayMs > 0.0f && tMs < env.decayMs)
+        {
+            const float frac = static_cast<float>(tMs / env.decayMs);
+            return 1.0f - (1.0f - sustainLevel) * frac;
+        }
+        return sustainLevel;
+    };
+
+    const float preRelease = envelopeAt(elapsedMs);
+    if (!released)
+        return preRelease;
+    if (env.releaseMs <= 0.0f)
+        return 0.0f;
+    const float relFrac = static_cast<float>(std::clamp(releaseMs / env.releaseMs, 0.0, 1.0));
+    return preRelease * (1.0f - relFrac);
+}
+
+float evalLfo(const ArticulatorLfo& lfo, double elapsedMs, double bpm) noexcept
+{
+    if (!lfo.enabled || std::abs(lfo.amount) < 1.0e-5f)
+        return 0.0f;
+    const double freqHz = lfo.tempoSync && bpm > 0.0
+        ? (bpm / 60.0) * std::clamp(static_cast<double>(lfo.speedHz) * 0.25, 0.0625, 16.0)
+        : std::max(0.05, static_cast<double>(lfo.speedHz));
+    const double phase = 2.0 * std::numbers::pi * freqHz * (elapsedMs * 0.001);
+    const double attackScale = lfo.attackMs > 0.0f ? std::clamp(elapsedMs / lfo.attackMs, 0.0, 1.0) : 1.0;
+    return static_cast<float>(std::sin(phase) * attackScale * lfo.amount);
+}
+
+std::pair<double, double> declickWindowsMs(DeclickMode mode) noexcept
+{
+    switch (mode)
+    {
+        case DeclickMode::outOnlyNoBleeding:   return { 0.0, 10.0 };
+        case DeclickMode::transientNoBleeding: return { 1.5, 10.0 };
+        case DeclickMode::transientBleeding:   return { 1.5, 20.0 };
+        case DeclickMode::genericBleeding:     return { 20.0, 20.0 };
+        case DeclickMode::smoothBleeding:      return { 100.0, 100.0 };
+        case DeclickMode::crossfadeBleeding:   return { 200.0, 200.0 };
+    }
+    return { 0.0, 10.0 };
+}
+
+float cosineS(double t) noexcept
+{
+    const double clamped = std::clamp(t, 0.0, 1.0);
+    return static_cast<float>(0.5 * (1.0 - std::cos(std::numbers::pi * clamped)));
+}
+
+float declickGain(double elapsedSamples, double remainingSourceFrames, double increment,
+                  double sampleRate, double spanFrames, bool loop, DeclickMode mode) noexcept
+{
+    if (spanFrames <= 4.0 || sampleRate < 1000.0)
+        return 1.0f;
+    const auto [inMs, outMs] = declickWindowsMs(mode);
+    float gain = 1.0f;
+    if (inMs > 0.0)
+    {
+        const double inSamples = inMs * 0.001 * sampleRate;
+        if (elapsedSamples < inSamples)
+            gain *= cosineS(elapsedSamples / inSamples);
+    }
+    if (!loop && outMs > 0.0 && increment > 1.0e-9)
+    {
+        const double remainingOutSamples = remainingSourceFrames / increment;
+        const double outSamples = outMs * 0.001 * sampleRate;
+        if (remainingOutSamples < outSamples)
+            gain *= cosineS(remainingOutSamples / outSamples);
+    }
+    return gain;
+}
+
+float applySvfSample(float input, std::size_t ch, std::array<double, 2>& ic1eq, std::array<double, 2>& ic2eq,
+                     SamplerFilterType type, float cutoffNorm, float resonanceNorm, double sampleRate) noexcept
+{
+    const double fc = 30.0 * std::pow(650.0, std::clamp(static_cast<double>(cutoffNorm), 0.0, 1.0));
+    const double g = std::tan(std::numbers::pi * std::min(fc, sampleRate * 0.45) / std::max(1000.0, sampleRate));
+    const double k = 2.0 - 1.9 * std::clamp(static_cast<double>(resonanceNorm), 0.0, 1.0);
+    const double a1 = 1.0 / (1.0 + g * (g + k));
+    const double a2 = g * a1;
+    const double a3 = g * a2;
+    const double v0 = input;
+    const double v3 = v0 - ic2eq[ch];
+    const double v1 = a1 * ic1eq[ch] + a2 * v3;
+    const double v2 = ic2eq[ch] + a2 * ic1eq[ch] + a3 * v3;
+    ic1eq[ch] = 2.0 * v1 - ic1eq[ch];
+    ic2eq[ch] = 2.0 * v2 - ic2eq[ch];
+    switch (type)
+    {
+        case SamplerFilterType::lowPass:  return static_cast<float>(v2);
+        case SamplerFilterType::bandPass: return static_cast<float>(v1);
+        case SamplerFilterType::highPass: return static_cast<float>(v0 - k * v1 - v2);
+    }
+    return static_cast<float>(v2);
+}
 
 struct TrackEqualizer
 {
@@ -204,6 +327,10 @@ struct Sequencer::MixBlock
     std::array<Plane, maxBusCount> left {}, right {};
     std::array<TrackEqualizer, maxBusCount> equalizers;
     std::array<Cursor, maxClips> patterns;
+    std::array<Voice, 128> voices {};
+    std::array<MidiVoice, 2048> midiVoices {};
+    std::array<LiveVoice, 256> liveVoices {};
+    std::array<std::array<unsigned short, 128>, maxChannels> liveMidiCounts {};
     Plane instrumentLeft {}, instrumentRight {};
     Plane metroLeft {}, metroRight {};
     Plane extLeft {}, extRight {};
@@ -305,10 +432,11 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
     const auto destination = [this](int index) { return juce::isPositiveAndBelow(index, static_cast<int>(buses.size())) ? index : 0; };
     for (const auto& channel : project.channels)
     {
-        channels.push_back({ channel.id, channel.sample, channel.mix, destination(channel.destination), channel.instrument });
-        if (channel.sample && channel.sample->sampleRate > 0)
+        const auto activeSample = (channel.sampler.keepOnDisk || !channel.cachedSample) ? channel.sample : channel.cachedSample;
+        channels.push_back({ channel.id, activeSample, channel.mix, destination(channel.destination), channel.instrument, channel.sampler });
+        if (activeSample && activeSample->sampleRate > 0)
             longestVoiceBeats = std::max(longestVoiceBeats,
-                channel.sample->audio.getNumSamples() / channel.sample->sampleRate * bpm / 60.0);
+                activeSample->audio.getNumSamples() / activeSample->sampleRate * bpm / 60.0);
     }
 
     auto byBeat = [](const PlaybackEvent& a, const PlaybackEvent& b) { return a.beat < b.beat; };
@@ -544,10 +672,134 @@ StereoPeak Sequencer::extStereoMeter(int bus) const noexcept
     return { meter.left.load(std::memory_order_relaxed), meter.right.load(std::memory_order_relaxed) };
 }
 
+bool Sequencer::initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
+                                 int pitch, float velocity, float notePan, double durationBeats,
+                                 double elapsedBeats, double sampleRate, float startOffsetOverride) noexcept
+{
+    const auto* sample = ch.sample.get();
+    if (sample == nullptr || sample->audio.getNumChannels() == 0 || sample->audio.getNumSamples() == 0 || sample->sampleRate <= 0.0)
+        return false;
+
+    const bool isTone = ch.instrument.kind == ProcessorKind::tone;
+    const auto& s = ch.sampler;
+    const int numSamples = sample->audio.getNumSamples();
+
+    double pitchSemis = static_cast<double>(pitch - (isTone ? 60 : s.misc.rootNote));
+    if (!isTone)
+        pitchSemis += static_cast<double>(s.pitchKnob) * static_cast<double>(std::clamp(s.pitchRangeSemitones, 1, 48));
+
+    double stretchFactor = 1.0;
+    if (!isTone && (s.stretchMode == StretchMode::resample || s.stretchMode == StretchMode::stretch || s.stretchMode == StretchMode::stretchPro))
+    {
+        pitchSemis += static_cast<double>(s.stretchPitchCents) / 100.0;
+        if (s.stretchMode == StretchMode::resample)
+        {
+            if (s.stretchTimeBeats > 0.0 && current != nullptr && current->bpm > 0.0)
+            {
+                const double targetSec = s.stretchTimeBeats * 60.0 / current->bpm;
+                const double rawSec = static_cast<double>(numSamples) / sample->sampleRate;
+                if (targetSec > 1.0e-5)
+                    stretchFactor *= (rawSec / targetSec);
+            }
+            if (s.stretchMul > 0.0f)
+                stretchFactor /= static_cast<double>(s.stretchMul);
+        }
+    }
+
+    const double baseIncrement = (sample->sampleRate / sampleRate) * std::exp2(pitchSemis / 12.0) * stretchFactor;
+    if (!std::isfinite(baseIncrement) || baseIncrement <= 0.0)
+        return false;
+
+    const float effOffset = isTone ? 0.0f : std::clamp(std::max(s.startOffset, startOffsetOverride), 0.0f, 0.999f);
+    const double startFrame = static_cast<double>(effOffset) * static_cast<double>(numSamples);
+    const double endFrame = static_cast<double>(numSamples);
+    const double position = startFrame + elapsedBeats * 60.0 / (current != nullptr ? current->bpm : 120.0) * sampleRate * baseIncrement;
+
+    const bool loop = isTone || (s.useLoopPoints && numSamples > 1);
+    const double loopStart = isTone ? 0.0 : std::clamp(static_cast<double>(s.loopStart) * numSamples, 0.0, static_cast<double>(numSamples - 1));
+    const double loopEnd = isTone ? endFrame : std::clamp(static_cast<double>(s.loopEnd) * numSamples, loopStart + 1.0, endFrame);
+
+    const double remaining = durationBeats == 0.0 && !loop ? std::numeric_limits<double>::infinity()
+                                                           : durationBeats - elapsedBeats;
+    if ((!loop && position >= endFrame) || remaining <= epsilon)
+        return false;
+
+    const auto clampedPan = std::clamp(notePan, -1.0f, 1.0f);
+    const auto leftGain = velocity * (1.0f - std::max(0.0f, clampedPan));
+    const auto rightGain = velocity * (1.0f + std::min(0.0f, clampedPan));
+
+    out = {};
+    out.sample = sample;
+    out.channel = channelIndex;
+    out.position = position;
+    out.increment = baseIncrement;
+    out.baseIncrement = baseIncrement;
+    out.remainingBeats = remaining;
+    out.leftGain = leftGain;
+    out.rightGain = rightGain;
+    out.loop = loop;
+    out.pingPong = !isTone && s.pingPongLoop;
+    out.isTone = isTone;
+    out.isSampler = !isTone;
+    out.startFrame = startFrame;
+    out.endFrame = endFrame;
+    out.loopStartFrame = loopStart;
+    out.loopEndFrame = loopEnd;
+    out.direction = 1;
+    out.declickMode = s.declickMode;
+    out.cutGroup = isTone ? 0 : s.misc.cutGroup;
+    out.cutByGroup = isTone ? 0 : s.misc.cutByGroup;
+    out.chokeFade = 1.0f;
+    out.chokeStep = 0.0f;
+    out.sampleRate = sampleRate;
+    out.noteOnPitchRatio = std::exp2(pitchSemis / 12.0);
+    return true;
+}
+
+void Sequencer::applySamplerChoke(std::size_t channelIndex, int cutGroup, int maxPolyphony, double sampleRate) noexcept
+{
+    auto& voices = clipMix->voices;
+    auto& liveVoices = clipMix->liveVoices;
+    const float fadeStep = static_cast<float>(1.0 / std::max(1.0, 0.005 * sampleRate));
+    if (cutGroup > 0)
+    {
+        for (std::size_t i = 0; i < activeVoices; ++i)
+            if (voices[i].isSampler && voices[i].cutByGroup == cutGroup && voices[i].chokeStep == 0.0f)
+                voices[i].chokeStep = fadeStep;
+        for (auto& lv : liveVoices)
+            if (lv.sample.sample != nullptr && lv.sample.isSampler && lv.sample.cutByGroup == cutGroup && lv.sample.chokeStep == 0.0f)
+                lv.sample.chokeStep = fadeStep;
+    }
+
+    if (maxPolyphony > 0)
+    {
+        int count = 0;
+        std::size_t oldestIdx = activeVoices;
+        double maxElapsed = -1.0;
+        for (std::size_t i = 0; i < activeVoices; ++i)
+        {
+            if (voices[i].channel == channelIndex && voices[i].chokeStep == 0.0f)
+            {
+                ++count;
+                if (voices[i].elapsedSamples > maxElapsed)
+                {
+                    maxElapsed = voices[i].elapsedSamples;
+                    oldestIdx = i;
+                }
+            }
+        }
+        if (count >= maxPolyphony && oldestIdx < activeVoices)
+            voices[oldestIdx].chokeStep = fadeStep;
+    }
+}
+
 void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double elapsedBeats, int frame) noexcept
 {
     if (event.channel >= current->channels.size() || event.pitch < 0 || event.pitch > 127)
         return;
+    auto& voices = clipMix->voices;
+    auto& midiVoices = clipMix->midiVoices;
+    auto& liveMidiCounts = clipMix->liveMidiCounts;
     const auto& channel = current->channels[event.channel];
     const auto noteDuration = event.duration == 0.0 ? 0.25 : event.duration;
     if (channel.instrument.kind == ProcessorKind::hexion)
@@ -585,23 +837,16 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         return;
     }
 
-    const bool loop = channel.instrument.kind == ProcessorKind::tone;
-    const auto* sample = channel.sample.get();
-    if (sample == nullptr || sample->audio.getNumChannels() == 0)
+    Voice nextVoiceCandidate;
+    if (!initSamplerVoice(nextVoiceCandidate, event.channel, channel, event.pitch, event.velocity,
+                          event.pan, event.duration == 0.0 ? 0.0 : noteDuration, elapsedBeats, sampleRate, 0.0f))
         return;
 
-    const auto increment = sample->sampleRate / sampleRate * std::exp2((event.pitch - 60) / 12.0);
-    const auto position = elapsedBeats * 60.0 / current->bpm * sampleRate * increment;
-    const auto remaining = event.duration == 0.0 && !loop ? std::numeric_limits<double>::infinity()
-                                                         : noteDuration - elapsedBeats;
-    if ((!loop && position >= sample->audio.getNumSamples()) || remaining <= epsilon)
-        return;
+    if (nextVoiceCandidate.isSampler)
+        applySamplerChoke(event.channel, channel.sampler.misc.cutGroup, channel.sampler.misc.maxPolyphony, sampleRate);
 
     const auto slot = activeVoices < voices.size() ? activeVoices++ : nextVoice++ % voices.size();
-    const auto pan = std::clamp(event.pan, -1.0f, 1.0f);
-    const auto leftGain = event.velocity * (1.0f - std::max(0.0f, pan));
-    const auto rightGain = event.velocity * (1.0f + std::min(0.0f, pan));
-    voices[slot] = { sample, event.channel, position, increment, remaining, leftGain, rightGain, loop };
+    voices[slot] = nextVoiceCandidate;
 }
 
 std::uint32_t Sequencer::nextHexionNote() noexcept
@@ -615,8 +860,19 @@ void Sequencer::releaseLive(LiveVoice& voice) noexcept
 {
     if (voice.note.source == 0)
         return;
+    auto& midiVoices = clipMix->midiVoices;
+    auto& liveMidiCounts = clipMix->liveMidiCounts;
     if (voice.sample.sample != nullptr)
-        voice.releaseSeconds = 0.007;
+    {
+        voice.sample.released = true;
+        voice.sample.releaseElapsedSamples = 0.0;
+        const double releaseMs = (voice.sample.isSampler && current != nullptr
+            && voice.channel < current->channels.size()
+            && current->channels[voice.channel].sampler.instrument.volume.env.enabled)
+            ? std::max(7.0, static_cast<double>(current->channels[voice.channel].sampler.instrument.volume.env.releaseMs))
+            : 7.0;
+        voice.releaseSeconds = releaseMs * 0.001;
+    }
     else if (const auto& runtime = current->channels[voice.channel].instrument.runtime)
     {
         const auto pitch = voice.note.pitch;
@@ -638,6 +894,9 @@ void Sequencer::releaseLive(LiveVoice& voice) noexcept
 void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexcept
 {
     using Kind = LiveMidiEvent::Kind;
+    auto& midiVoices = clipMix->midiVoices;
+    auto& liveVoices = clipMix->liveVoices;
+    auto& liveMidiCounts = clipMix->liveMidiCounts;
     if (event.kind == Kind::reset || event.kind == Kind::releaseSource)
     {
         for (auto& voice : liveVoices)
@@ -687,11 +946,11 @@ void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexce
     }
     else
     {
-        if (!target->sample || target->sample->audio.getNumSamples() == 0 || target->sample->audio.getNumChannels() == 0)
+        if (!initSamplerVoice(slot->sample, channel, *target, event.pitch, velocity,
+                              0.0f, 0.0, 0.0, sampleRate, event.startOffset))
             return;
-        const auto increment = target->sample->sampleRate / sampleRate * std::exp2((event.pitch - 60) / 12.0);
-        slot->sample = { target->sample.get(), channel, 0.0, increment, 0.0, velocity, velocity,
-                         target->instrument.kind == ProcessorKind::tone };
+        if (slot->sample.isSampler)
+            applySamplerChoke(channel, target->sampler.misc.cutGroup, target->sampler.misc.maxPolyphony, sampleRate);
     }
     slot->note = event;
     slot->channel = channel;
@@ -703,6 +962,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 {
     if (frames <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0.0)
         return;
+    auto& voices = clipMix->voices;
+    auto& midiVoices = clipMix->midiVoices;
+    auto& liveVoices = clipMix->liveVoices;
+    auto& liveMidiCounts = clipMix->liveMidiCounts;
     const juce::ScopedNoDenormals noDenormals;
     struct RenderGuard
     {
@@ -791,10 +1054,18 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     if (previousSampleRate != sampleRate)
     {
         for (std::size_t i = 0; i < activeVoices; ++i)
+        {
             voices[i].increment *= previousSampleRate / sampleRate;
+            voices[i].baseIncrement *= previousSampleRate / sampleRate;
+            voices[i].sampleRate = sampleRate;
+        }
         for (auto& voice : liveVoices)
             if (voice.sample.sample != nullptr)
+            {
                 voice.sample.increment *= previousSampleRate / sampleRate;
+                voice.sample.baseIncrement *= previousSampleRate / sampleRate;
+                voice.sample.sampleRate = sampleRate;
+            }
         for (auto& voice : metronomeVoices)
             if (voice.active)
                 voice.increment *= previousSampleRate / sampleRate;
@@ -1028,25 +1299,131 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         const auto mixVoice = [&](Voice& voice, int frame, float fade)
         {
             const auto& audio = voice.sample->audio;
-            const auto phase = voice.loop ? std::fmod(voice.position, audio.getNumSamples()) : voice.position;
-            const auto index = static_cast<int>(phase);
-            const int next = voice.loop ? (index + 1) % audio.getNumSamples() : std::min(index + 1, audio.getNumSamples() - 1);
-            const auto fraction = static_cast<float>(phase - index);
-            const auto interpolate = [&](int channel, float gain)
-            {
-                const auto* data = audio.getReadPointer(channel);
-                return (data[index] + (data[next] - data[index]) * fraction) * gain * fade;
-            };
+            const int numSamples = audio.getNumSamples();
             const auto& channel = current->channels[voice.channel];
-            Stereo level { interpolate(0, voice.leftGain), interpolate(audio.getNumChannels() - 1, voice.rightGain) };
-            level.apply(channel.mix);
+            const auto& s = channel.sampler;
+
+            double currentInc = voice.increment;
+            float envVol = 1.0f;
+            float envPanOffset = 0.0f;
+            float modXOffset = 0.0f;
+            float modYOffset = 0.0f;
+            const bool useArt = voice.isSampler && s.hasInstrumentArticulation();
+            if (useArt)
+            {
+                const double elapsedMs = (voice.elapsedSamples / std::max(1000.0, voice.sampleRate)) * 1000.0;
+                const double relMs = (voice.releaseElapsedSamples / std::max(1000.0, voice.sampleRate)) * 1000.0;
+                const auto& ins = s.instrument;
+
+                if (ins.volume.env.enabled)
+                    envVol *= evalDahdsr(ins.volume.env, elapsedMs, voice.released, relMs);
+                if (ins.volume.lfo.enabled)
+                    envVol *= std::clamp(1.0f + evalLfo(ins.volume.lfo, elapsedMs, current->bpm), 0.0f, 2.0f);
+
+                if (ins.pan.env.enabled)
+                    envPanOffset += (evalDahdsr(ins.pan.env, elapsedMs, voice.released, relMs) - 0.5f) * 2.0f * ins.pan.env.amount;
+                if (ins.pan.lfo.enabled)
+                    envPanOffset += evalLfo(ins.pan.lfo, elapsedMs, current->bpm);
+
+                double pitchShiftSemi = 0.0;
+                if (ins.pitch.env.enabled)
+                    pitchShiftSemi += static_cast<double>(evalDahdsr(ins.pitch.env, elapsedMs, voice.released, relMs) * ins.pitch.env.amount) * 12.0;
+                if (ins.pitch.lfo.enabled)
+                    pitchShiftSemi += static_cast<double>(evalLfo(ins.pitch.lfo, elapsedMs, current->bpm)) * 12.0;
+                if (std::abs(pitchShiftSemi) > 1.0e-4)
+                    currentInc = voice.baseIncrement * std::exp2(pitchShiftSemi / 12.0);
+
+                if (ins.modX.env.enabled)
+                    modXOffset += evalDahdsr(ins.modX.env, elapsedMs, voice.released, relMs) * ins.modX.env.amount;
+                if (ins.modX.lfo.enabled)
+                    modXOffset += evalLfo(ins.modX.lfo, elapsedMs, current->bpm);
+
+                if (ins.modY.env.enabled)
+                    modYOffset += evalDahdsr(ins.modY.env, elapsedMs, voice.released, relMs) * ins.modY.env.amount;
+                if (ins.modY.lfo.enabled)
+                    modYOffset += evalLfo(ins.modY.lfo, elapsedMs, current->bpm);
+            }
+
+            float declick = 1.0f;
+            if (voice.isSampler)
+            {
+                const bool trimmedOrOffset = s.tools.smpStart > 0.0f || s.tools.smpLength < 1.0f || s.startOffset > 0.0f;
+                if (voice.declickMode != DeclickMode::outOnlyNoBleeding || trimmedOrOffset)
+                {
+                    const double remainingSrc = std::max(0.0, voice.endFrame - voice.position);
+                    declick = declickGain(voice.elapsedSamples, remainingSrc, std::abs(currentInc),
+                                          voice.sampleRate, voice.endFrame - voice.startFrame, voice.loop, voice.declickMode);
+                }
+            }
+
+            if (voice.chokeStep > 0.0f)
+                voice.chokeFade = std::max(0.0f, voice.chokeFade - voice.chokeStep);
+
+            const double phase = voice.isTone
+                ? std::fmod(voice.position, static_cast<double>(numSamples))
+                : std::clamp(voice.position, 0.0, static_cast<double>(std::max(0, numSamples - 1)));
+
+            const float totalFade = fade * declick * envVol * voice.chokeFade;
+            float leftVal = hermiteReadSample(audio.getReadPointer(0), numSamples, phase) * voice.leftGain * totalFade;
+            float rightVal = hermiteReadSample(audio.getReadPointer(audio.getNumChannels() - 1), numSamples, phase) * voice.rightGain * totalFade;
+
+            if (useArt && s.instrument.filterEnabled)
+            {
+                const float cutoff = std::clamp(s.instrument.filterCutoff + modXOffset, 0.0f, 1.0f);
+                const float resonance = std::clamp(s.instrument.filterResonance + modYOffset, 0.0f, 1.0f);
+                leftVal = applySvfSample(leftVal, 0, voice.svfIc1, voice.svfIc2,
+                                         s.instrument.filterType, cutoff, resonance, voice.sampleRate);
+                rightVal = applySvfSample(rightVal, 1, voice.svfIc1, voice.svfIc2,
+                                          s.instrument.filterType, cutoff, resonance, voice.sampleRate);
+            }
+
+            Stereo level { leftVal, rightVal };
+            MixSettings effectiveMix = channel.mix;
+            if (std::abs(envPanOffset) > 1.0e-5f)
+                effectiveMix.pan = std::clamp(effectiveMix.pan + envPanOffset, -1.0f, 1.0f);
+            level.apply(effectiveMix, !voice.isTone && s.circularPan);
+
             const auto bus = static_cast<std::size_t>(channel.destination);
             if (current->directInputs[bus])
             {
                 clipMix->left[bus][frame] += level.left;
                 clipMix->right[bus][frame] += level.right;
             }
-            voice.position += voice.increment;
+
+            voice.elapsedSamples += 1.0;
+            if (voice.released)
+                voice.releaseElapsedSamples += 1.0;
+
+            if (voice.isTone)
+            {
+                voice.position += currentInc;
+            }
+            else if (voice.loop)
+            {
+                voice.position += currentInc * static_cast<double>(voice.direction);
+                const double span = std::max(1.0, voice.loopEndFrame - voice.loopStartFrame);
+                if (voice.pingPong)
+                {
+                    if (voice.direction > 0 && voice.position >= voice.loopEndFrame)
+                    {
+                        voice.position = voice.loopEndFrame - std::fmod(voice.position - voice.loopEndFrame, span);
+                        voice.direction = -1;
+                    }
+                    else if (voice.direction < 0 && voice.position <= voice.loopStartFrame)
+                    {
+                        voice.position = voice.loopStartFrame + std::fmod(voice.loopStartFrame - voice.position, span);
+                        voice.direction = 1;
+                    }
+                }
+                else if (voice.position >= voice.loopEndFrame)
+                {
+                    voice.position = voice.loopStartFrame + std::fmod(voice.position - voice.loopStartFrame, span);
+                }
+            }
+            else
+            {
+                voice.position += currentInc;
+            }
         };
 
         int activeFrames = 0;
@@ -1151,13 +1528,25 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     {
                         auto& voice = voices[i];
                         const auto& audio = voice.sample->audio;
-                        if ((!voice.loop && voice.position >= audio.getNumSamples()) || voice.remainingBeats <= epsilon)
+                        const auto& chSampler = current->channels[voice.channel].sampler;
+                        const bool hasEnvRelease = voice.isSampler && chSampler.instrument.volume.env.enabled
+                            && chSampler.instrument.volume.env.releaseMs > 0.0f;
+                        if (voice.remainingBeats <= epsilon && hasEnvRelease && !voice.released)
+                        {
+                            voice.released = true;
+                            voice.releaseElapsedSamples = 0.0;
+                        }
+                        const bool envReleaseDone = voice.released
+                            && voice.releaseElapsedSamples >= static_cast<double>(chSampler.instrument.volume.env.releaseMs) * 0.001 * sampleRate;
+                        if (voice.chokeFade <= 0.0f
+                            || (!voice.loop && voice.position >= audio.getNumSamples())
+                            || (voice.remainingBeats <= epsilon && (!hasEnvRelease || envReleaseDone)))
                         {
                             voice = voices[--activeVoices];
                             continue;
                         }
 
-                        const auto fade = voice.loop ? static_cast<float>(std::min({ 1.0,
+                        const auto fade = voice.isTone ? static_cast<float>(std::min({ 1.0,
                             voice.position / (voice.increment * sampleRate * 0.004), voice.remainingBeats / (step * sampleRate * 0.007) })) : 1.0f;
                         mixVoice(voice, frame, fade);
                         voice.remainingBeats -= step;
@@ -1212,15 +1601,18 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 for (int frame = 0; frame < count; ++frame)
                 {
                     const auto held = liveVoice.note.source != 0;
-                    if ((!voice.loop && voice.position >= voice.sample->audio.getNumSamples())
+                    if (voice.chokeFade <= 0.0f
+                        || (!voice.loop && voice.position >= voice.sample->audio.getNumSamples())
                         || (!held && liveVoice.releaseSeconds <= 0.0))
                     {
                         liveVoice = {};
                         break;
                     }
-                    const auto attack = std::min(1.0, voice.position / (voice.increment * sampleRate * 0.004));
-                    const auto release = held ? 1.0 : liveVoice.releaseSeconds / 0.007;
-                    mixVoice(voice, frame, static_cast<float>((voice.loop ? attack : 1.0) * release));
+                    const auto attack = voice.isTone ? std::min(1.0, voice.position / (voice.increment * sampleRate * 0.004)) : 1.0;
+                    const bool customEnvRel = voice.isSampler && voice.channel < current->channels.size()
+                        && current->channels[voice.channel].sampler.instrument.volume.env.enabled;
+                    const auto release = (held || customEnvRel) ? 1.0 : liveVoice.releaseSeconds / 0.007;
+                    mixVoice(voice, frame, static_cast<float>(attack * release));
                     if (!held)
                         liveVoice.releaseSeconds -= 1.0 / sampleRate;
                 }

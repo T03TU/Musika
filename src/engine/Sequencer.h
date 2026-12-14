@@ -41,6 +41,7 @@ struct PlaybackChannel
     MixSettings mix;
     int destination {};
     ProcessorSlot instrument;
+    SamplerSettings sampler;
 };
 
 struct PlaybackPatternClip
@@ -122,9 +123,29 @@ private:
         std::size_t channel {};
         double position {};
         double increment {};
+        double baseIncrement {};
         double remainingBeats {};
         float leftGain {}, rightGain {};
         bool loop {};
+        bool pingPong {};
+        bool isTone {};
+        bool isSampler {};
+        bool released {};
+        double startFrame {};
+        double endFrame {};
+        double loopStartFrame {};
+        double loopEndFrame {};
+        int direction { 1 };
+        DeclickMode declickMode { DeclickMode::outOnlyNoBleeding };
+        int cutGroup {};
+        int cutByGroup {};
+        float chokeFade { 1.0f };
+        float chokeStep {};
+        double elapsedSamples {};
+        double releaseElapsedSamples {};
+        double sampleRate { 44100.0 };
+        double noteOnPitchRatio { 1.0 };
+        std::array<double, 2> svfIc1 {}, svfIc2 {};
     };
     struct MidiVoice
     {
@@ -154,6 +175,10 @@ private:
     struct MixBlock;
 
     void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
+    bool initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
+                          int pitch, float velocity, float notePan, double durationBeats,
+                          double elapsedBeats, double sampleRate, float startOffsetOverride) noexcept;
+    void applySamplerChoke(std::size_t channelIndex, int cutGroup, int maxPolyphony, double sampleRate) noexcept;
     void triggerMetronomeVoice(const Sample& sample, double sampleRate, bool downbeat) noexcept;
     void handleLive(const LiveMidiEvent&, double sampleRate) noexcept;
     void releaseLive(LiveVoice&) noexcept;
@@ -182,7 +207,6 @@ private:
     std::atomic<int> latencyRtlSamples { 0 };
     std::atomic<AudioRecorderSession*> activeRecSession { nullptr };
     std::atomic<bool> audioRendering { false };
-    std::array<Voice, 128> voices {};
     std::unique_ptr<MixBlock> clipMix;
     std::size_t activeVoices {}, nextVoice {};
     double beat {};
@@ -190,11 +214,8 @@ private:
     double previousFrameBeat { -1.0 };
     double previousSampleRate {};
     bool restoreVoices {}, panicMidi { true }, wasPlaying {};
-    std::array<MidiVoice, 2048> midiVoices {};
     std::size_t midiVoiceCount {};
     std::uint32_t hexionNoteSerial { 128 };
-    std::array<LiveVoice, 256> liveVoices {};
-    std::array<std::array<unsigned short, 128>, maxChannels> liveMidiCounts {};
     double liveTailSeconds {};
     unsigned recordingTake {};
     double recordingLoopOffset {}, recordingStart {};

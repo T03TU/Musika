@@ -12,7 +12,7 @@ std::shared_ptr<juce::TimeSliceThread> acquireMediaWorker()
     struct Worker : juce::TimeSliceThread
     {
         Worker() : TimeSliceThread("Musika disk streaming") { startThread(); }
-        ~Worker() override { stopThread(-1); }
+        ~Worker() override { stopThread(2000); }
     };
     static std::mutex lock;
     static std::weak_ptr<juce::TimeSliceThread> sharedWorker;

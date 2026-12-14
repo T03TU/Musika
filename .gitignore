@@ -11,3 +11,4 @@ CMakeUserPresets.json
 *.aif
 *.aiff
 /concepts/
+.agents/

@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "ChordPresets.h"
+#include "../engine/SamplerCache.h"
 #include "../engine/StreamSource.h"
 #include <MusikaBranding.h>
 #include <algorithm>
@@ -116,7 +117,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         &metronomeButton, &precountButton, &tapTempoButton,
         &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
         &typingPiano, &typingOptions, &midiActivity, &recordNotes, &midiMappings,
-        &channelPicker, &routing, &mute, &gain, &pan, &relink, &sampleStatus, &status,
+        &channelPicker, &routing, &mute, &gain, &pan, &relink, &openSamplerButton, &sampleStatus, &status,
         &bars, &cancelExport, &workspaceButton, &inspectorTitle, &outputStatus, &settingsButton, &libraryPanel,
         &channelPanel, &routingTitle, &outputVolume, &maximiseEditor })
         addAndMakeVisible(*component);
@@ -332,6 +333,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         else
             relinkSample();
     };
+    openSamplerButton.setTooltip("Open Channel Sampler settings (SMP / INS / MISC)");
+    openSamplerButton.onClick = [this]
+    {
+        if (selectedChannel >= 0)
+            openSampler(selectedChannel);
+    };
 
     position.setJustificationType(juce::Justification::centred);
     projectTitle.setFont(workspace::font(15.0f, juce::Font::bold));
@@ -381,6 +388,8 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     updatePianoControls();
 
     rack.onChannelSelected = [this](int channel) { selectChannel(channel); };
+    rack.onOpenSampler = [this](int channel) { openSampler(channel); };
+    rack.onOpenAudioSampler = [this](int assetId) { openAudioAssetInSampler(assetId); };
     rack.onOpenPiano = [this](int channel, Tick tick) { openChannelPiano(channel, tick); };
     rack.onEdit = [this](int channel)
     {
@@ -580,6 +589,8 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    chooser.reset();
+    browser.stopPreview();
     audioEngine.getDeviceManager().removeChangeListener(this);
     if (audioEngine.getAudioRecorder().isRecording())
     {
@@ -596,6 +607,7 @@ MainContentComponent::~MainContentComponent()
     audioEngine.getLiveMidi().reset();
     effectWindow.reset();
     hexionWindow.reset();
+    samplerWindow.reset();
     if (tempoTapperWindow)
     {
         tempoTapperWindow->setLookAndFeel(nullptr);
@@ -606,6 +618,8 @@ MainContentComponent::~MainContentComponent()
     mediaWorker.request_stop();
     if (mediaWorker.joinable())
         mediaWorker.join();
+    project.assets.clear();
+    project.channels.clear();
     pianoView.onScroll = {};
     pianoView.setViewedComponent(nullptr, false);
     playlistView.onScroll = {};
@@ -772,6 +786,8 @@ void MainContentComponent::timerCallback()
         effectWindow.reset();
     if (hexionWindow && !hexionWindow->isVisible())
         hexionWindow.reset();
+    if (samplerWindow && !samplerWindow->isVisible())
+        samplerWindow.reset();
     if (tempoTapperWindow && !tempoTapperWindow->isVisible())
     {
         sequencer().setTempoNudge(1.0);
@@ -1382,16 +1398,19 @@ void MainContentComponent::refreshRouting()
     routing.addItem("Master", 1);
     for (int i = 1; i < static_cast<int>(project.buses.size()); ++i)
         routing.addItem("Insert " + juce::String(i), i + 1);
+    if (samplerWindow)
+        samplerWindow->editor().updateBusCount(static_cast<int>(project.buses.size()));
 }
 
 void MainContentComponent::refreshChannel()
 {
     const bool selected = selectedChannel >= 0;
-    for (auto* control : std::initializer_list<juce::Component*> { &mute, &gain, &pan, &routing, &relink })
+    for (auto* control : std::initializer_list<juce::Component*> { &mute, &gain, &pan, &routing, &relink, &openSamplerButton })
         control->setEnabled(selected);
     if (!selected)
     {
         sampleStatus.setText({}, juce::dontSendNotification);
+        openSamplerButton.setEnabled(false);
         return;
     }
 
@@ -1407,6 +1426,14 @@ void MainContentComponent::refreshChannel()
     relink.setButtonText(hosted ? "Open instrument" : "Relink");
     relink.setEnabled(hosted || sampler);
     relink.setTooltip(hosted ? "Open the selected instrument" : source.file.getFullPathName());
+    openSamplerButton.setEnabled(sampler);
+    if (samplerWindow && editingSamplerChannel == source.id && !samplerWindow->editor().isEditing())
+    {
+        samplerWindow->editor().syncFromChannel(source.name, source.file, source.sample, source.cachedSample,
+                                                source.mix, source.destination, static_cast<int>(project.buses.size()),
+                                                project.bpm, source.sampler);
+        samplerWindow->updateTitle(source.name, source.destination);
+    }
 }
 
 void MainContentComponent::updateChannelMix()
@@ -1416,6 +1443,13 @@ void MainContentComponent::updateChannelMix()
     auto& source = project.channels[static_cast<std::size_t>(selectedChannel)];
     source.mix = { static_cast<float>(gain.getValue()), static_cast<float>(pan.getValue()), mute.getToggleState() };
     source.destination = std::max(0, routing.getSelectedId() - 1);
+    if (samplerWindow && editingSamplerChannel == source.id)
+    {
+        samplerWindow->editor().syncFromChannel(source.name, source.file, source.sample, source.cachedSample,
+                                                source.mix, source.destination, static_cast<int>(project.buses.size()),
+                                                project.bpm, source.sampler);
+        samplerWindow->updateTitle(source.name, source.destination);
+    }
     publishEdit(!controlDragging);
 }
 
@@ -1493,7 +1527,8 @@ void MainContentComponent::updateTitle()
 void MainContentComponent::undo(bool redo)
 {
     if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing())
-        || (hexionWindow && hexionWindow->editor().isEditing()))
+        || (hexionWindow && hexionWindow->editor().isEditing())
+        || (samplerWindow && samplerWindow->editor().isEditing()))
         return;
     if (audioEngine.getAudioRecorder().isRecording())
         stopAudioRecordingSession();
@@ -1508,14 +1543,20 @@ void MainContentComponent::undo(bool redo)
     const auto patternId = project.patterns[static_cast<std::size_t>(activePattern)].id;
     const auto channelId = selectedChannel >= 0 ? project.channels[static_cast<std::size_t>(selectedChannel)].id : 0;
     const auto reopenHexion = hexionWindow ? editingHexionChannel : 0;
+    const auto reopenSampler = samplerWindow ? editingSamplerChannel : 0;
     hexionWindow.reset();
+    samplerWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
     history.restore(project, redo);
     hydrateProcessors();
     for (auto& channel : project.channels)
+    {
         if (channel.instrument.runtime)
             channel.instrument.runtime->restoreState(channel.instrument.state);
+        if (channel.instrument.kind == ProcessorKind::none && channel.sample)
+            channel.cachedSample = rebuildPrecomputedCache(*channel.sample, channel.sampler, project.bpm, deviceRate());
+    }
     for (auto& bus : project.buses)
         for (auto& effect : bus.effects)
             if (effect.runtime)
@@ -1528,6 +1569,11 @@ void MainContentComponent::undo(bool redo)
         for (const auto& channel : project.channels)
             if (channel.id == reopenHexion && channel.instrument.kind == ProcessorKind::hexion)
                 openHexion(channel.id, channel.name, channel.instrument.hexionPatch);
+    if (reopenSampler != 0)
+        for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+            if (project.channels[static_cast<std::size_t>(i)].id == reopenSampler
+                && project.channels[static_cast<std::size_t>(i)].instrument.kind == ProcessorKind::none)
+                openSampler(i);
     updateTitle();
     syncBrowser();
 }
@@ -1660,6 +1706,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     browser.stopPreview();
     effectWindow.reset();
     hexionWindow.reset();
+    samplerWindow.reset();
     if (tempoTapperWindow)
     {
         tempoTapperWindow->setLookAndFeel(nullptr);
@@ -1839,8 +1886,8 @@ void MainContentComponent::writeProject(const juce::File& file, Action after)
 
 void MainContentComponent::requestQuit()
 {
-    if (chooser == nullptr)
-        confirmDiscard([] { juce::JUCEApplication::getInstance()->quit(); });
+    chooser.reset();
+    confirmDiscard([] { juce::JUCEApplication::getInstance()->quit(); });
 }
 
 MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)

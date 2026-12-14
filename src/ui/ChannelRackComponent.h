@@ -38,6 +38,8 @@ public:
     int instrumentRowY(int index) const;
     int audioRowY(int id) const;
     std::function<void(int)> onChannelSelected;
+    std::function<void(int)> onOpenSampler;
+    std::function<void(int)> onOpenAudioSampler;
     std::function<void(int, engine::Tick)> onOpenPiano;
     std::function<void(int)> onEdit;
     std::function<void(int, bool)> onMixEdit;
