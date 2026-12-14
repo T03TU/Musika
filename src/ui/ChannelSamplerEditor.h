@@ -184,7 +184,7 @@ public:
     void closeButtonPressed() override;
     bool keyPressed(const juce::KeyPress& key) override;
     ChannelSamplerEditor& editor();
-    void updateTitle(const juce::String& channelName, int destination);
+    void updateTitle(const juce::String& channelName, int destination, const juce::String& busDisplayName = {});
 
     std::function<bool(const juce::KeyPress&)> onShortcut;
 };

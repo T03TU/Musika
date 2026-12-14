@@ -2577,8 +2577,10 @@ bool AutomationClipEditor::removeTargetLink(int idx)
     if (!juce::isPositiveAndBelow(idx, static_cast<int>(targets.size())))
         return false;
 
-    const juce::String removedName = resolveTargetDisplayName(project, targets[static_cast<std::size_t>(idx)].target);
+    const auto removedTarget = targets[static_cast<std::size_t>(idx)].target;
+    const juce::String removedName = resolveTargetDisplayName(project, removedTarget);
     targets.erase(targets.begin() + idx);
+    project.pruneOrphanedInitializedControls({ removedTarget });
     if (selectedTargetIndex >= static_cast<int>(targets.size()))
         selectedTargetIndex = static_cast<int>(targets.size()) - 1;
 

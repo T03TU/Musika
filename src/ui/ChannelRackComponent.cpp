@@ -1,4 +1,6 @@
 #include "ChannelRackComponent.h"
+#include "ChannelCustomizeDialog.h"
+#include "ChannelIcons.h"
 #include "WorkspaceTheme.h"
 #include "../engine/StreamSource.h"
 #include <algorithm>
@@ -117,11 +119,15 @@ struct ChannelRackComponent::RowControls
             const auto bus = routing.getSelectedId() - 1;
             if (ch < 0 || !juce::isPositiveAndBelow(bus, static_cast<int>(owner.project.buses.size())))
                 return;
-            auto& destination = owner.project.channels[static_cast<std::size_t>(ch)].destination;
-            if (destination != bus)
+            if (owner.project.channels[static_cast<std::size_t>(ch)].destination != bus)
             {
-                destination = bus;
-                notifyMix(ch, true);
+                if (owner.onChannelDestinationChanged)
+                    owner.onChannelDestinationChanged(ch, bus);
+                else
+                {
+                    owner.project.setChannelDestination(ch, bus);
+                    notifyMix(ch, true);
+                }
             }
         };
         actions.onClick = [this]
@@ -130,7 +136,7 @@ struct ChannelRackComponent::RowControls
             if (ch >= 0 && owner.project.channels[static_cast<std::size_t>(ch)].isAutomation())
                 owner.showAutomationActions(channelId, actions);
             else
-                owner.showStepActions(channelId, actions);
+                owner.showChannelMenu(channelId, &actions);
         };
     }
 
@@ -188,6 +194,7 @@ struct ChannelRackComponent::RowControls
     juce::TextButton actions { "..." };
     PreviewButton preview;
     bool dragging {}, changed {};
+    juce::String busSignature;
     std::vector<std::pair<juce::Component*, std::unique_ptr<ControlRightClick>>> autoListeners;
 };
 
@@ -222,6 +229,7 @@ void ChannelRackComponent::cancelInteraction()
     ++interactionRevision;
     seeking = false;
     audioDragId = 0;
+    samplerDragId = 0;
     autoDragId = 0;
     sequenceDrag.reset();
     repaint();
@@ -281,13 +289,13 @@ bool ChannelRackComponent::isChannelVisible(int index) const noexcept
 {
     if (!juce::isPositiveAndBelow(index, totalChannelCount()))
         return false;
-    const bool isAuto = project.channels[static_cast<std::size_t>(index)].isAutomation();
+    const auto& ch = project.channels[static_cast<std::size_t>(index)];
     switch (filter)
     {
         case Filter::all:         return true;
-        case Filter::instruments: return !isAuto;
-        case Filter::audio:       return false;
-        case Filter::automation:  return isAuto;
+        case Filter::instruments: return ch.isInstrument();
+        case Filter::audio:       return ch.isAudioSampler();
+        case Filter::automation:  return ch.isAutomation();
     }
     return false;
 }
@@ -338,6 +346,30 @@ int ChannelRackComponent::channelAtY(int y) const noexcept
     return -1;
 }
 
+bool ChannelRackComponent::isAssetVisibleInAudioRows(const engine::AudioAsset& asset) const noexcept
+{
+    if (!showsAudioRows())
+        return false;
+    if (asset.file != juce::File())
+    {
+        for (const auto& ch : project.channels)
+            if (ch.isAudioSampler() && ch.file == asset.file)
+                return false;
+    }
+    return true;
+}
+
+int ChannelRackComponent::visibleAssetCount() const noexcept
+{
+    if (!showsAudioRows())
+        return 0;
+    int count = 0;
+    for (const auto& asset : project.assets)
+        if (isAssetVisibleInAudioRows(asset))
+            ++count;
+    return count;
+}
+
 int ChannelRackComponent::audioStartY() const
 {
     return headerHeight + visibleChannelCount() * rowHeight + (parameterY() >= 0 ? parameterHeight : 0);
@@ -347,18 +379,26 @@ int ChannelRackComponent::audioRowY(int id) const
 {
     if (!showsAudioRows())
         return -1;
-    const auto found = std::find_if(project.assets.begin(), project.assets.end(), [id](const auto& asset) { return asset.id == id; });
-    return found == project.assets.end() ? -1 : audioStartY() + static_cast<int>(found - project.assets.begin()) * rowHeight;
+    int pos = 0;
+    for (const auto& asset : project.assets)
+    {
+        if (!isAssetVisibleInAudioRows(asset))
+            continue;
+        if (asset.id == id)
+            return audioStartY() + pos * rowHeight;
+        ++pos;
+    }
+    return -1;
 }
 
 int ChannelRackComponent::contentHeight() const
 {
-    return audioStartY() + (showsAudioRows() ? static_cast<int>(project.assets.size()) * rowHeight : 0) + 10;
+    return audioStartY() + visibleAssetCount() * rowHeight + 10;
 }
 
 int ChannelRackComponent::contentWidth() const
 {
-    return filter == Filter::audio ? labelWidth : labelWidth + currentPattern.stepCount() * 30 + 16;
+    return labelWidth + currentPattern.stepCount() * 30 + 16;
 }
 
 int ChannelRackComponent::timelineWidth() const { return std::max(1, getWidth() - labelWidth - 16); }
@@ -389,6 +429,12 @@ void ChannelRackComponent::resized() { refreshRows(); }
 void ChannelRackComponent::refreshRows()
 {
     const auto& rows = currentPattern.getChannels();
+    juce::String currentBusSignature;
+    for (int bus = 0; bus < static_cast<int>(project.buses.size()); ++bus)
+    {
+        currentBusSignature << project.busDisplayName(bus) << '\n';
+    }
+
     std::vector<int> visibleIndices;
     const int total = totalChannelCount();
     visibleIndices.reserve(static_cast<std::size_t>(total));
@@ -430,20 +476,28 @@ void ChannelRackComponent::refreshRows()
             row.gain.setTitle(name + " gain");
             row.gain.setValue(mix.gain, juce::dontSendNotification);
             row.gain.setBounds(73, y + 7, 36, 38);
-            if (row.routing.getNumItems() != static_cast<int>(project.buses.size()))
+            if (row.busSignature != currentBusSignature)
             {
+                row.busSignature = currentBusSignature;
                 row.routing.clear(juce::dontSendNotification);
-                row.routing.addItem("Master", 1);
+                row.routing.addItem(project.busDisplayName(0), 1);
                 for (int bus = 1; bus < static_cast<int>(project.buses.size()); ++bus)
-                    row.routing.addItem("Insert " + juce::String(bus), bus + 1);
+                {
+                    const auto& b = project.buses[static_cast<std::size_t>(bus)];
+                    const auto label = b.name.isNotEmpty() ? (juce::String(bus) + ": " + b.name)
+                                                           : ("Insert " + juce::String(bus));
+                    row.routing.addItem(label, bus + 1);
+                }
             }
             row.routing.setTitle(name + " mixer destination");
             row.routing.setSelectedId(source.destination + 1, juce::dontSendNotification);
-            row.routing.setBounds(111, y + 12, 78, 27);
+            row.routing.setBounds(111, y + 12, 68, 27);
         }
 
-        row.actions.setTitle(isAuto ? ("Automation actions for " + name) : ("Step actions for " + name));
+        row.actions.setTitle(isAuto ? ("Automation actions for " + name) : ("Channel actions for " + name));
+        row.actions.setTooltip(isAuto ? "Automation actions" : "Channel actions (Rename, Replace, Duplicate, Delete)");
         row.actions.setBounds(labelWidth - 66, y + 12, 28, 27);
+        row.actions.setVisible(true);
 
         const auto previewName = isAuto
             ? ("Open Piano Roll (Note Gate) for " + name)
@@ -453,13 +507,11 @@ void ChannelRackComponent::refreshRows()
         if (isAuto)
         {
             row.preview.timeline = false;
-            row.actions.setVisible(true);
             row.preview.setBounds(labelWidth - openButtonWidth - 3, y + 8, openButtonWidth, 36);
         }
         else
         {
             row.preview.timeline = !rows[static_cast<std::size_t>(chIdx)].rackSteps();
-            row.actions.setVisible(!row.preview.timeline);
             if (row.preview.timeline)
                 row.preview.setBounds(labelWidth, y + previewTop, timelineWidth(), previewHeight);
             else
@@ -487,26 +539,22 @@ void ChannelRackComponent::paint(juce::Graphics& g)
     const float tickWidth = stepWidth / engine::ticksPerStep;
 
     g.setColour(palette.muted);
-    if (filter != Filter::audio)
-    {
-        g.drawText("Channel", nameX, 0, labelWidth - nameX, 30, juce::Justification::centredLeft);
-        for (int beat = 0; beat < currentPattern.getBars() * 4; ++beat)
-            g.drawText(juce::String(beat + 1), labelWidth + static_cast<int>(beat * 4 * stepWidth), 0,
-                       static_cast<int>(stepWidth * 4), 30, juce::Justification::centred);
-    }
-    else
-        g.drawText("Audio sources", 12, 0, labelWidth - 24, 30, juce::Justification::centredLeft);
+    g.drawText(filter == Filter::audio ? "Audio" : "Channel", nameX, 0, labelWidth - nameX, 30, juce::Justification::centredLeft);
+    for (int beat = 0; beat < currentPattern.getBars() * 4; ++beat)
+        g.drawText(juce::String(beat + 1), labelWidth + static_cast<int>(beat * 4 * stepWidth), 0,
+                   static_cast<int>(stepWidth * 4), 30, juce::Justification::centred);
 
     const int visCount = visibleChannelCount();
-    if (visCount == 0 && (filter == Filter::instruments || filter == Filter::automation || project.assets.empty()))
+    const int visAssets = visibleAssetCount();
+    if (visCount == 0 && (filter != Filter::audio || visAssets == 0))
     {
-        const juce::String msg = filter == Filter::audio ? "Add audio to start arranging."
+        const juce::String msg = filter == Filter::audio ? "Add audio to start sequencing or arranging."
             : filter == Filter::automation ? "No automation clips in project. Right-click any knob to create one."
             : "Add an instrument or a sample to start sequencing.";
         g.drawText(msg, getLocalBounds().withTrimmedTop(headerHeight).withHeight(30), juce::Justification::centredTop);
     }
 
-    if (filter != Filter::audio && playhead >= 0.0)
+    if (playhead >= 0.0)
     {
         const auto x = labelWidth + static_cast<float>(playhead * 4.0) * stepWidth;
         g.setColour(palette.signal);
@@ -532,16 +580,19 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         if (source.isAutomation())
         {
             const auto& data = *source.automation;
-            const juce::Colour autoCol(data.colourArgb);
+            const juce::Colour autoCol(source.colourArgb != 0 ? source.colourArgb : data.colourArgb);
             g.setColour(ch == selectedChannel ? autoCol.withAlpha(0.18f) : palette.panel);
             g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 11),
                                    static_cast<float>(rowHeight - 6), 4.0f);
             g.setColour(autoCol);
             g.fillRoundedRectangle(8.0f, static_cast<float>(y), 3.0f, static_cast<float>(rowHeight - 6), 1.5f);
 
+            drawChannelIcon(g, resolveChannelIcon(source),
+                            juce::Rectangle<float>(42.0f, static_cast<float>(y + 8), 16.0f, 16.0f), autoCol);
+
             g.setColour(palette.text);
             g.setFont(13.0f);
-            g.drawFittedText(source.name, { 46, y + 2, labelWidth - 46 - 70, rowHeight - 22 },
+            g.drawFittedText(source.name, { 62, y + 2, labelWidth - 62 - 70, rowHeight - 22 },
                              juce::Justification::centredLeft, 1);
             g.setColour(palette.muted);
             g.setFont(11.0f);
@@ -604,14 +655,24 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         }
 
         const auto grid = channel.rackSteps();
+        const juce::Colour chColour = source.colourArgb != 0 ? juce::Colour(source.colourArgb)
+            : (source.isAudioSampler() ? palette.audio : palette.accent);
 
-        g.setColour(ch == selectedChannel ? palette.audio.withAlpha(0.28f) : palette.panel);
+        g.setColour(ch == selectedChannel ? chColour.withAlpha(0.22f)
+                    : (source.colourArgb != 0 ? chColour.withAlpha(0.08f) : palette.panel));
         g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 11), static_cast<float>(rowHeight - 6), 4.0f);
+        g.setColour(chColour);
+        g.fillRoundedRectangle(8.0f, static_cast<float>(y), 3.5f, static_cast<float>(rowHeight - 6), 1.5f);
+
+        drawChannelIcon(g, resolveChannelIcon(source),
+                        juce::Rectangle<float>(static_cast<float>(nameX), static_cast<float>(y + (rowHeight - 6 - 16) / 2), 16.0f, 16.0f),
+                        chColour);
 
         g.setColour(palette.text);
         g.setFont(13.0f);
-        const int nameWidth = labelWidth - nameX - (grid ? 70 : 9);
-        g.drawFittedText(channel.name, { nameX, y, nameWidth, rowHeight - 6 }, juce::Justification::centredLeft, 1);
+        const int textX = nameX + 20;
+        const int nameWidth = labelWidth - textX - 68;
+        g.drawFittedText(channel.name, { textX, y, nameWidth, rowHeight - 6 }, juce::Justification::centredLeft, 1);
 
         if (grid)
         {
@@ -750,6 +811,8 @@ void ChannelRackComponent::drawAudioRows(juce::Graphics& g) const
     int y = audioStartY();
     for (const auto& asset : project.assets)
     {
+        if (!isAssetVisibleInAudioRows(asset))
+            continue;
         if (y + rowHeight > visible.getY() && y < visible.getBottom())
         {
             const bool missing = !asset.stream || asset.stream->failed();
@@ -772,46 +835,112 @@ void ChannelRackComponent::drawAudioRows(juce::Graphics& g) const
     }
 }
 
-void ChannelRackComponent::showStepActions(int channelId, juce::Component& anchor)
+void ChannelRackComponent::showChannelMenu(int channelId, juce::Component* anchor)
 {
+    const int chIdx = channelIndex(channelId);
+    if (!juce::isPositiveAndBelow(chIdx, totalChannelCount()))
+        return;
+
+    const auto& ch = project.channels[static_cast<std::size_t>(chIdx)];
+    const auto& row = currentPattern.getChannels()[static_cast<std::size_t>(chIdx)];
+    const bool isSampler = ch.isAudioSampler();
+    const bool isHosted = engine::isHostedInstrument(ch.instrument.kind);
+    const bool hasSteps = row.rackSteps().has_value();
+
     juce::PopupMenu menu;
-    if (const auto chIdx = channelIndex(channelId);
-        juce::isPositiveAndBelow(chIdx, static_cast<int>(project.channels.size()))
-        && project.channels[static_cast<std::size_t>(chIdx)].instrument.kind == engine::ProcessorKind::none)
-    {
-        menu.addItem(10, "Open Sampler...");
-        menu.addSeparator();
-    }
-    menu.addItem(2, "Fill every 2 steps");
-    menu.addItem(4, "Fill every 4 steps");
-    menu.addItem(8, "Fill every 8 steps");
+    menu.addItem(1, "Open Piano Roll...");
+    if (isSampler)
+        menu.addItem(2, "Open Sampler...");
+    else if (isHosted)
+        menu.addItem(2, "Open Instrument...");
+    menu.addItem(3, "Rename, color & icon...");
     menu.addSeparator();
-    menu.addItem(1, "Rotate left");
-    menu.addItem(3, "Rotate right");
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
-        [safe = SafePointer(this), revision = interactionRevision, channelId](int choice)
+
+    std::vector<std::pair<juce::String, juce::String>> replaceList;
+    if (listReplaceableInstruments)
+        replaceList = listReplaceableInstruments();
+    if (!replaceList.empty())
+    {
+        juce::PopupMenu replaceSub;
+        for (std::size_t i = 0; i < replaceList.size(); ++i)
+            replaceSub.addItem(1000 + static_cast<int>(i), replaceList[i].first);
+        menu.addSubMenu("Replace", replaceSub, onReplaceChannel != nullptr);
+    }
+
+    menu.addItem(4, "Duplicate", static_cast<int>(project.channels.size()) < engine::maxChannels);
+    menu.addItem(5, "Delete");
+
+    if (hasSteps)
+    {
+        menu.addSeparator();
+        juce::PopupMenu stepsSub;
+        stepsSub.addItem(12, "Fill every 2 steps");
+        stepsSub.addItem(14, "Fill every 4 steps");
+        stepsSub.addItem(18, "Fill every 8 steps");
+        stepsSub.addSeparator();
+        stepsSub.addItem(11, "Rotate left");
+        stepsSub.addItem(13, "Rotate right");
+        menu.addSubMenu("Steps", stepsSub);
+    }
+
+    auto opts = anchor != nullptr ? juce::PopupMenu::Options().withTargetComponent(anchor) : juce::PopupMenu::Options();
+    menu.showMenuAsync(opts,
+        [safe = SafePointer(this), revision = interactionRevision, channelId, replaceList = std::move(replaceList)](int choice)
         {
             if (!safe || choice == 0 || safe->interactionRevision != revision)
                 return;
-            const auto ch = safe->channelIndex(channelId);
+            const int ch = safe->channelIndex(channelId);
             if (!juce::isPositiveAndBelow(ch, safe->totalChannelCount()))
                 return;
-            if (choice == 10)
+            const auto& channelObj = safe->project.channels[static_cast<std::size_t>(ch)];
+            if (choice == 1)
             {
-                if (safe->onOpenSampler)
-                    safe->onOpenSampler(ch);
-                return;
+                safe->openPiano(ch, std::nullopt);
             }
-            if (safe->canEditSequence && !safe->canEditSequence())
-                return;
-            auto& row = safe->currentPattern.getChannels()[static_cast<std::size_t>(ch)];
-            const auto count = safe->currentPattern.stepCount();
-            const bool changed = choice == 1 || choice == 3
-                ? row.rotateRackSteps(count, choice == 1 ? -1 : 1)
-                : row.fillRackSteps(count, choice);
-            if (changed && safe->onEdit)
-                safe->onEdit(ch);
-            safe->repaint();
+            else if (choice == 2)
+            {
+                if (channelObj.isAudioSampler() && safe->onOpenSampler)
+                    safe->onOpenSampler(ch);
+                else if (engine::isHostedInstrument(channelObj.instrument.kind) && safe->onOpenInstrument)
+                    safe->onOpenInstrument(channelId);
+            }
+            else if (choice == 3)
+            {
+                showChannelCustomizeDialog(safe.getComponent(), channelObj,
+                    [safe, channelId](juce::String newName, std::uint32_t newCol, std::uint16_t newIcon)
+                    {
+                        if (safe && safe->onCustomizeChannel)
+                            safe->onCustomizeChannel(channelId, newName, newCol, newIcon);
+                    });
+            }
+            else if (choice == 4)
+            {
+                if (safe->onDuplicateChannel)
+                    safe->onDuplicateChannel(channelId);
+            }
+            else if (choice == 5)
+            {
+                if (safe->onRemoveChannel)
+                    safe->onRemoveChannel(channelId);
+            }
+            else if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < replaceList.size())
+            {
+                if (safe->onReplaceChannel)
+                    safe->onReplaceChannel(channelId, replaceList[static_cast<std::size_t>(choice - 1000)].second);
+            }
+            else if (choice == 11 || choice == 12 || choice == 13 || choice == 14 || choice == 18)
+            {
+                if (safe->canEditSequence && !safe->canEditSequence())
+                    return;
+                auto& rowData = safe->currentPattern.getChannels()[static_cast<std::size_t>(ch)];
+                const auto count = safe->currentPattern.stepCount();
+                const bool changed = (choice == 11 || choice == 13)
+                    ? rowData.rotateRackSteps(count, choice == 11 ? -1 : 1)
+                    : rowData.fillRackSteps(count, choice - 10);
+                if (changed && safe->onEdit)
+                    safe->onEdit(ch);
+                safe->repaint();
+            }
         });
 }
 
@@ -819,8 +948,10 @@ void ChannelRackComponent::showAutomationActions(int channelId, juce::Component&
 {
     juce::PopupMenu menu;
     menu.addItem(1, "Open Channel Settings...");
+    menu.addItem(5, "Rename, color & icon...");
     menu.addItem(2, "Open Piano Roll (Note Gate)...");
     menu.addItem(3, "Place in Playlist");
+    menu.addItem(6, "Duplicate", static_cast<int>(project.channels.size()) < engine::maxChannels);
     menu.addSeparator();
     menu.addItem(4, "Delete Automation Channel");
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
@@ -849,6 +980,20 @@ void ChannelRackComponent::showAutomationActions(int channelId, juce::Component&
             {
                 if (safe->onDeleteAutomation)
                     safe->onDeleteAutomation(channelId);
+            }
+            else if (choice == 5)
+            {
+                showChannelCustomizeDialog(safe.getComponent(), safe->project.channels[static_cast<std::size_t>(ch)],
+                    [safe, channelId](juce::String newName, std::uint32_t newCol, std::uint16_t newIcon)
+                    {
+                        if (safe && safe->onCustomizeChannel)
+                            safe->onCustomizeChannel(channelId, newName, newCol, newIcon);
+                    });
+            }
+            else if (choice == 6)
+            {
+                if (safe->onDuplicateChannel)
+                    safe->onDuplicateChannel(channelId);
             }
         });
 }
@@ -883,7 +1028,7 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
         return;
     if (e.y < headerHeight)
     {
-        seeking = left && filter != Filter::audio && e.x >= labelWidth;
+        seeking = left && e.x >= labelWidth;
         if (seeking)
             seekFromHeader(e.x);
         return;
@@ -891,17 +1036,31 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
     const auto audioY = audioStartY();
     if (e.y >= audioY)
     {
-        const int index = (e.y - audioY) / rowHeight;
-        if (showsAudioRows() && e.x >= 8 && e.x < labelWidth - 8
-            && juce::isPositiveAndBelow(index, static_cast<int>(project.assets.size())))
+        const int targetPos = (e.y - audioY) / rowHeight;
+        if (showsAudioRows() && e.x >= 8 && e.x < labelWidth - 8 && targetPos >= 0)
         {
-            const auto id = project.assets[static_cast<std::size_t>(index)].id;
-            if (right || e.x >= labelWidth - 36)
-                showAudioActions(id);
-            else if (left && e.getNumberOfClicks() >= 2 && onOpenAudioSampler)
-                onOpenAudioSampler(id);
-            else
-                audioDragId = id;
+            int pos = 0;
+            int foundId = 0;
+            for (const auto& asset : project.assets)
+            {
+                if (!isAssetVisibleInAudioRows(asset))
+                    continue;
+                if (pos == targetPos)
+                {
+                    foundId = asset.id;
+                    break;
+                }
+                ++pos;
+            }
+            if (foundId != 0)
+            {
+                if (right || e.x >= labelWidth - 36)
+                    showAudioActions(foundId);
+                else if (left && e.getNumberOfClicks() >= 2 && onOpenAudioSampler)
+                    onOpenAudioSampler(foundId);
+                else
+                    audioDragId = foundId;
+            }
         }
         return;
     }
@@ -947,25 +1106,22 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
             selectChannel(ch);
             if (onChannelSelected)
                 onChannelSelected(ch);
-            if (e.getNumberOfClicks() >= 2
-                && chObj.instrument.kind == engine::ProcessorKind::none
-                && onOpenSampler)
+            if (e.getNumberOfClicks() >= 2)
             {
-                onOpenSampler(ch);
+                if (chObj.isAudioSampler() && onOpenSampler)
+                    onOpenSampler(ch);
+                else if (engine::isHostedInstrument(chObj.instrument.kind) && onOpenInstrument)
+                    onOpenInstrument(chObj.id);
+            }
+            else if (chObj.isAudioSampler() && chObj.file.existsAsFile())
+            {
+                samplerDragId = chObj.id;
             }
         }
-        else if (auto* ctrl = findCtrlForChannel(chObj.id); ctrl != nullptr && ctrl->actions.isVisible())
-            showStepActions(chObj.id, ctrl->actions);
-        else if (chObj.instrument.kind == engine::ProcessorKind::none && onOpenSampler)
+        else
         {
-            juce::PopupMenu menu;
-            menu.addItem(1, "Open Sampler...");
-            menu.showMenuAsync(juce::PopupMenu::Options(),
-                [safe = SafePointer(this), revision = interactionRevision, ch](int choice)
-                {
-                    if (safe && safe->interactionRevision == revision && choice == 1 && safe->onOpenSampler)
-                        safe->onOpenSampler(ch);
-                });
+            auto* ctrl = findCtrlForChannel(chObj.id);
+            showChannelMenu(chObj.id, ctrl != nullptr ? &ctrl->actions : nullptr);
         }
         return;
     }
@@ -1042,7 +1198,7 @@ void ChannelRackComponent::editDraggedParameter(int y)
 
 void ChannelRackComponent::mouseMove(const juce::MouseEvent& e)
 {
-    setMouseCursor(filter != Filter::audio && e.y < headerHeight && e.x >= labelWidth
+    setMouseCursor(e.y < headerHeight && e.x >= labelWidth
                        ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
 }
 
@@ -1056,6 +1212,22 @@ void ChannelRackComponent::mouseDrag(const juce::MouseEvent& e)
             paintStepsThrough(tickAt(e.x) / engine::ticksPerStep);
         else
             editDraggedParameter(e.y);
+    }
+    else if (samplerDragId != 0 && e.mouseWasDraggedSinceMouseDown())
+    {
+        const auto id = std::exchange(samplerDragId, 0);
+        const int chIdx = channelIndex(id);
+        const int y = instrumentRowY(chIdx);
+        if (juce::isPositiveAndBelow(chIdx, static_cast<int>(project.channels.size())) && y >= 0)
+        {
+            const auto& ch = project.channels[static_cast<std::size_t>(chIdx)];
+            if (ch.file.existsAsFile())
+                if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor(this))
+                {
+                    const auto rowImage = createComponentSnapshot({ 8, y, labelWidth - 16, rowHeight - 6 });
+                    container->startDragging("musika-file:" + ch.file.getFullPathName(), this, juce::ScaledImage(rowImage));
+                }
+        }
     }
     else if (audioDragId != 0 && e.mouseWasDraggedSinceMouseDown())
     {
@@ -1084,6 +1256,7 @@ void ChannelRackComponent::mouseUp(const juce::MouseEvent&)
 {
     seeking = false;
     audioDragId = 0;
+    samplerDragId = 0;
     autoDragId = 0;
     if (!sequenceDrag)
         return;

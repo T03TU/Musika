@@ -777,9 +777,9 @@ TEST_CASE("makeAutomationClipUnique clones spline and LFO while stripping target
 }
 
 // =============================================================================
-// 7. Initialized Controls Lifecycle (Invariant #6)
+// 7. Zero-Ghost Automation Deletion & Shared Target Lifecycle
 // =============================================================================
-TEST_CASE("Initialized controls survive clip and automation channel deletion until explicitly removed", "[automation][sequencer]")
+TEST_CASE("Deleting an automation channel removes all traces, initialized controls, voices, and telemetry", "[automation][sequencer]")
 {
     constexpr double sr = 48000.0;
     Project project;
@@ -790,38 +790,50 @@ TEST_CASE("Initialized controls survive clip and automation channel deletion unt
     ch.mix.gain = 1.0f;
 
     const AutomationTarget gainTarget { AutomationDomain::channel, ch.id, -1, AutomationParam::chGain, -1, "Bass: Volume" };
-    // Normalized 0.4 -> gain = 0.4 * 1.25 = 0.50
     project.setInitializedControl(gainTarget, 0.4);
     REQUIRE(project.findInitializedControl(gainTarget) != nullptr);
 
     AutomationClipData autoData;
+    autoData.lengthTicks = 4 * ticksPerBeat;
+    autoData.nodes = { { 0, 0.25, 0.0, CurveType::singleCurve }, { 4 * ticksPerBeat, 0.25, 0.0, CurveType::singleCurve } };
     autoData.targets = { { gainTarget, "Input", 0.0f } };
     const int autoIdx = project.addAutomationChannel("BassVol", std::move(autoData));
     const int autoChId = project.channels[static_cast<std::size_t>(autoIdx)].id;
     REQUIRE(project.placeAutomationClip(autoChId, 0, 0));
 
-    // Delete Playlist clip AND remove automation channel -> Invariant #6 preserves initializedControls
-    project.clips.clear();
-    REQUIRE(project.removeChannel(autoChId));
-    REQUIRE(project.findAutomationChannel(autoChId) == nullptr);
-    REQUIRE(project.initializedControls.size() == 1);
-    REQUIRE(project.findInitializedControl(gainTarget) != nullptr);
-    CHECK(project.findInitializedControl(gainTarget)->normalizedValue == Approx(0.4));
+    // Also add a second automation clip sharing the same target first
+    AutomationClipData autoData2;
+    autoData2.lengthTicks = 4 * ticksPerBeat;
+    autoData2.nodes = { { 0, 0.8, 0.0, CurveType::singleCurve }, { 4 * ticksPerBeat, 0.8, 0.0, CurveType::singleCurve } };
+    autoData2.targets = { { gainTarget, "Input", 0.0f } };
+    const int autoIdx2 = project.addAutomationChannel("BassVol2", std::move(autoData2));
+    const int autoChId2 = project.channels[static_cast<std::size_t>(autoIdx2)].id;
+    // Add a note-gate note on BassVol2 so automationVoices are active
+    project.patterns.front().data.getChannels()[static_cast<std::size_t>(autoIdx2)].notes.push_back({ 72, 0, ticksPerBar, 1.0f });
 
-    // Sequencer applies the 0:00 anchor even with zero automation channels
     Sequencer seq;
     seq.publish(project, 1);
-    renderAudio(seq, 128, sr);
-    const auto driven = seq.getAutomatedTargetValue(gainTarget);
-    REQUIRE(driven.has_value());
-    CHECK(*driven == Approx(0.4).margin(1.0e-6));
+    seq.togglePlay();
+    renderAudio(seq, 256, sr);
+    CHECK(seq.getAutomatedTargetValue(gainTarget).has_value());
+    CHECK(seq.getAutomationTelemetry(autoChId2).active);
 
-    // Explicit removal clears the anchor
-    REQUIRE(project.removeInitializedControl(gainTarget));
+    // Delete first automation channel: second still links gainTarget, so initializedControls stays
+    REQUIRE(project.removeChannel(autoChId));
+    CHECK(project.findAutomationChannel(autoChId) == nullptr);
+    CHECK(project.findInitializedControl(gainTarget) != nullptr);
+
+    // Delete second automation channel: zero-ghost cleanup removes orphaned initializedControls, clips, telemetry, and voices
+    REQUIRE(project.removeChannel(autoChId2));
+    CHECK(project.findAutomationChannel(autoChId2) == nullptr);
     CHECK(project.initializedControls.empty());
+    CHECK(project.clips.empty());
+
     seq.publish(project, 1);
-    renderAudio(seq, 128, sr);
+    renderAudio(seq, 256, sr);
     CHECK_FALSE(seq.getAutomatedTargetValue(gainTarget).has_value());
+    CHECK_FALSE(seq.getAutomationTelemetry(autoChId).active);
+    CHECK_FALSE(seq.getAutomationTelemetry(autoChId2).active);
 }
 
 // =============================================================================

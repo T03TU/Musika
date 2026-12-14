@@ -446,3 +446,66 @@ TEST_CASE("The built-in synth sustains Piano Roll notes and the filter is in the
     CHECK(exported.getMagnitude(0, 0, 4000) == Approx(filtered.getMagnitude(0, 6500, 4000)).margin(1.0e-6));
 }
 
+TEST_CASE("Channel rack operations support duplicate, replace, remove, sample dedup, and mixer auto-naming")
+{
+    Project project;
+    const auto sampleFile = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("musika_rack_808.wav");
+    auto sample = makeTone();
+
+    const int idx0 = project.addChannel("808 Astronomic", sampleFile, sample);
+    REQUIRE(idx0 == 0);
+    CHECK(project.channels[0].isAudioSampler());
+    CHECK_FALSE(project.channels[0].isInstrument());
+
+    // Sample deduplication returns the same shared_ptr without extra allocation
+    CHECK(project.findLoadedSampleForFile(sampleFile).get() == sample.get());
+
+    // Mapping to Insert 1 auto-names Insert 1; Master (0) is never overwritten
+    project.setChannelDestination(0, 1);
+    CHECK(project.busDisplayName(1) == "808 Astronomic");
+    CHECK_FALSE(project.buses[1].customName);
+    project.setChannelDestination(0, 0);
+    CHECK(project.busDisplayName(0) == "Master");
+    CHECK(project.busDisplayName(1) == "Insert 1");
+
+    // Re-map to Insert 2 and rename channel -> Insert 2 updates automatically
+    project.setChannelDestination(0, 2);
+    CHECK(project.busDisplayName(2) == "808 Astronomic");
+    project.renameChannel(0, "Sub 808");
+    CHECK(project.channels[0].name == "Sub 808");
+    CHECK(project.patterns.front().data.getChannels()[0].name == "Sub 808");
+    CHECK(project.busDisplayName(2) == "Sub 808");
+
+    // Manual mixer track rename blocks subsequent auto-overwrites until reset
+    project.buses[2].name = "Bass Bus";
+    project.buses[2].customName = true;
+    project.renameChannel(0, "Heavy 808");
+    CHECK(project.busDisplayName(2) == "Bass Bus");
+    project.buses[2].customName = false;
+    project.buses[2].name.clear();
+    project.syncAutoBusName(2);
+    CHECK(project.busDisplayName(2) == "Heavy 808");
+
+    // Duplicate channel shares Sample zero-copy and inserts aligned pattern rows
+    project.channels[0].colourArgb = 0xffe06c75;
+    project.channels[0].iconId = 7;
+    SamplerChannel clone = project.channels[0];
+    clone.id = nextId(project.channels);
+    clone.name = "Heavy 808 (2)";
+    const int cloneIdx = project.insertChannelAt(1, std::move(clone));
+    REQUIRE(cloneIdx == 1);
+    CHECK(project.channels.size() == 2);
+    CHECK(project.patterns.front().data.getChannels().size() == 2);
+    CHECK(project.channels[1].sample.get() == sample.get());
+    CHECK(project.channels[1].colourArgb == 0xffe06c75);
+    CHECK(project.channels[1].iconId == 7);
+
+    // Removing the channels clears auto-named mixer inserts back to default
+    const int id0 = project.channels[0].id;
+    const int id1 = project.channels[1].id;
+    REQUIRE(project.removeChannel(id0));
+    CHECK(project.busDisplayName(2) == "Heavy 808 (2)");
+    REQUIRE(project.removeChannel(id1));
+    CHECK(project.busDisplayName(2) == "Insert 2");
+}
+

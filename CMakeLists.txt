@@ -165,6 +165,9 @@ target_sources(Musika PRIVATE
     src/ui/BrowserPanel.h
     src/ui/ChannelRackComponent.cpp
     src/ui/ChannelRackComponent.h
+    src/ui/ChannelIcons.h
+    src/ui/ChannelCustomizeDialog.cpp
+    src/ui/ChannelCustomizeDialog.h
     src/ui/PianoRollComponent.cpp
     src/ui/PianoRollComponent.h
     src/ui/MixerComponent.cpp
@@ -220,6 +223,7 @@ add_executable(MusikaTests
     src/ui/BrowserThumbnails.cpp
     src/ui/BrowserPanel.cpp
     src/ui/ChannelRackComponent.cpp
+    src/ui/ChannelCustomizeDialog.cpp
     src/ui/PianoRollComponent.cpp
     src/ui/MixerComponent.cpp
     src/ui/PlaylistComponent.cpp

@@ -88,10 +88,22 @@ struct SamplerChannel
     std::shared_ptr<const Sample> cachedSample;
     std::shared_ptr<StreamSource> diskStream;
     std::optional<AutomationClipData> automation;
+    std::uint32_t colourArgb { 0 };
+    std::uint16_t iconId { 0 };
 
     bool isAutomation() const noexcept
     {
         return instrument.kind == ProcessorKind::automation && automation.has_value();
+    }
+
+    bool isAudioSampler() const noexcept
+    {
+        return instrument.kind == ProcessorKind::none && !isAutomation();
+    }
+
+    bool isInstrument() const noexcept
+    {
+        return instrument.kind != ProcessorKind::none && !isAutomation();
     }
 
     bool operator==(const SamplerChannel& other) const
@@ -99,7 +111,8 @@ struct SamplerChannel
         return id == other.id && file == other.file && sample == other.sample
             && name == other.name && mix == other.mix && destination == other.destination
             && instrument == other.instrument && sampler == other.sampler
-            && automation == other.automation;
+            && automation == other.automation
+            && colourArgb == other.colourArgb && iconId == other.iconId;
     }
 };
 
@@ -193,6 +206,8 @@ struct Bus : MixSettings
     float stereoWidth { 1.0f };
     std::optional<EffectParameters> trackEQ;
     MixerInputBinding inputBinding;
+    juce::String name;
+    bool customName { false };
     bool operator==(const Bus&) const = default;
 };
 
@@ -343,12 +358,142 @@ struct Project
         return true;
     }
 
+    juce::String busDisplayName(int busIndex) const
+    {
+        if (busIndex == 0 && !buses.empty())
+            return buses[0].name.isNotEmpty() ? buses[0].name : juce::String("Master");
+        if (juce::isPositiveAndBelow(busIndex, static_cast<int>(buses.size())))
+            return buses[static_cast<std::size_t>(busIndex)].name.isNotEmpty()
+                ? buses[static_cast<std::size_t>(busIndex)].name
+                : ("Insert " + juce::String(busIndex));
+        return "Master";
+    }
+
+    void syncAutoBusName(int busIndex, const juce::String& preferredName = {})
+    {
+        if (busIndex <= 0 || !juce::isPositiveAndBelow(busIndex, static_cast<int>(buses.size())))
+            return;
+        auto& bus = buses[static_cast<std::size_t>(busIndex)];
+        if (bus.customName)
+            return;
+        if (preferredName.isNotEmpty())
+        {
+            bus.name = preferredName;
+            return;
+        }
+        for (const auto& ch : channels)
+        {
+            if (!ch.isAutomation() && ch.destination == busIndex)
+            {
+                bus.name = ch.name;
+                return;
+            }
+        }
+        bus.name.clear();
+    }
+
+    void setChannelDestination(int channelIndex, int newBus)
+    {
+        if (!juce::isPositiveAndBelow(channelIndex, static_cast<int>(channels.size())) || buses.empty())
+            return;
+        const int clamped = std::clamp(newBus, 0, static_cast<int>(buses.size()) - 1);
+        auto& ch = channels[static_cast<std::size_t>(channelIndex)];
+        const int oldBus = ch.destination;
+        if (oldBus == clamped)
+            return;
+        ch.destination = clamped;
+        if (!ch.isAutomation())
+        {
+            syncAutoBusName(oldBus);
+            syncAutoBusName(clamped, ch.name);
+        }
+    }
+
+    void renameChannel(int channelIndex, const juce::String& newName)
+    {
+        if (!juce::isPositiveAndBelow(channelIndex, static_cast<int>(channels.size())))
+            return;
+        const auto trimmed = newName.trim().substring(0, 80);
+        if (trimmed.isEmpty())
+            return;
+        auto& ch = channels[static_cast<std::size_t>(channelIndex)];
+        ch.name = trimmed;
+        for (auto& pattern : patterns)
+        {
+            auto& rows = pattern.data.getChannels();
+            if (static_cast<std::size_t>(channelIndex) < rows.size())
+                rows[static_cast<std::size_t>(channelIndex)].name = trimmed;
+        }
+        if (!ch.isAutomation())
+            syncAutoBusName(ch.destination, trimmed);
+    }
+
+    int insertChannelAt(int insertIndex, SamplerChannel channel)
+    {
+        if (channels.size() >= maxChannels)
+            return -1;
+        const int clamped = std::clamp(insertIndex, 0, static_cast<int>(channels.size()));
+        const auto chName = channel.name;
+        channels.insert(channels.begin() + clamped, std::move(channel));
+        for (auto& pattern : patterns)
+        {
+            auto& rows = pattern.data.getChannels();
+            const auto pos = std::min<std::size_t>(static_cast<std::size_t>(clamped), rows.size());
+            rows.insert(rows.begin() + static_cast<std::ptrdiff_t>(pos), ChannelData { chName });
+        }
+        return clamped;
+    }
+
+    std::shared_ptr<const Sample> findLoadedSampleForFile(const juce::File& file) const noexcept
+    {
+        if (file == juce::File())
+            return {};
+        for (const auto& ch : channels)
+            if (ch.file == file && ch.sample)
+                return ch.sample;
+        return {};
+    }
+
+    void pruneOrphanedInitializedControls(const std::vector<AutomationTarget>& candidateTargets)
+    {
+        for (const auto& target : candidateTargets)
+        {
+            bool stillLinked = false;
+            for (const auto& ch : channels)
+            {
+                if (!ch.automation)
+                    continue;
+                for (const auto& link : ch.automation->targets)
+                {
+                    if (link.target.matchesTarget(target))
+                    {
+                        stillLinked = true;
+                        break;
+                    }
+                }
+                if (stillLinked)
+                    break;
+            }
+            if (!stillLinked)
+                removeInitializedControl(target);
+        }
+    }
+
     bool removeChannel(int channelId)
     {
         const auto found = std::find_if(channels.begin(), channels.end(), [channelId](const auto& ch) { return ch.id == channelId; });
         if (found == channels.end())
             return false;
         const auto index = static_cast<std::size_t>(found - channels.begin());
+        const bool wasAutomation = found->isAutomation();
+        const int oldDest = found->destination;
+        std::vector<AutomationTarget> removedTargets;
+        if (wasAutomation && found->automation)
+        {
+            removedTargets.reserve(found->automation->targets.size());
+            for (const auto& link : found->automation->targets)
+                removedTargets.push_back(link.target);
+        }
         channels.erase(found);
         for (auto& pattern : patterns)
         {
@@ -374,7 +519,21 @@ struct Project
                     && link.target.objectId == channelId;
             });
         }
-        // Invariant #6: preserve initializedControls when removing a channel/automation clip
+        if (wasAutomation)
+        {
+            pruneOrphanedInitializedControls(removedTargets);
+        }
+        else
+        {
+            std::erase_if(initializedControls, [channelId](const auto& entry)
+            {
+                const auto d = entry.target.domain;
+                return (d == AutomationDomain::channel || d == AutomationDomain::sampler
+                        || d == AutomationDomain::hexion || d == AutomationDomain::vst3Instrument)
+                    && entry.target.objectId == channelId;
+            });
+            syncAutoBusName(oldDest);
+        }
         return true;
     }
 

@@ -339,7 +339,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlistToolsButton.setTooltip("Playlist Tools & Last tweaked VST3 parameter automation");
     playlistToolsButton.onClick = [this] { showPlaylistToolsMenu(); };
     addRackAudio.onClick = [this] { chooseRackAudio(); };
-    addRackAudio.setTooltip("Add a reusable audio source for the Playlist");
+    addRackAudio.setTooltip("Add audio to the Channel Rack (playable in Piano Roll)");
     stepParameters.setClickingTogglesState(true);
     stepParameters.setTooltip("Edit the selected instrument's step velocity or pan");
     stepParameters.onClick = [this] { refreshRack(); };
@@ -451,38 +451,34 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         showEditor(Pane::playlist);
         playlist.selectAutomationClip(channelId);
     };
-    rack.onDeleteAutomation = [this](int channelId)
+    rack.onDeleteAutomation = [this](int channelId) { removeChannelById(channelId); };
+    rack.onRemoveChannel = [this](int channelId) { removeChannelById(channelId); };
+    rack.onDuplicateChannel = [this](int channelId) { duplicateChannelById(channelId); };
+    rack.onReplaceChannel = [this](int channelId, const juce::String& payload) { replaceChannelById(channelId, payload); };
+    rack.onOpenInstrument = [this](int channelId) { openInstrumentById(channelId); };
+    rack.onCustomizeChannel = [this](int channelId, const juce::String& name, std::uint32_t colourArgb, std::uint16_t iconId)
     {
-        int idx = -1;
-        for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
-            if (project.channels[static_cast<std::size_t>(i)].id == channelId)
-            {
-                idx = i;
-                break;
-            }
-        if (idx < 0 || !project.channels[static_cast<std::size_t>(idx)].isAutomation())
-            return;
-        const auto name = project.channels[static_cast<std::size_t>(idx)].name;
-        if (automationWindow && editingAutomationChannel == channelId)
-        {
-            automationWindow->finishGesture();
-            automationWindow.reset();
-            editingAutomationChannel = 0;
-        }
-        if (!project.removeChannel(channelId))
-            return;
-        workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
-        channelPicker.clear(juce::dontSendNotification);
-        for (const auto& ch : project.channels)
-            channelPicker.addItem(ch.name, channelPicker.getNumItems() + 1);
-        if (selectedChannel == idx)
-            selectedChannel = project.channels.empty() ? -1 : std::min(idx, static_cast<int>(project.channels.size()) - 1);
-        else if (selectedChannel > idx)
-            --selectedChannel;
-        selectChannel(selectedChannel);
-        publishEdit();
-        setStatus("Deleted automation channel: " + name);
+        customizeChannelById(channelId, name, colourArgb, iconId);
     };
+    rack.onChannelDestinationChanged = [this](int chIdx, int newBus)
+    {
+        if (!juce::isPositiveAndBelow(chIdx, static_cast<int>(project.channels.size())))
+            return;
+        project.setChannelDestination(chIdx, newBus);
+        const auto& ch = project.channels[static_cast<std::size_t>(chIdx)];
+        if (samplerWindow && editingSamplerChannel == ch.id)
+        {
+            samplerWindow->editor().syncFromChannel(ch.name, ch.file, ch.sample, ch.cachedSample,
+                                                    ch.mix, ch.destination, static_cast<int>(project.buses.size()),
+                                                    project.bpm, ch.sampler);
+            samplerWindow->updateTitle(ch.name, ch.destination, project.busDisplayName(ch.destination));
+        }
+        mixer.refresh();
+        refreshRouting();
+        refreshChannel();
+        publishEdit(true);
+    };
+    rack.listReplaceableInstruments = [this] { return listReplaceableInstruments(); };
     rack.onCreateAutomationClip = [this](const AutomationTarget& target) { createAutomationClipForTarget(target); };
     rack.onLinkToAutomationClip = [this](int autoId, const AutomationTarget& target) { linkTargetToAutomationClip(autoId, target); };
     rack.listAutomationClips = [this] { return listAutomationClipSummaries(); };
@@ -523,11 +519,19 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         clearMixerSolo.setEnabled(mixer.soloTracks().any());
         sequencer().publish(project, project.patterns[static_cast<std::size_t>(activePattern)].id, mixer.soloTracks(), projectEpoch);
     };
+    mixer.onBusNameChanged = [this]
+    {
+        refreshRouting();
+        refreshRack();
+        if (samplerWindow && editingSamplerChannel > 0)
+            if (const auto* ch = project.findChannel(editingSamplerChannel))
+                samplerWindow->updateTitle(ch->name, ch->destination, project.busDisplayName(ch->destination));
+    };
     clearMixerSolo.onClick = [this] { mixer.clearSolo(); };
     clearMixerSolo.setEnabled(false);
     mixer.onStatus = playlist.onStatus = [this](const juce::String& message) { setStatus(message); };
-    rack.onImport = browser.onAddSample = [this](const juce::File& file) { importSample(file); };
-    rack.onImportAudio = browser.onAddAudioSource = [this](const juce::File& file) { importAudio(file); };
+    rack.onImport = rack.onImportAudio = browser.onAddSample = [this](const juce::File& file) { importSample(file); };
+    browser.onAddAudioSource = [this](const juce::File& file) { importAudio(file); };
     editorsWorkspace.onAddInstrument = rack.onAddInstrument = browser.onAddInstrument =
         [this](const juce::String& payload) { addBrowserInstrument(payload); };
     browser.onAddEffect = [this](const juce::String& payload) { addBrowserEffect(mixer.selectedBus(), payload); };
@@ -578,6 +582,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         if (project.removeInitializedControl(target))
         {
             publishEdit(true);
+            repaintAllAutomationIndicators();
             setStatus("Removed initialized control: " + target.displayName);
         }
     };
@@ -587,6 +592,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         {
             project.initializedControls.clear();
             publishEdit(true);
+            repaintAllAutomationIndicators();
             setStatus("Cleared all initialized controls.");
         }
     };
@@ -1641,10 +1647,18 @@ void MainContentComponent::showMoveSequenceMenu(juce::Component& anchor)
 
 void MainContentComponent::refreshRouting()
 {
+    const int prevSelected = routing.getSelectedId();
     routing.clear(juce::dontSendNotification);
-    routing.addItem("Master", 1);
+    routing.addItem(project.busDisplayName(0), 1);
     for (int i = 1; i < static_cast<int>(project.buses.size()); ++i)
-        routing.addItem("Insert " + juce::String(i), i + 1);
+    {
+        const auto& bus = project.buses[static_cast<std::size_t>(i)];
+        const auto label = bus.name.isNotEmpty() ? (juce::String(i) + ": " + bus.name)
+                                                 : ("Insert " + juce::String(i));
+        routing.addItem(label, i + 1);
+    }
+    if (prevSelected > 0 && prevSelected <= static_cast<int>(project.buses.size()))
+        routing.setSelectedId(prevSelected, juce::dontSendNotification);
     if (samplerWindow)
         samplerWindow->editor().updateBusCount(static_cast<int>(project.buses.size()));
 }
@@ -1685,7 +1699,7 @@ void MainContentComponent::refreshChannel()
         samplerWindow->editor().syncFromChannel(source.name, source.file, source.sample, source.cachedSample,
                                                 source.mix, source.destination, static_cast<int>(project.buses.size()),
                                                 project.bpm, source.sampler);
-        samplerWindow->updateTitle(source.name, source.destination);
+        samplerWindow->updateTitle(source.name, source.destination, project.busDisplayName(source.destination));
     }
 }
 
@@ -1695,13 +1709,20 @@ void MainContentComponent::updateChannelMix()
         return;
     auto& source = project.channels[static_cast<std::size_t>(selectedChannel)];
     source.mix = { static_cast<float>(gain.getValue()), static_cast<float>(pan.getValue()), mute.getToggleState() };
-    source.destination = std::max(0, routing.getSelectedId() - 1);
+    const int prevDest = source.destination;
+    const int nextDest = std::max(0, routing.getSelectedId() - 1);
+    project.setChannelDestination(selectedChannel, nextDest);
+    if (prevDest != source.destination)
+    {
+        mixer.refresh();
+        refreshRouting();
+    }
     if (samplerWindow && editingSamplerChannel == source.id)
     {
         samplerWindow->editor().syncFromChannel(source.name, source.file, source.sample, source.cachedSample,
                                                 source.mix, source.destination, static_cast<int>(project.buses.size()),
                                                 project.bpm, source.sampler);
-        samplerWindow->updateTitle(source.name, source.destination);
+        samplerWindow->updateTitle(source.name, source.destination, project.busDisplayName(source.destination));
     }
     publishEdit(!controlDragging);
 }
@@ -1979,6 +2000,18 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
     if (inPiano && key == juce::KeyPress::escapeKey)
     {
         piano.clearSelection();
+        return true;
+    }
+    if (activePane == Pane::rack && key == juce::KeyPress(juce::KeyPress::F2Key)
+        && juce::isPositiveAndBelow(selectedChannel, static_cast<int>(project.channels.size())))
+    {
+        const auto& ch = project.channels[static_cast<std::size_t>(selectedChannel)];
+        showChannelCustomizeDialog(this, ch,
+            [safe = SafePointer(this), id = ch.id](juce::String newName, std::uint32_t newCol, std::uint16_t newIcon)
+            {
+                if (safe)
+                    safe->customizeChannelById(id, newName, newCol, newIcon);
+            });
         return true;
     }
     const auto shortcut = normaliseShortcut(key);
@@ -2433,6 +2466,7 @@ void MainContentComponent::openAutomationEditor(int channelId)
             safe->refreshRack();
             safe->playlist.repaint();
             safe->publishEdit(commit);
+            safe->repaintAllAutomationIndicators();
         };
         editor->onLocateTarget = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
         {

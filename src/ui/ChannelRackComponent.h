@@ -59,6 +59,13 @@ public:
     std::function<void(const juce::File&)> onImportAudio;
     std::function<void(const juce::String&)> onAddInstrument;
     std::function<void(int)> onRelinkAudio, onRemoveAudio;
+    std::function<void(int channelId)> onRemoveChannel;
+    std::function<void(int channelId)> onDuplicateChannel;
+    std::function<void(int channelId, const juce::String& payload)> onReplaceChannel;
+    std::function<void(int channelId)> onOpenInstrument;
+    std::function<void(int channelId, const juce::String& name, std::uint32_t colourArgb, std::uint16_t iconId)> onCustomizeChannel;
+    std::function<void(int channelIndex, int newBus)> onChannelDestinationChanged;
+    std::function<std::vector<std::pair<juce::String, juce::String>>()> listReplaceableInstruments;
     std::function<bool()> canEditSequence;
 
     std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
@@ -90,13 +97,15 @@ private:
     int visibleChannelCount() const noexcept;
     int channelAtY(int y) const noexcept;
     bool showsAudioRows() const noexcept { return filter == Filter::all || filter == Filter::audio; }
+    bool isAssetVisibleInAudioRows(const engine::AudioAsset& asset) const noexcept;
+    int visibleAssetCount() const noexcept;
     int audioStartY() const;
     int parameterY() const;
     int channelIndex(int id) const;
     int timelineWidth() const;
     engine::Tick tickAt(int x) const;
     void openPiano(int channel, std::optional<engine::Tick> tick);
-    void showStepActions(int channelId, juce::Component& anchor);
+    void showChannelMenu(int channelId, juce::Component* anchor);
     void showAutomationActions(int channelId, juce::Component& anchor);
     void showAudioActions(int assetId);
     void drawStepParameters(juce::Graphics&) const;
@@ -108,6 +117,7 @@ private:
     engine::Project& project;
     int selectedChannel { 0 };
     int audioDragId {};
+    int samplerDragId {};
     int autoDragId {};
     std::uint64_t interactionRevision {};
     std::optional<SequenceDrag> sequenceDrag;
@@ -120,7 +130,7 @@ private:
     static constexpr int rowHeight = 58;
     static constexpr int parameterHeight = 72;
     static constexpr int labelWidth = 348;
-    static constexpr int nameX = 194;
+    static constexpr int nameX = 184;
     static constexpr int openButtonWidth = 30;
     static constexpr int previewTop = 3;
     static constexpr int previewHeight = rowHeight - 12;

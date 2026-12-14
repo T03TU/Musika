@@ -301,7 +301,7 @@ juce::var samplerData(const SamplerSettings& s)
     });
 }
 
-bool readSampler(const juce::var& v, SamplerSettings& s)
+bool readSampler(const juce::var& v, SamplerSettings& s, int version)
 {
     if (!v.isObject())
         return false;
@@ -450,10 +450,15 @@ bool readSampler(const juce::var& v, SamplerSettings& s)
         const auto maxPoly = integer(mv.getProperty("maxPolyphony", 0), 0, 64);
         const auto portamento = mv.getProperty("portamento", false);
         const auto slideMs = number(mv.getProperty("slideTimeMs", 0.0), 0.0, 2000.0, -1.0);
-        const auto rootNote = integer(mv.getProperty("rootNote", 60), 0, 127);
+        const auto defaultRoot = version >= 12 ? 72 : 60;
+        const auto rootNote = integer(mv.getProperty("rootNote", defaultRoot), 0, 127);
         if (cutGroup < 0 || cutByGroup < 0 || maxPoly < 0 || !portamento.isBool() || slideMs < 0 || rootNote < 0)
             return false;
         s.misc = { cutGroup, cutByGroup, maxPoly, static_cast<bool>(portamento), static_cast<float>(slideMs), rootNote };
+    }
+    else if (version < 12)
+    {
+        s.misc.rootNote = 60;
     }
     return true;
 }
@@ -586,6 +591,18 @@ bool readBuses(const juce::var& array, Project& project, int version)
                 static_cast<bool>(alwaysMeterExt),
                 manualIdcSamples
             };
+        }
+        if (version >= 12)
+        {
+            if (item.hasProperty("name"))
+                bus.name = item.getProperty("name", {}).toString().trim().substring(0, 80);
+            if (item.hasProperty("customName"))
+            {
+                const auto customFlag = item.getProperty("customName", false);
+                if (!customFlag.isBool())
+                    return false;
+                bus.customName = static_cast<bool>(customFlag);
+            }
         }
     }
     std::vector<int> order;
@@ -750,6 +767,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     int version = 2;
     bool usesSamplerSettings = false;
     bool usesAutomation = !state.initializedControls.empty() || !state.autoInitializeControls;
+    bool usesV12 = false;
     for (const auto& channel : state.channels)
     {
         auto entry = object({ { "id", channel.id }, { "file", relativePath(channel.file, parent) }, { "name", channel.name },
@@ -769,6 +787,16 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
         {
             entry.getDynamicObject()->setProperty("sampler", samplerData(channel.sampler));
             usesSamplerSettings = true;
+        }
+        if (channel.colourArgb != 0)
+        {
+            entry.getDynamicObject()->setProperty("colour", static_cast<juce::int64>(channel.colourArgb));
+            usesV12 = true;
+        }
+        if (channel.iconId != 0)
+        {
+            entry.getDynamicObject()->setProperty("icon", static_cast<int>(channel.iconId));
+            usesV12 = true;
         }
         channels.add(entry);
     }
@@ -890,13 +918,23 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
                 { "manualIdcSamples", bus.inputBinding.manualIdcSamples }
             }));
         }
+        if (bus.name.isNotEmpty())
+        {
+            data.getDynamicObject()->setProperty("name", bus.name);
+            usesV12 = true;
+        }
+        if (bus.customName)
+        {
+            data.getDynamicObject()->setProperty("customName", true);
+            usesV12 = true;
+        }
         buses.add(data);
     }
 
     const bool usesMidi = !state.midiRoutes.empty() || !state.midiLinks.empty();
     const bool usesHexion = std::any_of(state.channels.begin(), state.channels.end(),
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::hexion; });
-    const int schemaVersion = usesAutomation ? 11 : usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
+    const int schemaVersion = usesV12 ? 12 : usesAutomation ? 11 : usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
     const auto root = object({ { "schemaVersion", schemaVersion }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
@@ -944,7 +982,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 11);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 12);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
@@ -990,8 +1028,25 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         else if (entry.hasProperty("automation"))
             return invalid;
         if (version >= 10 && entry.hasProperty("sampler")
-            && !readSampler(entry.getProperty("sampler", {}), channel.sampler))
+            && !readSampler(entry.getProperty("sampler", {}), channel.sampler, version))
             return invalid;
+        if (version >= 12)
+        {
+            if (entry.hasProperty("colour"))
+            {
+                const auto col = entry.getProperty("colour", 0);
+                if (!col.isInt() && !col.isInt64())
+                    return invalid;
+                channel.colourArgb = static_cast<std::uint32_t>(static_cast<juce::int64>(col));
+            }
+            if (entry.hasProperty("icon"))
+            {
+                const int iconVal = integer(entry.getProperty("icon", 0), 0, 64);
+                if (iconVal < 0)
+                    return invalid;
+                channel.iconId = static_cast<std::uint16_t>(iconVal);
+            }
+        }
     }
 
     if (version >= 7 && !readMidiAssignments(root, loaded, channelIds))

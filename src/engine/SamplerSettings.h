@@ -145,7 +145,7 @@ struct SamplerMiscSettings
     int maxPolyphony { 0 };
     bool portamento { false };
     float slideTimeMs { 0.0f };
-    int rootNote { 60 };
+    int rootNote { 72 }; // C5 in Piano Roll
 
     bool operator==(const SamplerMiscSettings&) const = default;
 };

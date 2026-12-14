@@ -392,8 +392,10 @@ void MainContentComponent::openSampler(int channelIndex)
                 || (wasOffline && newSampler.stretchMode == StretchMode::resample)
                 || stretchChanged;
 
+            const int chIdx = static_cast<int>(found - channels.begin());
+            const int prevDest = found->destination;
             found->mix = newMix;
-            found->destination = std::clamp(newDest, 0, static_cast<int>(safe->project.buses.size()) - 1);
+            safe->project.setChannelDestination(chIdx, newDest);
             found->sampler = newSampler;
             if (found->file != juce::File())
                 for (auto& clip : safe->project.clips)
@@ -442,8 +444,14 @@ void MainContentComponent::openSampler(int channelIndex)
                 }
             }
             if (safe->samplerWindow && safe->editingSamplerChannel == channelId)
-                safe->samplerWindow->updateTitle(found->name, found->destination);
+                safe->samplerWindow->updateTitle(found->name, found->destination,
+                                                 safe->project.busDisplayName(found->destination));
 
+            if (prevDest != found->destination)
+            {
+                safe->mixer.refresh();
+                safe->refreshRouting();
+            }
             safe->publishEdit(commit);
             safe->refreshChannel();
         };
@@ -478,7 +486,8 @@ void MainContentComponent::openSampler(int channelIndex)
                             found->name, found->file, found->sample, found->cachedSample,
                             found->mix, found->destination, static_cast<int>(safe->project.buses.size()),
                             safe->project.bpm, found->sampler);
-                        safe->samplerWindow->updateTitle(found->name, found->destination);
+                        safe->samplerWindow->updateTitle(found->name, found->destination,
+                                                         safe->project.busDisplayName(found->destination));
                     }
                     safe->publishEdit(true);
                     safe->refreshChannel();
@@ -572,7 +581,7 @@ void MainContentComponent::openSampler(int channelIndex)
             return safe ? safe->sequencer().getAutomatedTargetValue(target) : std::nullopt;
         };
 
-        const juce::String busLabel = channel.destination <= 0 ? "Master" : "Insert " + juce::String(channel.destination);
+        const juce::String busLabel = project.busDisplayName(channel.destination);
         samplerWindow = std::make_unique<ChannelSamplerWindow>(channel.name + " (" + busLabel + ")", std::move(editor));
         samplerWindow->centreAroundComponent(this, samplerWindow->getWidth(), samplerWindow->getHeight());
         samplerWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
@@ -640,7 +649,7 @@ void MainContentComponent::openAudioAssetInSampler(int assetId)
             safe->workingPattern.addChannel(name);
             safe->channelPicker.addItem(name, index + 1);
             safe->selectChannel(index);
-            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio
+            if (safe->rack.getFilter() == ChannelRackComponent::Filter::instruments
                 || safe->rack.getFilter() == ChannelRackComponent::Filter::automation)
                 safe->setRackFilter(ChannelRackComponent::Filter::all);
             safe->publishEdit();
@@ -1183,5 +1192,280 @@ bool MainContentComponent::prepareExportProcessors(Project& offline, double rate
         }
     }
     return true;
+}
+
+void MainContentComponent::openInstrumentById(int channelId)
+{
+    for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+    {
+        if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+        {
+            selectChannel(i);
+            openInstrument();
+            return;
+        }
+    }
+}
+
+void MainContentComponent::closeChannelEditorWindows(int channelId)
+{
+    if (samplerWindow && editingSamplerChannel == channelId)
+    {
+        samplerWindow->editor().finishGesture();
+        samplerWindow.reset();
+        editingSamplerChannel = 0;
+    }
+    if (hexionWindow && editingHexionChannel == channelId)
+    {
+        hexionWindow->editor().finishGesture();
+        hexionWindow.reset();
+        editingHexionChannel = 0;
+    }
+    if (automationWindow && editingAutomationChannel == channelId)
+    {
+        automationWindow->finishGesture();
+        automationWindow.reset();
+        editingAutomationChannel = 0;
+    }
+    for (const auto& ch : project.channels)
+    {
+        if (ch.id == channelId && ch.instrument.runtime && ch.instrument.runtime == editingPlugin)
+        {
+            pluginWindow.reset();
+            editingPlugin.reset();
+            break;
+        }
+    }
+}
+
+std::vector<std::pair<juce::String, juce::String>> MainContentComponent::listReplaceableInstruments() const
+{
+    std::vector<std::pair<juce::String, juce::String>> items;
+    items.emplace_back(basicSynth.name, basicSynth.payload);
+    items.emplace_back(hexionSynth.name, hexionSynth.payload);
+    items.emplace_back("Sampler", "builtin:sampler");
+    for (const auto& desc : pluginManager.getInstruments())
+        items.emplace_back(desc.name + " (VST3)", "vst3:" + desc.createIdentifierString());
+    return items;
+}
+
+void MainContentComponent::removeChannelById(int channelId)
+{
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+        if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+        {
+            idx = i;
+            break;
+        }
+    if (idx < 0)
+        return;
+
+    const auto name = project.channels[static_cast<std::size_t>(idx)].name;
+    closeChannelEditorWindows(channelId);
+    if (cachedFormulaChannelId == channelId)
+    {
+        cachedAutomationFormulas.clear();
+        cachedFormulaChannelId = 0;
+    }
+    if (!project.removeChannel(channelId))
+        return;
+
+    workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
+    channelPicker.clear(juce::dontSendNotification);
+    for (const auto& ch : project.channels)
+        channelPicker.addItem(ch.name, channelPicker.getNumItems() + 1);
+    if (selectedChannel == idx)
+        selectedChannel = project.channels.empty() ? -1 : std::min(idx, static_cast<int>(project.channels.size()) - 1);
+    else if (selectedChannel > idx)
+        --selectedChannel;
+
+    selectChannel(selectedChannel);
+    refreshRouting();
+    mixer.refresh();
+    publishEdit();
+    repaintAllAutomationIndicators();
+    setStatus("Removed " + name + ".");
+}
+
+void MainContentComponent::duplicateChannelById(int channelId)
+{
+    if (project.channels.size() >= maxChannels)
+    {
+        setStatus("This project already has 128 channels.");
+        return;
+    }
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+        if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+        {
+            idx = i;
+            break;
+        }
+    if (idx < 0)
+        return;
+
+    capturePluginState();
+    const auto& src = project.channels[static_cast<std::size_t>(idx)];
+    SamplerChannel clone = src;
+    clone.id = nextId(project.channels);
+    clone.name = (src.name.substring(0, 75) + " (2)").substring(0, 80);
+    clone.diskStream.reset();
+    if (clone.automation)
+        clone.automation->targets.clear();
+    if (clone.instrument.kind == ProcessorKind::vst3)
+    {
+        clone.instrument.runtime.reset();
+        if (!loadProcessor(clone.instrument))
+            return;
+    }
+    else if (clone.instrument.kind == ProcessorKind::hexion)
+    {
+        clone.instrument.runtime.reset();
+        if (!loadProcessor(clone.instrument))
+            return;
+    }
+
+    const int newIdx = project.insertChannelAt(idx + 1, std::move(clone));
+    if (newIdx < 0)
+        return;
+
+    workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
+    channelPicker.clear(juce::dontSendNotification);
+    for (const auto& ch : project.channels)
+        channelPicker.addItem(ch.name, channelPicker.getNumItems() + 1);
+    selectChannel(newIdx);
+    refreshRouting();
+    mixer.refresh();
+    publishEdit();
+    revealRackRow(rack.instrumentRowY(newIdx));
+    setStatus("Duplicated " + src.name + ".");
+}
+
+void MainContentComponent::replaceChannelById(int channelId, const juce::String& payload)
+{
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+        if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+        {
+            idx = i;
+            break;
+        }
+    if (idx < 0 || project.channels[static_cast<std::size_t>(idx)].isAutomation())
+        return;
+
+    ProcessorSlot newSlot;
+    std::shared_ptr<const Sample> newSample;
+    if (payload == "builtin:sampler")
+    {
+        newSlot.kind = ProcessorKind::none;
+        newSlot.name = "Sampler";
+    }
+    else
+    {
+        const auto builtIn = std::find_if(builtInGenerators.begin(), builtInGenerators.end(),
+            [&](const auto& entry) { return payload == entry.payload; });
+        if (builtIn != builtInGenerators.end())
+        {
+            newSlot = builtInSlot(*builtIn);
+            if (newSlot.kind == ProcessorKind::tone)
+                newSample = makeTone();
+        }
+        else if (payload.startsWith("vst3:"))
+        {
+            const auto identifier = payload.fromFirstOccurrenceOf("vst3:", false, false);
+            bool found = false;
+            for (const auto& desc : pluginManager.getInstruments())
+            {
+                if (desc.createIdentifierString() == identifier || desc.name == identifier)
+                {
+                    newSlot = vstSlot(desc);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                setStatus("VST3 instrument not found in the scanned plugin catalog.");
+                return;
+            }
+        }
+        else
+            return;
+
+        if (isHostedInstrument(newSlot.kind) && !loadProcessor(newSlot))
+            return;
+        if (newSlot.runtime)
+            newSlot.state = newSlot.runtime->saveState();
+    }
+
+    closeChannelEditorWindows(channelId);
+    auto& ch = project.channels[static_cast<std::size_t>(idx)];
+    const auto newName = newSlot.name;
+    ch.instrument = std::move(newSlot);
+    ch.file = {};
+    ch.sample = std::move(newSample);
+    ch.cachedSample.reset();
+    ch.diskStream.reset();
+    ch.automation.reset();
+    project.renameChannel(idx, newName);
+
+    workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
+    channelPicker.clear(juce::dontSendNotification);
+    for (const auto& item : project.channels)
+        channelPicker.addItem(item.name, channelPicker.getNumItems() + 1);
+    selectChannel(idx);
+    refreshRouting();
+    mixer.refresh();
+    publishEdit();
+    setStatus("Replaced channel with " + newName + ".");
+}
+
+void MainContentComponent::customizeChannelById(int channelId, const juce::String& name,
+                                                  std::uint32_t colourArgb, std::uint16_t iconId)
+{
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+        if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+        {
+            idx = i;
+            break;
+        }
+    if (idx < 0)
+        return;
+
+    project.renameChannel(idx, name);
+    auto& ch = project.channels[static_cast<std::size_t>(idx)];
+    ch.colourArgb = colourArgb;
+    ch.iconId = iconId;
+    if (ch.isAutomation() && ch.automation && colourArgb != 0)
+        ch.automation->colourArgb = colourArgb;
+
+    if (static_cast<std::size_t>(idx) < workingPattern.getChannels().size())
+        workingPattern.getChannels()[static_cast<std::size_t>(idx)].name = ch.name;
+
+    channelPicker.clear(juce::dontSendNotification);
+    for (const auto& item : project.channels)
+        channelPicker.addItem(item.name, channelPicker.getNumItems() + 1);
+    channelPicker.setSelectedItemIndex(selectedChannel, juce::dontSendNotification);
+
+    if (selectedChannel == idx)
+    {
+        editorsWorkspace.setCaption(Pane::piano, "Piano Roll - " + ch.name);
+        if (editorsWorkspace.isOpen(Pane::piano))
+            editorsWorkspace.resized();
+    }
+    if (samplerWindow && editingSamplerChannel == channelId)
+        samplerWindow->updateTitle(ch.name, ch.destination, project.busDisplayName(ch.destination));
+    if (hexionWindow && editingHexionChannel == channelId)
+        hexionWindow->setName(L"HEXION  \u00b7  " + ch.name);
+    if (automationWindow && editingAutomationChannel == channelId)
+        automationWindow->updateTitle(ch.name);
+
+    refreshRouting();
+    mixer.refresh();
+    publishEdit();
+    refreshChannel();
+    setStatus("Updated " + ch.name + ".");
 }
 }

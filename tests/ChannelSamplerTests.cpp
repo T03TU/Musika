@@ -218,7 +218,7 @@ TEST_CASE("Stage B Sequencer DeclickMode ramps smoothly at sample boundaries", "
         project.channels.front().mix.gain = 1.0f;
         project.channels.front().sampler.startOffset = 0.05f;
         project.channels.front().sampler.declickMode = static_cast<DeclickMode>(m);
-        project.patterns.front().data.getChannels().front().notes.push_back({ 60, 0, ticksPerBar, 1.0f });
+        project.patterns.front().data.getChannels().front().notes.push_back({ 72, 0, ticksPerBar, 1.0f });
 
         Sequencer seq;
         seq.publish(project, 1);
@@ -541,7 +541,7 @@ TEST_CASE("Live pitchKnob and Resample stretch controls bend active playing voic
     project.addChannel("Sine", {}, sine);
     project.channels.front().mix.gain = 1.0f;
     project.channels.front().sampler.pitchRangeSemitones = 12;
-    project.patterns.front().data.getChannels().front().notes.push_back({ 60, 0, ticksPerBar, 1.0f });
+    project.patterns.front().data.getChannels().front().notes.push_back({ 72, 0, ticksPerBar, 1.0f });
 
     Sequencer seq;
     seq.publish(project, 1);
@@ -758,4 +758,73 @@ TEST_CASE("Playlist Audio Clip duration scales with linked Time Stretching and s
     CHECK(openedAsset == 9);
 
     tempDir.deleteRecursively();
+}
+
+TEST_CASE("Audio sampler defaults to C5 (MIDI 72) root note and pitch-shifts across Piano Roll notes", "[sampler]")
+{
+    auto countZeroCrossings = [](const juce::AudioBuffer<float>& buf, int startSample, int numSamples)
+    {
+        int crossings = 0;
+        const float* p = buf.getReadPointer(0);
+        for (int i = startSample + 1; i < startSample + numSamples; ++i)
+            if (p[i - 1] <= 0.0f && p[i] > 0.0f)
+                ++crossings;
+        return crossings;
+    };
+
+    SamplerSettings defaults;
+    CHECK(defaults.misc.rootNote == 72);
+
+    auto sine = makeSineSample(440.0, 44100, 44100.0, 0.6f);
+
+    // C5 (MIDI 72) -> 1.0x original pitch (440 Hz -> ~44 cycles in 100ms)
+    {
+        Project project;
+        project.bpm = 120.0;
+        project.addChannel("Audio808", {}, sine);
+        project.channels.front().mix.gain = 1.0f;
+        project.patterns.front().data.getChannels().front().notes.push_back({ 72, 0, ticksPerBar, 1.0f });
+
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.togglePlay();
+        const auto block = renderSequencer(seq, 4410, 44100.0);
+        const int crossings = countZeroCrossings(block, 0, 4410);
+        CHECK(crossings >= 40);
+        CHECK(crossings <= 48);
+    }
+
+    // C6 (MIDI 84) -> 2.0x pitch (880 Hz -> ~88 cycles in 100ms)
+    {
+        Project project;
+        project.bpm = 120.0;
+        project.addChannel("Audio808", {}, sine);
+        project.channels.front().mix.gain = 1.0f;
+        project.patterns.front().data.getChannels().front().notes.push_back({ 84, 0, ticksPerBar, 1.0f });
+
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.togglePlay();
+        const auto block = renderSequencer(seq, 4410, 44100.0);
+        const int crossings = countZeroCrossings(block, 0, 4410);
+        CHECK(crossings >= 82);
+        CHECK(crossings <= 94);
+    }
+
+    // C4 (MIDI 60) -> 0.5x pitch (220 Hz -> ~22 cycles in 100ms)
+    {
+        Project project;
+        project.bpm = 120.0;
+        project.addChannel("Audio808", {}, sine);
+        project.channels.front().mix.gain = 1.0f;
+        project.patterns.front().data.getChannels().front().notes.push_back({ 60, 0, ticksPerBar, 1.0f });
+
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.togglePlay();
+        const auto block = renderSequencer(seq, 4410, 44100.0);
+        const int crossings = countZeroCrossings(block, 0, 4410);
+        CHECK(crossings >= 19);
+        CHECK(crossings <= 25);
+    }
 }
