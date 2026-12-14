@@ -1,4 +1,5 @@
 #include "BrowserPanel.h"
+#include "AutomationUiHelper.h"
 #include "WorkspaceTheme.h"
 #include <algorithm>
 #include <cmath>
@@ -1328,11 +1329,17 @@ void BrowserPanel::activateNode(const BrowserNode& node)
             if (onAddSample && node.sourceFile.existsAsFile())
                 onAddSample(node.sourceFile);
             return;
+        case PayloadKind::automationClip:
+            if (onOpenAutomationEditor && node.automationChannelId > 0)
+                onOpenAutomationEditor(node.automationChannelId);
+            return;
         case PayloadKind::none:
             break;
     }
 
-    if (node.channelId > 0 && onSelectChannel)
+    if (node.kind == NodeKind::midiRouteItem && node.automationChannelId > 0 && onOpenAutomationEditor)
+        onOpenAutomationEditor(node.automationChannelId);
+    else if (node.channelId > 0 && onSelectChannel)
         onSelectChannel(node.channelId);
     else if (node.busIndex >= 0 && node.effectSlot >= 0 && onOpenEffect)
         onOpenEffect(node.busIndex, node.effectSlot);
@@ -1348,7 +1355,22 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
     if (node != nullptr)
     {
         const auto nodeCopy = *node;
-        if (nodeCopy.kind == NodeKind::audioSample && nodeCopy.sourceFile.existsAsFile())
+        std::vector<std::pair<int, juce::String>> autoClips;
+        if (nodeCopy.kind == NodeKind::automatableParam && nodeCopy.automationTarget.has_value())
+        {
+            autoClips = listAutomationClips ? listAutomationClips() : std::vector<std::pair<int, juce::String>> {};
+            addAutomationMenuItems(menu, autoClips, 30, 1000);
+        }
+        else if (nodeCopy.kind == NodeKind::initializedControl && nodeCopy.automationTarget.has_value())
+        {
+            menu.addItem(31, "Delete initialized control");
+            menu.addItem(32, "Clear all initialized controls");
+        }
+        else if (nodeCopy.automationChannelId > 0)
+        {
+            menu.addItem(33, "Open Automation Clip Editor...");
+        }
+        else if (nodeCopy.kind == NodeKind::audioSample && nodeCopy.sourceFile.existsAsFile())
         {
             menu.addItem(1, "Preview sample");
             if (previewTransport.isPlaying())
@@ -1400,10 +1422,16 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
         menu.addItem(21, "Rescan library");
 
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
-            [safe, nodeCopy](int choice)
+            [safe, nodeCopy, autoClips](int choice)
             {
                 if (!safe || choice == 0)
                     return;
+                if (nodeCopy.kind == NodeKind::automatableParam && nodeCopy.automationTarget.has_value()
+                    && handleAutomationMenuChoice(choice, *nodeCopy.automationTarget, autoClips,
+                                                  safe->onCreateAutomationClip, safe->onLinkToAutomationClip, 30, 1000))
+                {
+                    return;
+                }
                 switch (choice)
                 {
                     case 1: safe->previewSample(nodeCopy.sourceFile, 0.0); break;
@@ -1433,6 +1461,18 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
                     case 21:
                         safe->directoryManager.rescanAll();
                         safe->refreshList();
+                        break;
+                    case 31:
+                        if (safe->onDeleteInitializedControl && nodeCopy.automationTarget.has_value())
+                            safe->onDeleteInitializedControl(*nodeCopy.automationTarget);
+                        break;
+                    case 32:
+                        if (safe->onClearInitializedControls)
+                            safe->onClearInitializedControls();
+                        break;
+                    case 33:
+                        if (safe->onOpenAutomationEditor && nodeCopy.automationChannelId > 0)
+                            safe->onOpenAutomationEditor(nodeCopy.automationChannelId);
                         break;
                     default: break;
                 }

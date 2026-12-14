@@ -69,6 +69,12 @@ public:
     std::function<void(int, int)> onOpenEffect;
     std::function<void(std::uint64_t)> onRestoreHistory;
     std::function<void()> onLibraryChanged;
+    std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
+    std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
+    std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
+    std::function<void(int channelId)> onOpenAutomationEditor;
+    std::function<void(const engine::AutomationTarget&)> onDeleteInitializedControl;
+    std::function<void()> onClearInitializedControls;
 
 private:
     class MicroScrollRail;

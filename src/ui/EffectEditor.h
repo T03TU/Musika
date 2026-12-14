@@ -1,7 +1,11 @@
 #pragma once
 
 #include "../engine/EffectParameters.h"
+#include "AutomationUiHelper.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace musika::ui
 {
@@ -19,15 +23,26 @@ public:
     EffectEditor(engine::ProcessorKind, const juce::String& name, const juce::String& channel, State);
     ~EffectEditor() override;
     void paint(juce::Graphics&) override;
+    void paintOverChildren(juce::Graphics&) override;
     void resized() override;
     void lookAndFeelChanged() override;
     void finishGesture();
     bool isEditing() const noexcept { return dragging; }
+
+    void setTargetContext(int busIndex, int slotIndex);
+    void animateTarget(const engine::AutomationTarget&);
+    void repaintAutomationIndicators();
+
     std::function<std::optional<State>()> readState;
     std::function<void(const State&, bool commit)> onEdit;
+    std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
+    std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
+    std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
+    std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
 
 private:
     class Display;
+    struct RightClickHook;
     struct Control
     {
         juce::Label label;
@@ -35,6 +50,8 @@ private:
         juce::ComboBox choices;
     };
 
+    std::optional<engine::AutomationTarget> targetForParam(int paramIndex, const juce::String& label) const;
+    void attachAutoHook(juce::Component& comp, int paramIndex, const juce::String& label);
     void timerCallback() override;
     void updateControls();
     void setParameters(engine::EffectParameters);
@@ -51,6 +68,10 @@ private:
     std::vector<std::unique_ptr<Control>> controls;
     Control mix;
     std::unique_ptr<Display> display;
+    std::vector<std::pair<juce::Component*, std::unique_ptr<RightClickHook>>> autoHooks;
+    int targetBusIndex { -1 };
+    int targetSlotIndex { -1 };
+    AutomationFlashState flashState;
     bool dragging {}, changed {};
 };
 

@@ -122,7 +122,10 @@ juce::var processorData(const ProcessorSlot& slot)
 
 bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, int version)
 {
-    const auto lastKind = version >= 8 ? ProcessorKind::hexion : version >= 4 ? ProcessorKind::equalizer : ProcessorKind::vst3;
+    const auto lastKind = version >= 11 ? ProcessorKind::automation
+        : version >= 8 ? ProcessorKind::hexion
+        : version >= 4 ? ProcessorKind::equalizer
+        : ProcessorKind::vst3;
     const auto kind = integer(item.getProperty("kind", {}), 1, static_cast<int>(lastKind));
     const auto amount = number(item.getProperty("amount", {}), 0, 1, -1);
     const auto mix = number(item.getProperty("mix", {}), 0, 1, -1);
@@ -130,7 +133,9 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, 
     if (kind < 1 || amount < 0 || mix < 0 || !bypass.isBool())
         return false;
     slot.kind = static_cast<ProcessorKind>(kind);
-    if (slot.kind != ProcessorKind::vst3 && instrument != (slot.kind == ProcessorKind::tone || slot.kind == ProcessorKind::hexion))
+    if (slot.kind != ProcessorKind::vst3
+        && instrument != (slot.kind == ProcessorKind::tone || slot.kind == ProcessorKind::hexion
+                          || slot.kind == ProcessorKind::automation))
         return false;
     slot.name = item.getProperty("name", {}).toString().substring(0, 200);
     slot.description = item.getProperty("description", {}).toString();
@@ -671,6 +676,16 @@ bool readArrangement(const juce::var& root, const juce::File& parent, Project& p
                 || toBeats(clip.start) + project.clipBeats(clip) > toBeats(timelineLimit) + 1.0e-9)
                 return false;
         }
+        else if (version >= 11 && kind == "automation")
+        {
+            clip.automationChannelId = integer(item.getProperty("automationChannelId", {}), 1, maxId);
+            if (project.findAutomationChannel(clip.automationChannelId) == nullptr)
+                return false;
+            clip.automationStart = integer(item.getProperty("automationStart", 0), 0, timelineLimit - 1);
+            clip.automationLength = integer(item.getProperty("automationLength", {}), 1, timelineLimit);
+            if (clip.automationStart < 0 || clip.automationLength < 1 || clip.start + clip.automationLength > timelineLimit)
+                return false;
+        }
         else
             return false;
 
@@ -734,6 +749,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     const auto parent = file.getParentDirectory();
     int version = 2;
     bool usesSamplerSettings = false;
+    bool usesAutomation = !state.initializedControls.empty() || !state.autoInitializeControls;
     for (const auto& channel : state.channels)
     {
         auto entry = object({ { "id", channel.id }, { "file", relativePath(channel.file, parent) }, { "name", channel.name },
@@ -743,6 +759,11 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
         {
             entry.getDynamicObject()->setProperty("instrument", processorData(channel.instrument));
             version = 3;
+        }
+        if (channel.isAutomation())
+        {
+            entry.getDynamicObject()->setProperty("automation", encodeAutomationClipData(*channel.automation));
+            usesAutomation = true;
         }
         if (!channel.sampler.isDefault())
         {
@@ -790,8 +811,9 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     }
     for (const auto& clip : state.clips)
     {
+        const char* kindStr = clip.isAudio() ? "audio" : clip.isAutomation() ? "automation" : "pattern";
         auto entry = object({ { "id", clip.id }, { "lane", clip.lane }, { "start", clip.start },
-                              { "kind", clip.isAudio() ? "audio" : "pattern" } });
+                              { "kind", kindStr } });
         auto& details = *entry.getDynamicObject();
         if (clip.isAudio())
         {
@@ -803,6 +825,13 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
             details.setProperty("fadeInOffset", clip.fadeInOffset);
             details.setProperty("fadeOutOffset", clip.fadeOutOffset);
             details.setProperty("destination", clip.destination);
+        }
+        else if (clip.isAutomation())
+        {
+            details.setProperty("automationChannelId", clip.automationChannelId);
+            details.setProperty("automationStart", clip.automationStart);
+            details.setProperty("automationLength", clip.automationLength);
+            usesAutomation = true;
         }
         else
             details.setProperty("patternId", clip.patternId);
@@ -867,7 +896,7 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
     const bool usesMidi = !state.midiRoutes.empty() || !state.midiLinks.empty();
     const bool usesHexion = std::any_of(state.channels.begin(), state.channels.end(),
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::hexion; });
-    const int schemaVersion = usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
+    const int schemaVersion = usesAutomation ? 11 : usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
     const auto root = object({ { "schemaVersion", schemaVersion }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
@@ -881,6 +910,25 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
                 { "cc", link.control.number }, { "parameter", static_cast<int>(link.parameter) }, { "target", link.target } }));
         root.getDynamicObject()->setProperty("midiRoutes", routes);
         root.getDynamicObject()->setProperty("midiLinks", links);
+    }
+    if (usesAutomation)
+    {
+        root.getDynamicObject()->setProperty("autoInitializeControls", state.autoInitializeControls);
+        Array icArray;
+        for (const auto& ic : state.initializedControls)
+        {
+            auto tObj = object({
+                { "domain", static_cast<int>(ic.target.domain) },
+                { "objectId", ic.target.objectId },
+                { "slotIndex", ic.target.slotIndex },
+                { "paramIndex", ic.target.paramIndex },
+                { "auxIndex", ic.target.auxIndex }
+            });
+            if (ic.target.displayName.isNotEmpty())
+                tObj.getDynamicObject()->setProperty("displayName", ic.target.displayName);
+            icArray.add(object({ { "target", tObj }, { "normalizedValue", ic.normalizedValue } }));
+        }
+        root.getDynamicObject()->setProperty("initializedControls", icArray);
     }
     juce::TemporaryFile temporary(file);
     if (!temporary.getFile().replaceWithText(juce::JSON::toString(root)) || !temporary.overwriteTargetFileWithTemporary())
@@ -896,7 +944,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 10);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, 11);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
@@ -920,12 +968,26 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         channel.id = id;
         channel.name = entry.getProperty("name", "Channel").toString();
         channel.file = legacy ? juce::File() : resolvePath(entry.getProperty("file", {}), parent);
-        channel.mix.muted = static_cast<bool>(entry.getProperty("muted", false));
+        const auto muted = entry.getProperty("muted", false);
+        if (!muted.isBool())
+            return invalid;
+        channel.mix.muted = static_cast<bool>(muted);
         channel.mix.gain = static_cast<float>(number(entry.getProperty("volume", {}), 0, 1.25, 0.8));
         channel.mix.pan = static_cast<float>(number(entry.getProperty("pan", {}), -1, 1, 0));
         channel.destination = integer(entry.getProperty("mixerTrack", {}), 0, static_cast<int>(loaded.buses.size()) - 1, 0);
         if (version >= 3 && entry.hasProperty("instrument")
             && !readProcessor(entry.getProperty("instrument", {}), channel.instrument, true, version))
+            return invalid;
+        if (channel.instrument.kind == ProcessorKind::automation)
+        {
+            if (version < 11 || !entry.hasProperty("automation"))
+                return invalid;
+            AutomationClipData autoData;
+            if (!decodeAutomationClipData(entry.getProperty("automation", {}), autoData))
+                return invalid;
+            channel.automation = std::move(autoData);
+        }
+        else if (entry.hasProperty("automation"))
             return invalid;
         if (version >= 10 && entry.hasProperty("sampler")
             && !readSampler(entry.getProperty("sampler", {}), channel.sampler))
@@ -983,6 +1045,49 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         }
         if (!readArrangement(root, parent, loaded, version))
             return invalid;
+    }
+
+    if (version >= 11)
+    {
+        if (root.hasProperty("autoInitializeControls"))
+        {
+            const auto flag = root.getProperty("autoInitializeControls", true);
+            if (!flag.isBool())
+                return invalid;
+            loaded.autoInitializeControls = static_cast<bool>(flag);
+        }
+        if (root.hasProperty("initializedControls"))
+        {
+            const auto icVar = root.getProperty("initializedControls", {});
+            if (!icVar.isArray() || icVar.size() > maxInitializedControls)
+                return invalid;
+            for (const auto& item : *icVar.getArray())
+            {
+                if (!item.isObject())
+                    return invalid;
+                const auto tVar = item.getProperty("target", {});
+                if (!tVar.isObject())
+                    return invalid;
+                const int domainInt = integer(tVar.getProperty("domain", {}), 0, static_cast<int>(AutomationDomain::transportBpm));
+                const int objectId = integer(tVar.getProperty("objectId", 0), -1, maxId, -2);
+                const int slotIndex = integer(tVar.getProperty("slotIndex", -1), -1, maxEffects - 1, -2);
+                const int paramIndex = integer(tVar.getProperty("paramIndex", 0), 0, 100000);
+                const int auxIndex = integer(tVar.getProperty("auxIndex", -1), -1, maxBusCount, -2);
+                const double normVal = number(item.getProperty("normalizedValue", {}), 0.0, 1.0, -1.0);
+                if (domainInt < 0 || objectId < -1 || slotIndex < -1 || paramIndex < 0 || auxIndex < -1 || normVal < 0.0)
+                    return invalid;
+                const auto domain = static_cast<AutomationDomain>(domainInt);
+                if ((domain == AutomationDomain::busEffect || domain == AutomationDomain::vst3Effect)
+                    && (slotIndex < 0 || slotIndex >= maxEffects))
+                    return invalid;
+                AutomationTarget t {
+                    static_cast<AutomationDomain>(domainInt),
+                    objectId, slotIndex, paramIndex, auxIndex,
+                    tVar.getProperty("displayName", {}).toString().substring(0, 200)
+                };
+                loaded.initializedControls.push_back({ std::move(t), normVal });
+            }
+        }
     }
 
     for (auto& channel : loaded.channels)

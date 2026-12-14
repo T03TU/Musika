@@ -5,10 +5,22 @@
 #include "Metronome.h"
 #include <atomic>
 #include <bitset>
+#include <optional>
+
+namespace musika::plugins { class HostedProcessor; }
 
 namespace musika::engine
 {
 struct AudioRecorderSession;
+
+struct AutomationTelemetry
+{
+    double raw {};
+    double lfo {};
+    double combined {};
+    double scaled {};
+    bool active {};
+};
 
 enum class PlaybackTrackingMode : std::uint8_t
 {
@@ -61,12 +73,95 @@ struct PlaybackAudioClip
     SamplerSettings sampler {};
     MixSettings samplerMix { 1.0f, 0.0f, false };
     bool hasSampler { false };
+    int samplerChannelIdx { -1 };
     double sourceAssetFrames { 0.0 };
     double sourceAssetRate { 0.0 };
 };
 
 struct PlaybackSnapshot
 {
+    struct ResolvedAutomationTarget
+    {
+        AutomationDomain domain {};
+        int objectId {};
+        int slotIndex { -1 };
+        int paramIndex {};
+        int auxIndex { -1 };
+
+        double minValue { 0.0 };
+        double maxValue { 1.0 };
+        bool logarithmic { false };
+        bool discrete { false };
+
+        int channelIdx { -1 };
+        int busIdx { -1 };
+        int sendIdx { -1 };
+        int audibleSendIdx { -1 };
+        int effectIdx { -1 };
+        int audioClipIdx { -1 };
+        int hexionScratchIdx { -1 };
+        plugins::HostedProcessor* vstRuntime { nullptr };
+        int trackedSlotIdx { -1 };
+        bool resolved { false };
+    };
+
+    struct PlaybackAutomationLink
+    {
+        ResolvedAutomationTarget target;
+        AutomationFormulaBytecode formula;
+        float smoothingMs { 10.0f };
+    };
+
+    struct PlaybackAutomationChannel
+    {
+        int channelId {};
+        std::size_t channelIndex {};
+        bool muted { false };
+        AutomationClipData data;
+        std::vector<PlaybackAutomationLink> links;
+    };
+
+    struct PlaybackAutomationClip
+    {
+        int clipId {};
+        std::size_t autoChannelIdx {};
+        double startBeat {};
+        double endBeat {};
+        Tick sourceStartTicks {};
+        Tick lengthTicks {};
+    };
+
+    struct PlaybackInitializedControl
+    {
+        ResolvedAutomationTarget target;
+        double normalizedValue {};
+    };
+
+    struct HexionScratch
+    {
+        std::shared_ptr<const hexion::Patch> baseline;
+        std::shared_ptr<hexion::Patch> working;
+        std::uint64_t baseRevision {};
+        float volume { 1.0f };
+        float pan { 0.0f };
+        float pitchSemi { 0.0f };
+        float lastChorusWet { -1.0f };
+        std::array<float, 3> lastDelayWet { -1.0f, -1.0f, -1.0f };
+        std::array<float, 3> lastDelayFb { -1.0f, -1.0f, -1.0f };
+        float lastRoomWet { -1.0f };
+    };
+
+    struct TrackedTargetKey
+    {
+        AutomationDomain domain {};
+        int objectId {};
+        int slotIndex { -1 };
+        int paramIndex {};
+        int auxIndex { -1 };
+
+        bool operator==(const TrackedTargetKey&) const = default;
+    };
+
     PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t mixerGeneration);
 
     double bpm;
@@ -83,11 +178,30 @@ struct PlaybackSnapshot
     std::array<std::vector<Send>, maxBusCount> audibleSends;
     SoloTracks directInputs, activeBuses, hasInternalInput;
     std::uint64_t mixerGeneration;
+
+    // Pre-allocated automation & working scratch state (no audio-thread allocations)
+    double workingBpm {};
+    std::vector<PlaybackChannel> workingChannels;
+    std::vector<Bus> workingBuses;
+    std::array<std::vector<Send>, maxBusCount> workingAudibleSends;
+    std::vector<MixSettings> baselineAudioClipMix;
+    std::vector<MixSettings> workingAudioClipMix;
+    std::vector<HexionScratch> workingHexion;
+    std::vector<int> channelToHexionIdx;
+    std::vector<int> channelToAutoIdx;
+    std::vector<PlaybackAutomationChannel> automationChannels;
+    std::vector<PlaybackAutomationClip> automationClips;
+    std::vector<PlaybackInitializedControl> initializedControls;
+    std::vector<TrackedTargetKey> trackedTargets;
+    std::vector<ResolvedAutomationTarget> resolvedTrackedTargets;
+    bool hasAutomation { false };
 };
 
 class Sequencer
 {
 public:
+    static constexpr std::size_t maxTrackedAutomationTargets = 512;
+
     Sequencer();
     ~Sequencer();
     void publish(const Project& project, int activePatternId, SoloTracks solo = {}, std::uint64_t mixerGeneration = 0);
@@ -121,6 +235,8 @@ public:
     StereoPeak stereoMeter(int bus) const noexcept;
     StereoPeak extStereoMeter(int bus) const noexcept;
     unsigned underrunCount() const noexcept { return underruns.load(std::memory_order_relaxed); }
+    AutomationTelemetry getAutomationTelemetry(int channelId) const noexcept;
+    std::optional<double> getAutomatedTargetValue(const AutomationTarget& target) const noexcept;
 
 private:
     struct Voice
@@ -184,13 +300,17 @@ private:
     void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
     bool initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
                           int pitch, float velocity, float notePan, double durationBeats,
-                          double elapsedBeats, double sampleRate, float startOffsetOverride) noexcept;
+                          double elapsedBeats, double sampleRate, float startOffsetOverride,
+                          double hostBpm) noexcept;
     double computeSamplerIncrement(const Voice& voice, const PlaybackChannel& ch,
                                    double hostSampleRate, double hostBpm) const noexcept;
     void applySamplerChoke(std::size_t channelIndex, int cutGroup, int maxPolyphony, double sampleRate) noexcept;
     void triggerMetronomeVoice(const Sample& sample, double sampleRate, bool downbeat) noexcept;
     void handleLive(const LiveMidiEvent&, double sampleRate) noexcept;
     void releaseLive(LiveVoice&) noexcept;
+    void evaluateAutomationSubBlock(int count, double sampleRate, bool song, bool playing,
+                                    bool inPrecountState, double nudge) noexcept;
+    void syncAutomationSnapshotAtomics() noexcept;
     std::uint32_t nextHexionNote() noexcept;
 
     static constexpr unsigned playingBit = 1;
@@ -256,5 +376,28 @@ private:
     double precountNextClickBeat {};
     int precountSubBeat {};
     bool wasMetroEnabled {};
+
+    struct AtomicAutomationTelemetry
+    {
+        std::atomic<int> channelId { 0 };
+        std::atomic<double> raw { 0.0 };
+        std::atomic<double> lfo { 0.0 };
+        std::atomic<double> combined { 0.0 };
+        std::atomic<double> scaled { 0.0 };
+        std::atomic<bool> active { false };
+    };
+    struct AtomicAutomatedTarget
+    {
+        std::atomic<bool> valid { false };
+        std::atomic<int> domain { 0 };
+        std::atomic<int> objectId { 0 };
+        std::atomic<int> slotIndex { -1 };
+        std::atomic<int> paramIndex { 0 };
+        std::atomic<int> auxIndex { -1 };
+        std::atomic<double> normalizedValue { 0.0 };
+        std::atomic<bool> active { false };
+    };
+    std::array<AtomicAutomationTelemetry, maxChannels> automationTelemetry {};
+    std::array<AtomicAutomatedTarget, maxTrackedAutomationTargets> automatedTargets {};
 };
 }

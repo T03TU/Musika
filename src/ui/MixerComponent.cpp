@@ -71,7 +71,16 @@ void configureFader(juce::Slider& slider)
     };
     slider.setDoubleClickReturnValue(true, 1.0);
 }
-}
+struct RightClickAutoHook final : juce::MouseListener
+{
+    std::function<void(juce::Component&)> onPopup;
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onPopup && e.eventComponent != nullptr)
+            onPopup(*e.eventComponent);
+    }
+};
+} // namespace
 
 struct MixerComponent::Strip final : juce::Component
 {
@@ -137,6 +146,31 @@ struct MixerComponent::Strip final : juce::Component
             addAndMakeVisible(*control);
         arm.setVisible(index != 0);
         solo.setVisible(index != 0);
+
+        auto attachAuto = [this](juce::Component& comp, int paramIdx, const juce::String& label)
+        {
+            auto listener = std::make_unique<RightClickAutoHook>();
+            listener->onPopup = [this, paramIdx, label](juce::Component& anchor)
+            {
+                const engine::AutomationTarget target { engine::AutomationDomain::bus, index, -1, paramIdx, -1,
+                                                        busName(index) + ": " + label };
+                showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
+                                         owner.onLinkToAutomationClip, owner.listAutomationClips);
+            };
+            comp.addMouseListener(listener.get(), false);
+            autoHooks.emplace_back(&comp, std::move(listener));
+        };
+        attachAuto(gain, engine::AutomationParam::busGain, "Volume");
+        attachAuto(pan, engine::AutomationParam::busPan, "Pan");
+        attachAuto(mute, engine::AutomationParam::busMute, "Mute");
+    }
+
+    ~Strip() override
+    {
+        for (auto& [comp, hook] : autoHooks)
+            if (comp != nullptr)
+                comp->removeMouseListener(hook.get());
+        autoHooks.clear();
     }
 
     bool setMix(float MixSettings::*field, float value)
@@ -260,6 +294,25 @@ struct MixerComponent::Strip final : juce::Component
         g.drawText(levelText(held), meter.withTrimmedTop(meter.getHeight() - 15), juce::Justification::centred);
     }
 
+    void paintOverChildren(juce::Graphics& g) override
+    {
+        if (!owner.queryAutomatedValue && !owner.flashState.target.has_value())
+            return;
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        const engine::AutomationTarget tGain { engine::AutomationDomain::bus, index, -1, engine::AutomationParam::busGain, -1 };
+        const engine::AutomationTarget tPan  { engine::AutomationDomain::bus, index, -1, engine::AutomationParam::busPan, -1 };
+        const engine::AutomationTarget tMute { engine::AutomationDomain::bus, index, -1, engine::AutomationParam::busMute, -1 };
+        const auto vGain = owner.queryAutomatedValue ? owner.queryAutomatedValue(tGain) : std::nullopt;
+        const auto vPan  = owner.queryAutomatedValue ? owner.queryAutomatedValue(tPan)  : std::nullopt;
+        const auto vMute = owner.queryAutomatedValue ? owner.queryAutomatedValue(tMute) : std::nullopt;
+
+        paintLinearAutomationIndicator(g, gain.getBounds().toFloat().withTrimmedBottom(22.0f), true, vGain,
+                                       owner.flashState.isActiveFor(tGain, nowMs));
+        paintLinearAutomationIndicator(g, pan.getBounds().toFloat().withTrimmedRight(36.0f), false, vPan,
+                                       owner.flashState.isActiveFor(tPan, nowMs));
+        paintToggleAutomationIndicator(g, mute.getBounds().toFloat(), vMute, owner.flashState.isActiveFor(tMute, nowMs));
+    }
+
     MixerComponent& owner;
     int index;
     juce::TextButton name, route;
@@ -269,13 +322,21 @@ struct MixerComponent::Strip final : juce::Component
     juce::Rectangle<int> meter, inBadge;
     std::array<float, 2> hold {};
     std::array<double, 2> holdUntil {};
+    std::vector<std::pair<juce::Component*, std::unique_ptr<RightClickAutoHook>>> autoHooks;
 };
 
 struct MixerComponent::Inspector final : juce::Component
 {
     enum class Page { effects, track, routing };
 
-    Inspector(MixerComponent& parent) : owner(parent)
+    struct ContentPane final : juce::Component
+    {
+        explicit ContentPane(Inspector& ownerInsp) : insp(ownerInsp) {}
+        void paintOverChildren(juce::Graphics& g) override { insp.paintContentAutomation(g); }
+        Inspector& insp;
+    };
+
+    Inspector(MixerComponent& parent) : owner(parent), content(*this)
     {
         addAndMakeVisible(view);
         view.setViewedComponent(&content, false);
@@ -480,10 +541,95 @@ struct MixerComponent::Inspector final : juce::Component
             };
             for (auto* control : std::initializer_list<juce::Component*> { &row.name, &row.bypass, &row.mix, &row.detector })
                 content.addChildComponent(*control);
+
+            auto attachSlotAuto = [this, i](juce::Component& comp, int paramIdx, const juce::String& label)
+            {
+                auto listener = std::make_unique<RightClickAutoHook>();
+                listener->onPopup = [this, i, paramIdx, label](juce::Component& anchor)
+                {
+                    if (i >= settings().effects.size())
+                        return;
+                    const engine::AutomationTarget target { engine::AutomationDomain::busEffect, owner.selected,
+                                                            static_cast<int>(i), paramIdx, -1,
+                                                            busName(owner.selected) + " FX " + juce::String(static_cast<int>(i + 1)) + ": " + label };
+                    showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
+                                             owner.onLinkToAutomationClip, owner.listAutomationClips);
+                };
+                comp.addMouseListener(listener.get(), false);
+                autoHooks.emplace_back(&comp, std::move(listener));
+            };
+            attachSlotAuto(row.mix, engine::AutomationParam::fxMix, "Mix");
+            attachSlotAuto(row.bypass, engine::AutomationParam::fxBypass, "Bypass");
         }
+
+        auto attachBusSliderAuto = [this](juce::Component& comp, int paramIdx, const juce::String& label)
+        {
+            auto listener = std::make_unique<RightClickAutoHook>();
+            listener->onPopup = [this, paramIdx, label](juce::Component& anchor)
+            {
+                const engine::AutomationTarget target { engine::AutomationDomain::bus, owner.selected, -1, paramIdx, -1,
+                                                        busName(owner.selected) + ": " + label };
+                showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
+                                         owner.onLinkToAutomationClip, owner.listAutomationClips);
+            };
+            comp.addMouseListener(listener.get(), false);
+            autoHooks.emplace_back(&comp, std::move(listener));
+        };
+        attachBusSliderAuto(width, engine::AutomationParam::busStereoWidth, "Stereo width");
+        for (std::size_t i = 0; i < eqSliders.size(); ++i)
+            attachBusSliderAuto(eqSliders[i], engine::AutomationParam::busEqBase + static_cast<int>(i),
+                                "EQ " + juce::String(bandNames[i / 3]) + " " + specs[i].name);
     }
 
-    ~Inspector() override { view.setViewedComponent(nullptr, false); }
+    ~Inspector() override
+    {
+        for (auto& [comp, hook] : routeHooks)
+            if (comp != nullptr)
+                comp->removeMouseListener(hook.get());
+        routeHooks.clear();
+        for (auto& [comp, hook] : autoHooks)
+            if (comp != nullptr)
+                comp->removeMouseListener(hook.get());
+        autoHooks.clear();
+        view.setViewedComponent(nullptr, false);
+    }
+
+    void paintContentAutomation(juce::Graphics& g) const
+    {
+        if (!owner.queryAutomatedValue && !owner.flashState.target.has_value())
+            return;
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        const auto checkSlider = [&](const juce::Slider& s, const engine::AutomationTarget& t, int textW)
+        {
+            if (!s.isVisible())
+                return;
+            const auto v = owner.queryAutomatedValue ? owner.queryAutomatedValue(t) : std::nullopt;
+            paintLinearAutomationIndicator(g, s.getBounds().toFloat().withTrimmedRight(static_cast<float>(textW)),
+                                           false, v, owner.flashState.isActiveFor(t, nowMs));
+        };
+
+        if (page == Page::track)
+        {
+            checkSlider(width, { engine::AutomationDomain::bus, owner.selected, -1, engine::AutomationParam::busStereoWidth, -1 }, 60);
+            for (std::size_t i = 0; i < eqSliders.size(); ++i)
+                checkSlider(eqSliders[i], { engine::AutomationDomain::bus, owner.selected, -1,
+                                            engine::AutomationParam::busEqBase + static_cast<int>(i), -1 }, 76);
+        }
+        else if (page == Page::effects)
+        {
+            const auto slotCount = settings().effects.size();
+            for (std::size_t i = 0; i < rows.size() && i < slotCount; ++i)
+            {
+                checkSlider(rows[i].mix, { engine::AutomationDomain::busEffect, owner.selected,
+                                           static_cast<int>(i), engine::AutomationParam::fxMix, -1 }, 54);
+                const engine::AutomationTarget tByp { engine::AutomationDomain::busEffect, owner.selected,
+                                                      static_cast<int>(i), engine::AutomationParam::fxBypass, -1 };
+                const auto vByp = owner.queryAutomatedValue ? owner.queryAutomatedValue(tByp) : std::nullopt;
+                paintToggleAutomationIndicator(g, rows[i].bypass.getBounds().toFloat(), vByp,
+                                               owner.flashState.isActiveFor(tByp, nowMs));
+            }
+        }
+    }
 
     Bus& settings() const { return owner.project.buses[static_cast<std::size_t>(owner.selected)]; }
 
@@ -618,13 +764,31 @@ struct MixerComponent::Inspector final : juce::Component
     void syncRoutes()
     {
         auto previous = destination.getSelectedId();
+        for (auto& [comp, hook] : routeHooks)
+            if (comp != nullptr)
+                comp->removeMouseListener(hook.get());
+        routeHooks.clear();
         destination.clear(noNotify);
         routesIn.clear();
         routesOut.clear();
-        const auto add = [this](auto& rowsForDirection, int source, int target, const juce::String& text)
+        const auto add = [this](auto& rowsForDirection, int source, int target, const juce::String& text, bool isOutboundAudio)
         {
             auto& button = *rowsForDirection.emplace_back(std::make_unique<juce::TextButton>(text));
             button.onClick = [this, source, target, &button] { owner.showRoutes(source, target, button); };
+            if (isOutboundAudio)
+            {
+                auto hook = std::make_unique<RightClickAutoHook>();
+                hook->onPopup = [this, source, target](juce::Component& anchor)
+                {
+                    const engine::AutomationTarget autoTarget { engine::AutomationDomain::bus, source, -1,
+                                                                engine::AutomationParam::busSendGain, target,
+                                                                busName(source) + ": Send to " + busName(target) };
+                    showTargetAutomationMenu(owner, anchor, autoTarget, owner.onCreateAutomationClip,
+                                             owner.onLinkToAutomationClip, owner.listAutomationClips);
+                };
+                button.addMouseListener(hook.get(), false);
+                routeHooks.emplace_back(&button, std::move(hook));
+            }
             content.addChildComponent(button);
         };
         for (int other = 0; other < static_cast<int>(owner.project.buses.size()); ++other)
@@ -634,9 +798,9 @@ struct MixerComponent::Inspector final : juce::Component
             if (owner.selected != 0)
                 destination.addItem(busName(other), other + 1);
             if (const auto* send = routeTo(owner.project.buses[static_cast<std::size_t>(other)], owner.selected))
-                add(routesIn, other, owner.selected, busName(other) + L" \u00b7 " + routeDescription(*send));
+                add(routesIn, other, owner.selected, busName(other) + L" \u00b7 " + routeDescription(*send), false);
             if (const auto* send = routeTo(settings(), other))
-                add(routesOut, owner.selected, other, busName(other) + L" \u00b7 " + routeDescription(*send));
+                add(routesOut, owner.selected, other, busName(other) + L" \u00b7 " + routeDescription(*send), !send->sidechain);
         }
         destination.setSelectedId(previous, noNotify);
         chooseRoute.setEnabled(destination.getSelectedId() > 0);
@@ -797,7 +961,8 @@ struct MixerComponent::Inspector final : juce::Component
 
     MixerComponent& owner;
     Page page { Page::effects };
-    juce::Component content;
+    ContentPane content;
+    std::vector<std::pair<juce::Component*, std::unique_ptr<RightClickAutoHook>>> autoHooks, routeHooks;
     juce::Viewport view;
     juce::Label heading, panLawLabel { {}, "Pan law" }, widthLabel { {}, "Stereo width" }, eqLabel { {}, "Track EQ" };
     juce::Label inputSectionLabel { {}, "Audio Input & Recording" }, inputLabel { {}, "Audio input" },
@@ -967,6 +1132,32 @@ void MixerComponent::refreshMeters()
     for (auto& track : tracks)
         if (visible.intersects(track->getBounds()))
             track->repaint(track->meter);
+}
+
+void MixerComponent::animateTarget(const AutomationTarget& target)
+{
+    if (target.domain != AutomationDomain::bus && target.domain != AutomationDomain::busEffect)
+        return;
+    flashState.trigger(target);
+    repaintAutomationIndicators();
+    juce::Timer::callAfterDelay(780, [safe = SafePointer(this)]
+    {
+        if (safe)
+            safe->repaintAutomationIndicators();
+    });
+}
+
+void MixerComponent::repaintAutomationIndicators()
+{
+    if (stripView.isShowing())
+    {
+        const auto visible = stripView.getViewArea();
+        for (auto& track : tracks)
+            if (visible.intersects(track->getBounds()))
+                track->repaint();
+    }
+    if (inspector && inspector->isVisible())
+        inspector->content.repaint();
 }
 
 void MixerComponent::refreshEffects()

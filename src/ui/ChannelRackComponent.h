@@ -2,7 +2,10 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../engine/Project.h"
+#include "AutomationUiHelper.h"
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace musika::ui
 {
@@ -12,12 +15,13 @@ class ChannelRackComponent : public juce::Component,
                              public juce::FileDragAndDropTarget
 {
 public:
-    enum class Filter { all = 1, instruments, audio };
+    enum class Filter { all = 1, instruments, audio, automation };
     enum class StepParameter { velocity = 1, pan };
     ChannelRackComponent(engine::Pattern& pattern, engine::Project& state);
     ~ChannelRackComponent() override;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseMove(const juce::MouseEvent& e) override;
@@ -37,9 +41,16 @@ public:
     int contentWidth() const;
     int instrumentRowY(int index) const;
     int audioRowY(int id) const;
+
+    void animateTarget(const engine::AutomationTarget& target);
+    void repaintAutomationIndicators();
+
     std::function<void(int)> onChannelSelected;
     std::function<void(int)> onOpenSampler;
     std::function<void(int)> onOpenAudioSampler;
+    std::function<void(int channelId)> onOpenAutomationEditor;
+    std::function<void(int channelId)> onPlaceAutomation;
+    std::function<void(int channelId)> onDeleteAutomation;
     std::function<void(int, engine::Tick)> onOpenPiano;
     std::function<void(int)> onEdit;
     std::function<void(int, bool)> onMixEdit;
@@ -49,6 +60,12 @@ public:
     std::function<void(const juce::String&)> onAddInstrument;
     std::function<void(int)> onRelinkAudio, onRemoveAudio;
     std::function<bool()> canEditSequence;
+
+    std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
+    std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
+    std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
+    std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
+
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
     bool isInterestedInFileDrag(const juce::StringArray&) override;
@@ -68,7 +85,11 @@ private:
         bool activate;
         engine::ChannelData original, draft;
     };
-    int instrumentCount() const noexcept;
+    int totalChannelCount() const noexcept;
+    bool isChannelVisible(int index) const noexcept;
+    int visibleChannelCount() const noexcept;
+    int channelAtY(int y) const noexcept;
+    bool showsAudioRows() const noexcept { return filter == Filter::all || filter == Filter::audio; }
     int audioStartY() const;
     int parameterY() const;
     int channelIndex(int id) const;
@@ -76,6 +97,7 @@ private:
     engine::Tick tickAt(int x) const;
     void openPiano(int channel, std::optional<engine::Tick> tick);
     void showStepActions(int channelId, juce::Component& anchor);
+    void showAutomationActions(int channelId, juce::Component& anchor);
     void showAudioActions(int assetId);
     void drawStepParameters(juce::Graphics&) const;
     void drawAudioRows(juce::Graphics&) const;
@@ -86,11 +108,13 @@ private:
     engine::Project& project;
     int selectedChannel { 0 };
     int audioDragId {};
+    int autoDragId {};
     std::uint64_t interactionRevision {};
     std::optional<SequenceDrag> sequenceDrag;
     Filter filter { Filter::all };
     StepParameter stepParameter { StepParameter::velocity };
     bool seeking {}, stepParametersExpanded {};
+    AutomationFlashState flashState;
 
     static constexpr int headerHeight = 36;
     static constexpr int rowHeight = 58;

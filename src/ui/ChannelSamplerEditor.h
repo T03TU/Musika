@@ -2,6 +2,7 @@
 
 #include "../engine/Project.h"
 #include "../engine/SamplerSettings.h"
+#include "AutomationUiHelper.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
@@ -29,6 +30,7 @@ public:
     ~ChannelSamplerEditor() override;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
@@ -49,6 +51,9 @@ public:
     bool isEditing() const noexcept { return dragging; }
     int getChannelId() const noexcept { return channelId; }
 
+    void animateTarget(const engine::AutomationTarget&);
+    void repaintAutomationIndicators();
+
     // Programmatic & test helpers
     void setTab(Tab tab);
     Tab getTab() const noexcept { return activeTab; }
@@ -64,6 +69,10 @@ public:
     std::function<void()> onUnloadSample;
     std::function<void(float normalizedOffset)> onAuditionAt;
     std::function<void()> onStopAudition;
+    std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
+    std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
+    std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
+    std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
 
 private:
     class SamplerLookAndFeel;
@@ -82,6 +91,7 @@ private:
     void emitEdit(bool commit);
     void refreshUiFromModel();
     void showTimeMenu(juce::Component& anchor);
+    std::optional<engine::AutomationTarget> targetForSlider(const juce::Slider* s) const;
 
     int channelId {};
     juce::String channelName;
@@ -100,6 +110,7 @@ private:
     bool dragging { false };
     bool syncing { false };
     bool processingState { false };
+    AutomationFlashState flashState;
 
     std::unique_ptr<SamplerLookAndFeel> samplerLook;
     std::vector<std::pair<juce::Slider*, std::unique_ptr<juce::MouseListener>>> sliderHooks;

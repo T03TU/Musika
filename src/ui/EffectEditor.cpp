@@ -495,6 +495,16 @@ private:
     int grabbed { -1 };
 };
 
+struct EffectEditor::RightClickHook final : juce::MouseListener
+{
+    std::function<void(juce::Component&)> onPopup;
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onPopup && e.eventComponent != nullptr)
+            onPopup(*e.eventComponent);
+    }
+};
+
 EffectEditor::EffectEditor(ProcessorKind effect, const juce::String& name, const juce::String& channel, State initial)
     : kind(effect), state(std::move(initial)), display(std::make_unique<Display>(*this))
 {
@@ -542,6 +552,9 @@ EffectEditor::EffectEditor(ProcessorKind effect, const juce::String& name, const
                 editParameter(i, static_cast<float>(controls[i]->choices.getSelectedItemIndex()));
             };
             addAndMakeVisible(control.choices);
+            attachAutoHook(control.choices, kind == ProcessorKind::vst3 ? static_cast<int>(i)
+                                                                        : AutomationParam::fxParamBase + static_cast<int>(i),
+                           spec.name);
         }
         else
         {
@@ -550,6 +563,9 @@ EffectEditor::EffectEditor(ProcessorKind effect, const juce::String& name, const
                 control.knob.setTitle("Band " + juce::String(static_cast<int>(i / 3 + 1)) + " " + spec.name);
             control.knob.onValueChange = [this, i] { editParameter(i, static_cast<float>(controls[i]->knob.getValue())); };
             addAndMakeVisible(control.knob);
+            attachAutoHook(control.knob, kind == ProcessorKind::vst3 ? static_cast<int>(i)
+                                                                     : AutomationParam::fxParamBase + static_cast<int>(i),
+                           control.knob.getTitle());
         }
     }
 
@@ -564,12 +580,72 @@ EffectEditor::EffectEditor(ProcessorKind effect, const juce::String& name, const
     };
     addAndMakeVisible(mix.label);
     addAndMakeVisible(mix.knob);
+    attachAutoHook(mix.knob, AutomationParam::fxMix, "Mix");
+    attachAutoHook(bypass, AutomationParam::fxBypass, "Bypass");
     updateControls();
     setSize(888, 540);
     startTimerHz(30);
 }
 
-EffectEditor::~EffectEditor() { stopTimer(); }
+EffectEditor::~EffectEditor()
+{
+    stopTimer();
+    for (auto& [comp, hook] : autoHooks)
+        if (comp != nullptr)
+            comp->removeMouseListener(hook.get());
+    autoHooks.clear();
+}
+
+void EffectEditor::setTargetContext(int busIndex, int slotIndex)
+{
+    targetBusIndex = busIndex;
+    targetSlotIndex = slotIndex;
+    repaint();
+}
+
+std::optional<AutomationTarget> EffectEditor::targetForParam(int paramIndex, const juce::String& label) const
+{
+    if (targetBusIndex < 0 || targetSlotIndex < 0)
+        return std::nullopt;
+    const auto domain = (kind == ProcessorKind::vst3 && paramIndex != AutomationParam::fxMix
+                         && paramIndex != AutomationParam::fxBypass)
+        ? AutomationDomain::vst3Effect : AutomationDomain::busEffect;
+    return AutomationTarget { domain, targetBusIndex, targetSlotIndex, paramIndex, -1, getTitle() + ": " + label };
+}
+
+void EffectEditor::attachAutoHook(juce::Component& comp, int paramIndex, const juce::String& label)
+{
+    auto hook = std::make_unique<RightClickHook>();
+    hook->onPopup = [this, paramIndex, label](juce::Component& anchor)
+    {
+        const auto target = targetForParam(paramIndex, label);
+        if (!target.has_value())
+            return;
+        showTargetAutomationMenu(*this, anchor, *target, onCreateAutomationClip,
+                                 onLinkToAutomationClip, listAutomationClips);
+    };
+    comp.addMouseListener(hook.get(), false);
+    autoHooks.emplace_back(&comp, std::move(hook));
+}
+
+void EffectEditor::animateTarget(const AutomationTarget& target)
+{
+    if (target.objectId != targetBusIndex || target.slotIndex != targetSlotIndex)
+        return;
+    flashState.trigger(target);
+    repaint();
+    juce::Timer::callAfterDelay(780, [safe = SafePointer(this)]
+    {
+        if (safe)
+            safe->repaint();
+    });
+}
+
+void EffectEditor::repaintAutomationIndicators()
+{
+    if (queryAutomatedValue || flashState.target.has_value())
+        repaint();
+}
 
 void EffectEditor::configureKnob(juce::Slider& knob, const EffectParameter& spec)
 {
@@ -611,6 +687,42 @@ void EffectEditor::paint(juce::Graphics& g)
             g.setColour(palette.line);
             g.drawVerticalLine(x + cell * 3, static_cast<float>(panel.getY() + 12), static_cast<float>(panel.getBottom() - 10));
         }
+    }
+}
+
+void EffectEditor::paintOverChildren(juce::Graphics& g)
+{
+    if (targetBusIndex < 0 || targetSlotIndex < 0 || (!queryAutomatedValue && !flashState.target.has_value()))
+        return;
+
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    for (std::size_t i = 0; i < controls.size(); ++i)
+    {
+        const int paramIdx = kind == ProcessorKind::vst3 ? static_cast<int>(i)
+                                                         : AutomationParam::fxParamBase + static_cast<int>(i);
+        const auto t = targetForParam(paramIdx, {});
+        if (!t)
+            continue;
+        const auto val = queryAutomatedValue ? queryAutomatedValue(*t) : std::nullopt;
+        const bool flash = flashState.isActiveFor(*t, nowMs);
+        if (controls[i]->choices.getNumItems() > 0)
+            paintToggleAutomationIndicator(g, controls[i]->choices.getBounds().toFloat(), val, flash);
+        else
+            paintKnobAutomationIndicator(g, controls[i]->knob.getBounds().toFloat().withTrimmedBottom(23.0f),
+                                         val, flash, 1.25f * std::numbers::pi_v<float>, 2.75f * std::numbers::pi_v<float>);
+    }
+
+    if (const auto tMix = targetForParam(AutomationParam::fxMix, {}))
+    {
+        const auto val = queryAutomatedValue ? queryAutomatedValue(*tMix) : std::nullopt;
+        paintKnobAutomationIndicator(g, mix.knob.getBounds().toFloat().withTrimmedBottom(23.0f),
+                                     val, flashState.isActiveFor(*tMix, nowMs),
+                                     1.25f * std::numbers::pi_v<float>, 2.75f * std::numbers::pi_v<float>);
+    }
+    if (const auto tByp = targetForParam(AutomationParam::fxBypass, {}))
+    {
+        const auto val = queryAutomatedValue ? queryAutomatedValue(*tByp) : std::nullopt;
+        paintToggleAutomationIndicator(g, bypass.getBounds().toFloat(), val, flashState.isActiveFor(*tByp, nowMs));
     }
 }
 

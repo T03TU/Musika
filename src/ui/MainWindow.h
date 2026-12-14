@@ -11,6 +11,8 @@
 #include "EffectEditor.h"
 #include "HexionEditor.h"
 #include "ChannelSamplerEditor.h"
+#include "AutomationClipEditor.h"
+#include "AutomationUiHelper.h"
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
 #include "Workspace.h"
@@ -115,6 +117,21 @@ private:
     void addBrowserInstrument(const juce::String& payload);
     void addBrowserEffect(int bus, const juce::String& payload);
     void placePatternClip(int patternId, int lane, engine::Tick start);
+    void placeAutomationClipOnPlaylist(int channelId, int lane, engine::Tick start);
+    int findAvailableAutomationLane(engine::Tick startTick, engine::Tick endTick, int preferredLane = -1);
+    std::vector<std::pair<int, juce::String>> listAutomationClipSummaries() const;
+    void openAutomationEditor(int channelId);
+    void createAutomationClipForTarget(const engine::AutomationTarget& target);
+    void linkTargetToAutomationClip(int autoChannelId, const engine::AutomationTarget& target);
+    double currentNormalizedTargetValue(const engine::AutomationTarget& target) const;
+    void locateAutomationTarget(const engine::AutomationTarget& target);
+    void animateAutomationTarget(const engine::AutomationTarget& target);
+    void convertAutomationToEvents(int channelId);
+    void selectAutomationInPlaylist(int channelId);
+    void showPlaylistToolsMenu();
+    void setPlaylistClipFocus(PlaylistComponent::ClipFocus focus);
+    void repaintAllAutomationIndicators();
+    std::optional<std::pair<engine::AutomationTarget, double>> findLastTweakedVstTarget() const;
     void restoreHistoryRevision(std::uint64_t revision);
     void syncBrowser();
     juce::File browserStateFile() const;
@@ -174,6 +191,16 @@ private:
     int editingHexionChannel {};
     std::unique_ptr<ChannelSamplerWindow> samplerWindow;
     int editingSamplerChannel {};
+    std::unique_ptr<AutomationClipWindow> automationWindow;
+    int editingAutomationChannel {};
+    struct CachedAutomationFormula
+    {
+        juce::String formula;
+        engine::AutomationFormulaBytecode bytecode;
+        bool valid { false };
+    };
+    int cachedFormulaChannelId {};
+    std::vector<CachedAutomationFormula> cachedAutomationFormulas;
     double preparedProcessorRate {};
     BrowserPanel browser;
     ChannelRackComponent rack;
@@ -224,7 +251,8 @@ private:
     juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
                      addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
     juce::TextButton addRackAudio { "Add audio" }, stepParameters { "Step parameters" };
-    juce::ComboBox rackFilter, stepParameter;
+    juce::ComboBox rackFilter, stepParameter, playlistClipFocus;
+    juce::TextButton playlistStepMode { "STEP" }, playlistSlideMode { "SLIDE" }, playlistToolsButton { "Tools" };
     juce::TextButton maximiseEditor { "Maximise" };
     juce::TextButton libraryPanel { "Library" }, channelPanel { "Channel" }, workspaceButton { "Workspace" };
     class NoteToolButton : public juce::TextButton
@@ -281,6 +309,7 @@ private:
     double stepInputSince {};
     PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
     bool libraryExpanded { true }, channelExpanded { true }, noteControlsExpanded { true };
+    bool autoInitializeControls { true }, wasPlayingForAutomation { false };
     int libraryWidth { 276 };
     struct LibrarySplitter final : juce::Component
     {
@@ -313,7 +342,8 @@ private:
                 onPopup();
         }
     };
-    RightClickListener metronomeRightClick, precountRightClick, bpmRightClick;
+    RightClickListener metronomeRightClick, precountRightClick, bpmRightClick,
+                       gainRightClick, panRightClick, muteRightClick;
 };
 
 class MainWindow : public juce::DocumentWindow

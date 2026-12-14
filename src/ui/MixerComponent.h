@@ -3,6 +3,10 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../engine/AudioEngine.h"
 #include "../engine/Sequencer.h"
+#include "AutomationUiHelper.h"
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace musika::ui
 {
@@ -28,12 +32,21 @@ public:
     engine::SoloTracks soloTracks() const { return solo; }
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
+
+    void animateTarget(const engine::AutomationTarget&);
+    void repaintAutomationIndicators();
+
     std::function<void(bool commit)> onEdit;
     std::function<void()> onSoloChange;
     std::function<void()> onArmChange;
     std::function<void(int bus, int slot, juce::Component&)> onEffects;
     std::function<void(int bus, const juce::String& payload)> onDropEffect;
     std::function<void(const juce::String&)> onStatus;
+
+    std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
+    std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
+    std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
+    std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
 
 private:
     struct Strip;
@@ -59,5 +72,6 @@ private:
     bool dragChanged {}, narrowInspector {};
     int selected {};
     unsigned menuEpoch {};
+    AutomationFlashState flashState;
 };
 }

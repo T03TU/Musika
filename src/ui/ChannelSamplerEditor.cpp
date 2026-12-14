@@ -541,9 +541,15 @@ public:
         repaint();
     }
 
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onRightClick)
+            onRightClick();
+    }
+
     void mouseUp(const juce::MouseEvent& e) override
     {
-        if (!isEnabled() || !getLocalBounds().contains(e.getPosition()))
+        if (e.mods.isPopupMenu() || !isEnabled() || !getLocalBounds().contains(e.getPosition()))
             return;
         on = !on;
         repaint();
@@ -553,6 +559,7 @@ public:
 
     std::function<void()> onClick;
     std::function<void()> onHover;
+    std::function<void()> onRightClick;
 
 private:
     juce::String text;
@@ -1119,6 +1126,13 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         mix.muted = !onLed->getToggleState();
         showReadout("CHANNEL", mix.muted ? "MUTED" : "ON");
         emitEdit(true);
+    };
+    onLed->onRightClick = [this]
+    {
+        const AutomationTarget target { AutomationDomain::channel, channelId, -1, AutomationParam::chMute, -1,
+                                        channelName + ": Mute" };
+        showTargetAutomationMenu(*this, *onLed, target, onCreateAutomationClip,
+                                 onLinkToAutomationClip, listAutomationClips);
     };
     addAndMakeVisible(*onLed);
 
@@ -1707,6 +1721,13 @@ void ChannelSamplerEditor::configureKnob(juce::Slider& slider, double min, doubl
         {
             if (auto* s = dynamic_cast<juce::Slider*>(e.eventComponent))
             {
+                if (e.mods.isPopupMenu())
+                {
+                    if (const auto target = owner.targetForSlider(s))
+                        showTargetAutomationMenu(owner, *s, *target, owner.onCreateAutomationClip,
+                                                 owner.onLinkToAutomationClip, owner.listAutomationClips);
+                    return;
+                }
                 if (e.mods.isMiddleButtonDown())
                 {
                     s->setValue(resetValue, juce::sendNotificationSync);
@@ -1958,6 +1979,47 @@ void ChannelSamplerEditor::refreshUiFromModel()
     syncing = false;
 }
 
+std::optional<AutomationTarget> ChannelSamplerEditor::targetForSlider(const juce::Slider* s) const
+{
+    if (s == &volKnob)
+        return AutomationTarget { AutomationDomain::channel, channelId, -1, AutomationParam::chGain, -1, channelName + ": Volume" };
+    if (s == &panKnob)
+        return AutomationTarget { AutomationDomain::channel, channelId, -1, AutomationParam::chPan, -1, channelName + ": Pan" };
+    if (s == &pitchKnob)
+        return AutomationTarget { AutomationDomain::sampler, channelId, -1, AutomationParam::smpPitch, -1, channelName + ": Pitch" };
+    if (s == &startOffsetKnob)
+        return AutomationTarget { AutomationDomain::sampler, channelId, -1, AutomationParam::smpStartOffset, -1, channelName + ": Sample start" };
+    if (s == &filterCutKnob)
+        return AutomationTarget { AutomationDomain::sampler, channelId, -1, AutomationParam::smpFilterCutoff, -1, channelName + ": Filter cutoff" };
+    if (s == &filterResKnob)
+        return AutomationTarget { AutomationDomain::sampler, channelId, -1, AutomationParam::smpFilterResonance, -1, channelName + ": Filter resonance" };
+    if (s == &tsMulKnob)
+        return AutomationTarget { AutomationDomain::sampler, channelId, -1, AutomationParam::smpStretchMul, -1, channelName + ": Stretch multiplier" };
+    if (s == &tsPitchKnob)
+        return AutomationTarget { AutomationDomain::sampler, channelId, -1, AutomationParam::smpStretchPitchCents, -1, channelName + ": Stretch pitch" };
+    return std::nullopt;
+}
+
+void ChannelSamplerEditor::animateTarget(const AutomationTarget& target)
+{
+    if ((target.domain != AutomationDomain::channel && target.domain != AutomationDomain::sampler)
+        || target.objectId != channelId)
+        return;
+    flashState.trigger(target);
+    repaint();
+    juce::Timer::callAfterDelay(780, [safe = juce::Component::SafePointer<ChannelSamplerEditor>(this)]
+    {
+        if (safe)
+            safe->repaint();
+    });
+}
+
+void ChannelSamplerEditor::repaintAutomationIndicators()
+{
+    if (queryAutomatedValue || flashState.target.has_value())
+        repaint();
+}
+
 void ChannelSamplerEditor::showTimeMenu(juce::Component& anchor)
 {
     juce::PopupMenu menu;
@@ -1970,10 +2032,22 @@ void ChannelSamplerEditor::showTimeMenu(juce::Component& anchor)
     menu.addItem(6, "2 bars (8 beats)");
     menu.addItem(7, "4 bars (16 beats)");
 
+    const auto clips = listAutomationClips ? listAutomationClips() : std::vector<std::pair<int, juce::String>> {};
+    const AutomationTarget stretchTarget { AutomationDomain::sampler, channelId, -1,
+                                           AutomationParam::smpStretchMul, -1, channelName + ": Stretch multiplier" };
+    if (onCreateAutomationClip || onLinkToAutomationClip)
+    {
+        menu.addSeparator();
+        addAutomationMenuItems(menu, clips, 9001, 9100);
+    }
+
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
-        [safe = juce::Component::SafePointer<ChannelSamplerEditor>(this)](int choice)
+        [safe = juce::Component::SafePointer<ChannelSamplerEditor>(this), clips, stretchTarget](int choice)
         {
             if (!safe || choice == 0)
+                return;
+            if (handleAutomationMenuChoice(choice, stretchTarget, clips,
+                                           safe->onCreateAutomationClip, safe->onLinkToAutomationClip, 9001, 9100))
                 return;
             switch (choice)
             {
@@ -2085,6 +2159,36 @@ void ChannelSamplerEditor::paint(juce::Graphics& g)
         misc.removeFromTop(6);
         auto rootCard = misc.removeFromTop(120);
         drawBox(rootCard, rootCard.getY() + 32);
+    }
+}
+
+void ChannelSamplerEditor::paintOverChildren(juce::Graphics& g)
+{
+    if (!queryAutomatedValue && !flashState.target.has_value())
+        return;
+
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+
+    if (onLed && onLed->isShowing())
+    {
+        const AutomationTarget tMute { AutomationDomain::channel, channelId, -1, AutomationParam::chMute, -1 };
+        const auto v = queryAutomatedValue ? queryAutomatedValue(tMute) : std::nullopt;
+        paintToggleAutomationIndicator(g, onLed->getBounds().toFloat(), v, flashState.isActiveFor(tMute, nowMs));
+    }
+
+    for (juce::Slider* s : { &volKnob, &panKnob, &pitchKnob, &startOffsetKnob,
+                             &filterCutKnob, &filterResKnob, &tsMulKnob, &tsPitchKnob })
+    {
+        if (s == nullptr || !s->isShowing())
+            continue;
+        const auto target = targetForSlider(s);
+        if (!target)
+            continue;
+        const auto v = queryAutomatedValue ? queryAutomatedValue(*target) : std::nullopt;
+        const auto angles = s->getRotaryParameters();
+        const auto area = getLocalArea(s->getParentComponent(), s->getBounds()).toFloat();
+        paintKnobAutomationIndicator(g, area, v, flashState.isActiveFor(*target, nowMs),
+                                     angles.startAngleRadians, angles.endAngleRadians);
     }
 }
 

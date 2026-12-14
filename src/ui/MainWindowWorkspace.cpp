@@ -101,7 +101,9 @@ void MainContentComponent::setupWorkspace()
                          PianoRollComponent::rows * PianoRollComponent::rowHeight);
             noteLane.repaint();
         });
-    addPane(Pane::playlist, { { &playlistSnap, 73 }, { &playlistZoom, 73 }, { &addLane, 72 } }, { &playlistView },
+    addPane(Pane::playlist, { { &playlistSnap, 73 }, { &playlistZoom, 73 }, { &addLane, 72 },
+                              { &playlistClipFocus, 108 }, { &playlistStepMode, 54 },
+                              { &playlistSlideMode, 56 }, { &playlistToolsButton, 62 } }, { &playlistView },
         [this](juce::Rectangle<int> area)
         {
             playlistView.setBounds(area);

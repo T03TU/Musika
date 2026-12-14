@@ -1,9 +1,12 @@
 #pragma once
 
 #include "../hexion/Patch.h"
+#include "AutomationUiHelper.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace musika::ui
 {
@@ -19,13 +22,24 @@ public:
     explicit HexionEditor(std::shared_ptr<const hexion::Patch>, double sampleRate);
     ~HexionEditor() override;
     void paint(juce::Graphics&) override;
+    void paintOverChildren(juce::Graphics&) override;
     void resized() override;
     void finishGesture();
     void releaseKeys();
     bool isEditing() const noexcept { return dragging; }
+
+    void setChannelId(int id);
+    int getChannelId() const noexcept { return channelId; }
+    void animateTarget(const engine::AutomationTarget&);
+    void repaintAutomationIndicators();
+
     std::function<void(std::shared_ptr<const hexion::Patch>, bool)> onEdit;
     std::function<void(int pitch, int velocity)> onPreview;
     std::function<Performance()> readPerformance;
+    std::function<void(const engine::AutomationTarget&)> onCreateAutomationClip;
+    std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
+    std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
+    std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
 
 private:
     class Plot;
@@ -44,7 +58,9 @@ private:
     void refreshFields();
     void setModule(int);
     void setPreset(int);
-    Field& field(const hexion::Control&, std::function<float()>, std::function<void(float)>);
+    Field& field(const hexion::Control&, std::function<float()>, std::function<void(float)>,
+                 std::optional<engine::AutomationTarget> autoTarget = std::nullopt);
+    std::optional<engine::AutomationTarget> targetForControl(int moduleIdx, int paneIdx, int controlIdx) const;
     void section(juce::String);
     void selector(juce::String, juce::String, int, std::function<void(int)>);
     void graph(Graph, int height);
@@ -75,6 +91,8 @@ private:
     std::vector<std::pair<juce::Component*, int>> layout;
     std::vector<Plot*> plots;
     int module { 1 }, pane {}, artTarget { 1 }, source {}, partial {}, point { -1 };
+    int channelId { 0 };
+    AutomationFlashState flashState;
     unsigned viewRevision {};
     juce::uint32 lastPerformanceRead {};
     float envelopeSpan { 1.f };

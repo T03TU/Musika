@@ -242,7 +242,28 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     tapTempoButton.setTooltip("Tempo Tapper (Ctrl+F5)");
     bpmRightClick.onPopup = [this] { showTempoMenu(); };
     bpm.addMouseListener(&bpmRightClick, true);
-    bpm.setTooltip("Project tempo (BPM). Drag or double-click to edit, right-click for Tempo Tapper (Ctrl+F5).");
+    bpm.setTooltip("Project tempo (BPM). Drag or double-click to edit, right-click for Tempo Tapper (Ctrl+F5) or Automation.");
+    const auto attachInspectorAuto = [this](RightClickListener& listener, juce::Component& comp,
+                                            bool nested, int paramIdx, const juce::String& label)
+    {
+        listener.onPopup = [this, &comp, paramIdx, label]
+        {
+            if (selectedChannel < 0 || selectedChannel >= static_cast<int>(project.channels.size()))
+                return;
+            const auto& ch = project.channels[static_cast<std::size_t>(selectedChannel)];
+            if (ch.isAutomation())
+                return;
+            const AutomationTarget target { AutomationDomain::channel, ch.id, -1, paramIdx, -1, ch.name + ": " + label };
+            showTargetAutomationMenu(*this, comp, target,
+                [this](const AutomationTarget& t) { createAutomationClipForTarget(t); },
+                [this](int autoId, const AutomationTarget& t) { linkTargetToAutomationClip(autoId, t); },
+                [this] { return listAutomationClipSummaries(); });
+        };
+        comp.addMouseListener(&listener, nested);
+    };
+    attachInspectorAuto(gainRightClick, gain, true, AutomationParam::chGain, "Volume");
+    attachInspectorAuto(panRightClick, pan, true, AutomationParam::chPan, "Pan");
+    attachInspectorAuto(muteRightClick, mute, false, AutomationParam::chMute, "Mute");
     audioButton.onClick = [this] { showSettings(SettingsPage::audio); };
     typingPiano.onClick = [this] { toggleTypingPiano(); };
     typingOptions.onClick = [this] { showTypingOptions(); };
@@ -293,8 +314,30 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     rackFilter.addItem("All", static_cast<int>(ChannelRackComponent::Filter::all));
     rackFilter.addItem("Instruments", static_cast<int>(ChannelRackComponent::Filter::instruments));
     rackFilter.addItem("Audio", static_cast<int>(ChannelRackComponent::Filter::audio));
+    rackFilter.addItem("Automation", static_cast<int>(ChannelRackComponent::Filter::automation));
     rackFilter.setSelectedId(static_cast<int>(rack.getFilter()), juce::dontSendNotification);
     rackFilter.onChange = [this] { setRackFilter(static_cast<ChannelRackComponent::Filter>(rackFilter.getSelectedId())); };
+
+    playlistClipFocus.setTitle("Clip focus");
+    playlistClipFocus.setTooltip("Foreground clip layer for overlapping Playlist clips");
+    playlistClipFocus.addItem("Audio", static_cast<int>(PlaylistComponent::ClipFocus::audio) + 1);
+    playlistClipFocus.addItem("Automation", static_cast<int>(PlaylistComponent::ClipFocus::automation) + 1);
+    playlistClipFocus.addItem("Pattern", static_cast<int>(PlaylistComponent::ClipFocus::pattern) + 1);
+    playlistClipFocus.setSelectedId(static_cast<int>(playlist.getClipFocus()) + 1, juce::dontSendNotification);
+    playlistClipFocus.onChange = [this]
+    {
+        const int idx = playlistClipFocus.getSelectedId() - 1;
+        if (idx >= 0 && idx <= static_cast<int>(PlaylistComponent::ClipFocus::pattern))
+            playlist.setClipFocus(static_cast<PlaylistComponent::ClipFocus>(idx));
+    };
+    playlistStepMode.setClickingTogglesState(true);
+    playlistStepMode.setTooltip("Step-draw automation points in the Playlist");
+    playlistStepMode.onClick = [this] { playlist.stepMode = playlistStepMode.getToggleState(); };
+    playlistSlideMode.setClickingTogglesState(true);
+    playlistSlideMode.setTooltip("Slide subsequent automation points when dragging");
+    playlistSlideMode.onClick = [this] { playlist.slideMode = playlistSlideMode.getToggleState(); };
+    playlistToolsButton.setTooltip("Playlist Tools & Last tweaked VST3 parameter automation");
+    playlistToolsButton.onClick = [this] { showPlaylistToolsMenu(); };
     addRackAudio.onClick = [this] { chooseRackAudio(); };
     addRackAudio.setTooltip("Add a reusable audio source for the Playlist");
     stepParameters.setClickingTogglesState(true);
@@ -328,7 +371,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     }
     relink.onClick = [this]
     {
-        if (selectedChannel >= 0 && isHostedInstrument(project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind))
+        if (selectedChannel < 0)
+            return;
+        const auto& ch = project.channels[static_cast<std::size_t>(selectedChannel)];
+        if (ch.isAutomation())
+            openAutomationEditor(ch.id);
+        else if (isHostedInstrument(ch.instrument.kind))
             openInstrument();
         else
             relinkSample();
@@ -390,6 +438,55 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     rack.onChannelSelected = [this](int channel) { selectChannel(channel); };
     rack.onOpenSampler = [this](int channel) { openSampler(channel); };
     rack.onOpenAudioSampler = [this](int assetId) { openAudioAssetInSampler(assetId); };
+    rack.onOpenAutomationEditor = [this](int channelId) { openAutomationEditor(channelId); };
+    rack.onPlaceAutomation = [this](int channelId)
+    {
+        const auto* ch = project.findAutomationChannel(channelId);
+        if (ch == nullptr)
+            return;
+        const Tick len = std::max<Tick>(1, ch->automation->lengthTicks);
+        const int lane = findAvailableAutomationLane(0, len);
+        placeAutomationClipOnPlaylist(channelId, lane, 0);
+        setPlaylistClipFocus(PlaylistComponent::ClipFocus::automation);
+        showEditor(Pane::playlist);
+        playlist.selectAutomationClip(channelId);
+    };
+    rack.onDeleteAutomation = [this](int channelId)
+    {
+        int idx = -1;
+        for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+            if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+            {
+                idx = i;
+                break;
+            }
+        if (idx < 0 || !project.channels[static_cast<std::size_t>(idx)].isAutomation())
+            return;
+        const auto name = project.channels[static_cast<std::size_t>(idx)].name;
+        if (automationWindow && editingAutomationChannel == channelId)
+        {
+            automationWindow->finishGesture();
+            automationWindow.reset();
+            editingAutomationChannel = 0;
+        }
+        if (!project.removeChannel(channelId))
+            return;
+        workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
+        channelPicker.clear(juce::dontSendNotification);
+        for (const auto& ch : project.channels)
+            channelPicker.addItem(ch.name, channelPicker.getNumItems() + 1);
+        if (selectedChannel == idx)
+            selectedChannel = project.channels.empty() ? -1 : std::min(idx, static_cast<int>(project.channels.size()) - 1);
+        else if (selectedChannel > idx)
+            --selectedChannel;
+        selectChannel(selectedChannel);
+        publishEdit();
+        setStatus("Deleted automation channel: " + name);
+    };
+    rack.onCreateAutomationClip = [this](const AutomationTarget& target) { createAutomationClipForTarget(target); };
+    rack.onLinkToAutomationClip = [this](int autoId, const AutomationTarget& target) { linkTargetToAutomationClip(autoId, target); };
+    rack.listAutomationClips = [this] { return listAutomationClipSummaries(); };
+    rack.queryAutomatedValue = [this](const AutomationTarget& target) { return sequencer().getAutomatedTargetValue(target); };
     rack.onOpenPiano = [this](int channel, Tick tick) { openChannelPiano(channel, tick); };
     rack.onEdit = [this](int channel)
     {
@@ -417,6 +514,10 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     mixer.onEffects = [this](int bus, int slot, juce::Component& anchor) { showEffects(bus, slot, anchor); };
     playlist.onEdit = [this] { refreshPatterns(); publishEdit(); };
     mixer.onEdit = [this](bool commit) { publishEdit(commit); };
+    mixer.onCreateAutomationClip = [this](const AutomationTarget& target) { createAutomationClipForTarget(target); };
+    mixer.onLinkToAutomationClip = [this](int autoId, const AutomationTarget& target) { linkTargetToAutomationClip(autoId, target); };
+    mixer.listAutomationClips = [this] { return listAutomationClipSummaries(); };
+    mixer.queryAutomatedValue = [this](const AutomationTarget& target) { return sequencer().getAutomatedTargetValue(target); };
     mixer.onSoloChange = [this]
     {
         clearMixerSolo.setEnabled(mixer.soloTracks().any());
@@ -468,6 +569,27 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         }
     };
     browser.onRestoreHistory = [this](std::uint64_t rev) { restoreHistoryRevision(rev); };
+    browser.onCreateAutomationClip = [this](const AutomationTarget& target) { createAutomationClipForTarget(target); };
+    browser.onLinkToAutomationClip = [this](int autoId, const AutomationTarget& target) { linkTargetToAutomationClip(autoId, target); };
+    browser.listAutomationClips = [this] { return listAutomationClipSummaries(); };
+    browser.onOpenAutomationEditor = [this](int channelId) { openAutomationEditor(channelId); };
+    browser.onDeleteInitializedControl = [this](const AutomationTarget& target)
+    {
+        if (project.removeInitializedControl(target))
+        {
+            publishEdit(true);
+            setStatus("Removed initialized control: " + target.displayName);
+        }
+    };
+    browser.onClearInitializedControls = [this]
+    {
+        if (!project.initializedControls.empty())
+        {
+            project.initializedControls.clear();
+            publishEdit(true);
+            setStatus("Cleared all initialized controls.");
+        }
+    };
     rack.onRemoveAudio = [this](int id)
     {
         if (project.removeUnusedAudioSource(id))
@@ -476,6 +598,19 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlist.onImport = [this](const juce::File& file, int lane, Tick tick) { importAudio(file, AudioPlacement { lane, tick }); };
     playlist.onPlaceAudio = [this](int id, int lane, Tick tick) { placeRackAudio(id, lane, tick); };
     playlist.onPlacePattern = [this](int patId, int lane, Tick tick) { placePatternClip(patId, lane, tick); };
+    playlist.onPlaceAutomation = [this](int channelId, int lane, Tick tick) { placeAutomationClipOnPlaylist(channelId, lane, tick); };
+    playlist.onOpenAutomationEditor = [this](int channelId) { openAutomationEditor(channelId); };
+    playlist.onAutomateAudioClip = [this](int clipId, int paramIndex)
+    {
+        const auto it = std::find_if(project.clips.begin(), project.clips.end(),
+            [clipId](const Clip& c) { return c.id == clipId && c.isAudio(); });
+        if (it == project.clips.end())
+            return;
+        const auto* asset = project.findAsset(it->assetId);
+        const juce::String name = asset != nullptr ? asset->file.getFileName() : ("Audio Clip " + juce::String(clipId));
+        const juce::String paramName = paramIndex == AutomationParam::acPan ? "Pan" : "Volume";
+        createAutomationClipForTarget({ AutomationDomain::audioClip, clipId, -1, paramIndex, -1, name + ": " + paramName });
+    };
     rack.onRelinkAudio = playlist.onRelink = [this](int assetId) { relinkAudio(assetId); };
     playlist.onOpenAudioSampler = [this](int assetId) { openAudioAssetInSampler(assetId); };
     playlist.onSeek = [this](double beat)
@@ -590,6 +725,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    metronomeButton.removeMouseListener(&metronomeRightClick);
+    precountButton.removeMouseListener(&precountRightClick);
+    bpm.removeMouseListener(&bpmRightClick);
+    gain.removeMouseListener(&gainRightClick);
+    pan.removeMouseListener(&panRightClick);
+    mute.removeMouseListener(&muteRightClick);
     chooser.reset();
     browser.stopPreview();
     audioEngine.getDeviceManager().removeChangeListener(this);
@@ -606,6 +747,7 @@ MainContentComponent::~MainContentComponent()
     }
     juce::Desktop::getInstance().removeFocusChangeListener(this);
     audioEngine.getLiveMidi().reset();
+    automationWindow.reset();
     effectWindow.reset();
     hexionWindow.reset();
     samplerWindow.reset();
@@ -790,6 +932,11 @@ void MainContentComponent::timerCallback()
         hexionWindow.reset();
     if (samplerWindow && !samplerWindow->isVisible())
         samplerWindow.reset();
+    if (automationWindow && !automationWindow->isVisible())
+    {
+        automationWindow.reset();
+        editingAutomationChannel = 0;
+    }
     if (tempoTapperWindow && !tempoTapperWindow->isVisible())
     {
         sequencer().setTempoNudge(1.0);
@@ -803,6 +950,95 @@ void MainContentComponent::timerCallback()
         editingPlugin.reset();
     }
     updateTransport();
+    const bool isPlayingNow = sequencer().isPlaying();
+    if (automationWindow && automationWindow->isVisible())
+    {
+        if (const auto* autoCh = project.findAutomationChannel(editingAutomationChannel); autoCh != nullptr && autoCh->automation)
+        {
+            const auto telemetry = sequencer().getAutomationTelemetry(editingAutomationChannel);
+            const double songTicks = std::max(0.0, sequencer().position() * static_cast<double>(ticksPerBeat));
+            double localTick = songTicks;
+            if (sequencer().isSongMode())
+            {
+                const Clip* activeClip = nullptr;
+                const Clip* firstClip = nullptr;
+                for (const auto& clip : project.clips)
+                {
+                    if (!clip.isAutomation() || clip.automationChannelId != editingAutomationChannel)
+                        continue;
+                    if (firstClip == nullptr || clip.start < firstClip->start)
+                        firstClip = &clip;
+                    if (songTicks >= static_cast<double>(clip.start)
+                        && songTicks <= static_cast<double>(clip.start + clip.automationLength))
+                    {
+                        activeClip = &clip;
+                        break;
+                    }
+                }
+                if (activeClip != nullptr)
+                    localTick = static_cast<double>(activeClip->automationStart)
+                        + (songTicks - static_cast<double>(activeClip->start));
+                else if (firstClip != nullptr)
+                    localTick = static_cast<double>(firstClip->automationStart)
+                        + std::clamp(songTicks - static_cast<double>(firstClip->start),
+                                     0.0, static_cast<double>(firstClip->automationLength));
+            }
+
+            std::vector<double> targetOutputs;
+            const auto& links = autoCh->automation->targets;
+            targetOutputs.reserve(links.size());
+            if (cachedFormulaChannelId != editingAutomationChannel)
+            {
+                cachedFormulaChannelId = editingAutomationChannel;
+                cachedAutomationFormulas.clear();
+            }
+            if (cachedAutomationFormulas.size() != links.size())
+                cachedAutomationFormulas.resize(links.size());
+
+            const double inputScaled = (isPlayingNow && telemetry.active)
+                ? telemetry.scaled
+                : evaluateAutomationClip(*autoCh->automation, std::max(0.0, localTick)).scaled;
+            for (std::size_t i = 0; i < links.size(); ++i)
+            {
+                const auto& link = links[i];
+                if (isPlayingNow && telemetry.active)
+                {
+                    if (const auto liveVal = sequencer().getAutomatedTargetValue(link.target))
+                    {
+                        targetOutputs.push_back(*liveVal);
+                        continue;
+                    }
+                }
+                const auto trimmed = link.formula.trim();
+                if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("Input"))
+                {
+                    targetOutputs.push_back(std::clamp(inputScaled, 0.0, 1.0));
+                    continue;
+                }
+                auto& cache = cachedAutomationFormulas[i];
+                if (cache.formula != link.formula)
+                {
+                    juce::String err;
+                    cache.formula = link.formula;
+                    cache.valid = compileAutomationFormula(link.formula, cache.bytecode, err);
+                }
+                targetOutputs.push_back(cache.valid
+                    ? std::clamp(cache.bytecode.evaluate(inputScaled), 0.0, 1.0)
+                    : std::clamp(inputScaled, 0.0, 1.0));
+            }
+            automationWindow->updateLiveTelemetry(telemetry, localTick, isPlayingNow, targetOutputs);
+        }
+        else
+        {
+            automationWindow.reset();
+            editingAutomationChannel = 0;
+            cachedFormulaChannelId = 0;
+            cachedAutomationFormulas.clear();
+        }
+    }
+    if (isPlayingNow || wasPlayingForAutomation)
+        repaintAllAutomationIndicators();
+    wasPlayingForAutomation = isPlayingNow;
     const bool hasOutput = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr;
     outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
     const auto& palette = theme.colours();
@@ -1156,14 +1392,23 @@ void MainContentComponent::showPrecountMenu()
 
 void MainContentComponent::showTempoMenu()
 {
+    const auto clips = listAutomationClipSummaries();
     juce::PopupMenu menu;
     menu.addItem(1, "Tap tempo... (Ctrl+F5)");
     menu.addSeparator();
     menu.addItem(2, "Reset to 130.0 BPM");
+    menu.addSeparator();
+    addAutomationMenuItems(menu, clips, 9001, 9100);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&bpm),
-        [safe = SafePointer(this)](int choice)
+        [safe = SafePointer(this), clips, epoch = projectEpoch](int choice)
         {
-            if (!safe)
+            if (!safe || safe->projectEpoch != epoch || choice == 0)
+                return;
+            const AutomationTarget bpmTarget { AutomationDomain::transportBpm, 0, -1, AutomationParam::trBpm, -1, "Tempo (BPM)" };
+            if (handleAutomationMenuChoice(choice, bpmTarget, clips,
+                    [safe](const AutomationTarget& t) { safe->createAutomationClipForTarget(t); },
+                    [safe](int autoId, const AutomationTarget& t) { safe->linkTargetToAutomationClip(autoId, t); },
+                    9001, 9100))
                 return;
             if (choice == 1)
                 safe->showTempoTapper();
@@ -1421,13 +1666,19 @@ void MainContentComponent::refreshChannel()
     pan.setValue(source.mix.pan, juce::dontSendNotification);
     mute.setToggleState(source.mix.muted, juce::dontSendNotification);
     routing.setSelectedId(source.destination + 1, juce::dontSendNotification);
+    const bool autoClip = source.isAutomation();
     const bool hosted = isHostedInstrument(source.instrument.kind);
     const bool sampler = source.instrument.kind == ProcessorKind::none;
-    sampleStatus.setText(hosted && !source.instrument.runtime ? "Instrument unavailable"
+    gain.setEnabled(!autoClip);
+    pan.setEnabled(!autoClip);
+    routing.setEnabled(!autoClip);
+    sampleStatus.setText(autoClip ? "Automation Clip"
+                         : hosted && !source.instrument.runtime ? "Instrument unavailable"
                          : sampler && !source.sample ? "Missing sample" : "", juce::dontSendNotification);
-    relink.setButtonText(hosted ? "Open instrument" : "Relink");
-    relink.setEnabled(hosted || sampler);
-    relink.setTooltip(hosted ? "Open the selected instrument" : source.file.getFullPathName());
+    relink.setButtonText(autoClip ? "Edit automation" : hosted ? "Open instrument" : "Relink");
+    relink.setEnabled(autoClip || hosted || sampler);
+    relink.setTooltip(autoClip ? "Open Automation Clip Editor"
+                      : hosted ? "Open the selected instrument" : source.file.getFullPathName());
     openSamplerButton.setEnabled(sampler);
     if (samplerWindow && editingSamplerChannel == source.id && !samplerWindow->editor().isEditing())
     {
@@ -1617,6 +1868,18 @@ void MainContentComponent::publishEdit(bool commit)
         history.commit(project);
     }
     sequencer().publish(project, pattern.id, mixer.soloTracks(), projectEpoch);
+    if (automationWindow)
+    {
+        if (project.findAutomationChannel(editingAutomationChannel) == nullptr)
+        {
+            automationWindow.reset();
+            editingAutomationChannel = 0;
+        }
+        else
+        {
+            automationWindow->syncFromProject();
+        }
+    }
     updateMoveSequenceControl();
     refreshRack();
     playlist.fit();
@@ -1636,7 +1899,8 @@ void MainContentComponent::undo(bool redo)
 {
     if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing())
         || (hexionWindow && hexionWindow->editor().isEditing())
-        || (samplerWindow && samplerWindow->editor().isEditing()))
+        || (samplerWindow && samplerWindow->editor().isEditing())
+        || (automationWindow && automationWindow->isEditing()))
         return;
     if (audioEngine.getAudioRecorder().isRecording())
         stopAudioRecordingSession();
@@ -1652,6 +1916,9 @@ void MainContentComponent::undo(bool redo)
     const auto channelId = selectedChannel >= 0 ? project.channels[static_cast<std::size_t>(selectedChannel)].id : 0;
     const auto reopenHexion = hexionWindow ? editingHexionChannel : 0;
     const auto reopenSampler = samplerWindow ? editingSamplerChannel : 0;
+    const auto reopenAutomation = automationWindow ? editingAutomationChannel : 0;
+    automationWindow.reset();
+    editingAutomationChannel = 0;
     hexionWindow.reset();
     samplerWindow.reset();
     pluginWindow.reset();
@@ -1693,6 +1960,8 @@ void MainContentComponent::undo(bool redo)
                 if (reopened.sample && (reopened.sample->audio.getNumSamples() > 262'144 || reopened.sampler.hasOfflineStretch()))
                     scheduleSamplerCacheRebuild(reopened.id, true);
             }
+    if (reopenAutomation != 0 && project.findAutomationChannel(reopenAutomation) != nullptr)
+        openAutomationEditor(reopenAutomation);
     updateTitle();
     syncBrowser();
 }
@@ -1803,6 +2072,19 @@ void MainContentComponent::refreshProject(int patternId, int channelId)
     mixer.refresh();
     clearMixerSolo.setEnabled(mixer.soloTracks().any());
     selectPattern(activePattern);
+    if (automationWindow)
+    {
+        if (const auto* autoCh = project.findAutomationChannel(editingAutomationChannel))
+        {
+            automationWindow->syncFromProject();
+            automationWindow->updateTitle(autoCh->name);
+        }
+        else
+        {
+            automationWindow.reset();
+            editingAutomationChannel = 0;
+        }
+    }
     resized();
 }
 
@@ -1823,6 +2105,8 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     rack.setFilter(ChannelRackComponent::Filter::all);
     rackFilter.setSelectedId(static_cast<int>(rack.getFilter()), juce::dontSendNotification);
     browser.stopPreview();
+    automationWindow.reset();
+    editingAutomationChannel = 0;
     effectWindow.reset();
     hexionWindow.reset();
     samplerWindow.reset();
@@ -1835,6 +2119,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     pluginWindow.reset();
     editingPlugin.reset();
     project = std::move(next);
+    project.autoInitializeControls = autoInitializeControls;
     hydrateProcessors();
     projectFile = file;
     ++projectEpoch;
@@ -2007,7 +2292,635 @@ void MainContentComponent::writeProject(const juce::File& file, Action after)
 void MainContentComponent::requestQuit()
 {
     chooser.reset();
-    confirmDiscard([] { juce::JUCEApplication::getInstance()->quit(); });
+    if (automationWindow)
+        automationWindow->finishGesture();
+    confirmDiscard([safe = SafePointer(this)]
+    {
+        if (safe)
+        {
+            if (safe->automationWindow)
+            {
+                safe->automationWindow->closeButtonPressed();
+                safe->automationWindow.reset();
+            }
+            safe->editingAutomationChannel = 0;
+        }
+        juce::JUCEApplication::getInstance()->quit();
+    });
+}
+
+std::vector<std::pair<int, juce::String>> MainContentComponent::listAutomationClipSummaries() const
+{
+    std::vector<std::pair<int, juce::String>> result;
+    for (const auto& ch : project.channels)
+        if (ch.isAutomation())
+            result.emplace_back(ch.id, ch.name);
+    return result;
+}
+
+void MainContentComponent::setPlaylistClipFocus(PlaylistComponent::ClipFocus focus)
+{
+    playlist.setClipFocus(focus);
+    playlistClipFocus.setSelectedId(static_cast<int>(focus) + 1, juce::dontSendNotification);
+}
+
+void MainContentComponent::placeAutomationClipOnPlaylist(int channelId, int lane, Tick start)
+{
+    const auto* ch = project.findAutomationChannel(channelId);
+    if (ch == nullptr || !project.placeAutomationClip(channelId, lane, start))
+    {
+        setStatus("This automation clip could not be placed there.");
+        return;
+    }
+    playlist.fit();
+    publishEdit();
+    playlist.repaint();
+    setStatus("Placed " + ch->name + " on the Playlist.");
+}
+
+int MainContentComponent::findAvailableAutomationLane(Tick startTick, Tick endTick, int preferredLane)
+{
+    const auto laneOverlaps = [&](int lane)
+    {
+        for (const auto& clip : project.clips)
+        {
+            if (clip.lane != lane)
+                continue;
+            const Tick len = std::max<Tick>(1, static_cast<Tick>(std::llround(
+                project.clipBeats(clip) * static_cast<double>(ticksPerBeat))));
+            if (clip.start < endTick && (clip.start + len) > startTick)
+                return true;
+        }
+        return false;
+    };
+
+    if (preferredLane >= 0)
+    {
+        if (preferredLane < project.lanes.size() && !laneOverlaps(preferredLane))
+            return preferredLane;
+        if (preferredLane == project.lanes.size() && project.lanes.size() < maxLanes)
+        {
+            project.lanes.add("Lane " + juce::String(project.lanes.size() + 1));
+            return preferredLane;
+        }
+    }
+
+    for (int lane = 0; lane < project.lanes.size(); ++lane)
+        if (!laneOverlaps(lane))
+            return lane;
+
+    if (project.lanes.size() < maxLanes)
+    {
+        const int newLane = project.lanes.size();
+        project.lanes.add("Lane " + juce::String(newLane + 1));
+        return newLane;
+    }
+    return preferredLane >= 0 && preferredLane < project.lanes.size() ? preferredLane : 0;
+}
+
+double MainContentComponent::currentNormalizedTargetValue(const AutomationTarget& target) const
+{
+    if (target.domain == AutomationDomain::vst3Instrument)
+    {
+        if (const auto* ch = project.findChannel(target.objectId);
+            ch != nullptr && ch->instrument.runtime)
+        {
+            if (auto* p = ch->instrument.runtime->cachedParameter(target.paramIndex))
+                return std::clamp(static_cast<double>(p->getValue()), 0.0, 1.0);
+        }
+    }
+    else if (target.domain == AutomationDomain::vst3Effect)
+    {
+        if (juce::isPositiveAndBelow(target.objectId, static_cast<int>(project.buses.size())))
+        {
+            const auto& bus = project.buses[static_cast<std::size_t>(target.objectId)];
+            if (juce::isPositiveAndBelow(target.slotIndex, static_cast<int>(bus.effects.size())))
+            {
+                const auto& slot = bus.effects[static_cast<std::size_t>(target.slotIndex)];
+                if (slot.runtime)
+                    if (auto* p = slot.runtime->cachedParameter(target.paramIndex))
+                        return std::clamp(static_cast<double>(p->getValue()), 0.0, 1.0);
+            }
+        }
+    }
+
+    if (const auto desc = describeAutomationTarget(project, target))
+        return nativeToNormalized(*desc, desc->defaultValue);
+    return 0.5;
+}
+
+void MainContentComponent::openAutomationEditor(int channelId)
+{
+    const auto* ch = project.findAutomationChannel(channelId);
+    if (ch == nullptr)
+        return;
+
+    if (!automationWindow || editingAutomationChannel != channelId)
+    {
+        if (automationWindow)
+            automationWindow->finishGesture();
+        automationWindow.reset();
+        editingAutomationChannel = channelId;
+
+        auto editor = std::make_unique<AutomationClipEditor>(channelId, project);
+        editor->onEdit = [safe = SafePointer(this), epoch = projectEpoch, channelId](bool commit)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            if (safe->automationWindow && safe->editingAutomationChannel == channelId)
+                if (const auto* updated = safe->project.findAutomationChannel(channelId))
+                    safe->automationWindow->updateTitle(updated->name);
+            safe->refreshRack();
+            safe->playlist.repaint();
+            safe->publishEdit(commit);
+        };
+        editor->onLocateTarget = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->locateAutomationTarget(target);
+        };
+        editor->onAnimateTarget = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->animateAutomationTarget(target);
+        };
+        editor->onConvertToEvents = [safe = SafePointer(this), epoch = projectEpoch](int autoChId)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->convertAutomationToEvents(autoChId);
+        };
+        editor->onSelectInPlaylist = [safe = SafePointer(this), epoch = projectEpoch](int autoChId)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->selectAutomationInPlaylist(autoChId);
+        };
+        editor->onStatus = [safe = SafePointer(this)](const juce::String& message)
+        {
+            if (safe)
+                safe->setStatus(message);
+        };
+
+        automationWindow = std::make_unique<AutomationClipWindow>(ch->name + " - Automation Clip", std::move(editor));
+        automationWindow->centreAroundComponent(this, automationWindow->getWidth(), automationWindow->getHeight());
+        automationWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+        {
+            return safe != nullptr && safe->keyPressed(key);
+        };
+    }
+    else
+    {
+        automationWindow->syncFromProject();
+        automationWindow->updateTitle(ch->name);
+    }
+
+    automationWindow->setVisible(true);
+    automationWindow->toFront(true);
+}
+
+void MainContentComponent::createAutomationClipForTarget(const AutomationTarget& target)
+{
+    if (project.channels.size() >= maxChannels)
+    {
+        setStatus("This project already has 128 channels.");
+        return;
+    }
+
+    const double normVal = currentNormalizedTargetValue(target);
+    if (project.autoInitializeControls)
+        project.setInitializedControl(target, normVal);
+
+    Tick startTick = 0;
+    Tick endTick = 4 * ticksPerBar;
+    if (const auto sel = playlist.getTimeSelection(); sel.has_value() && sel->second > sel->first)
+    {
+        startTick = std::clamp(sel->first, 0, timelineLimit - 1);
+        endTick = std::clamp(sel->second, startTick + 1, timelineLimit);
+    }
+    else
+    {
+        Tick songEndTicks = 0;
+        for (const auto& clip : project.clips)
+        {
+            const Tick clipEnd = clip.start + static_cast<Tick>(std::llround(
+                project.clipBeats(clip) * static_cast<double>(ticksPerBeat)));
+            songEndTicks = std::max(songEndTicks, clipEnd);
+        }
+        startTick = 0;
+        endTick = std::clamp(std::max<Tick>(4 * ticksPerBar, songEndTicks), 1, timelineLimit);
+    }
+    const Tick spanTicks = std::max<Tick>(1, endTick - startTick);
+
+    AutomationClipData data;
+    data.lengthTicks = spanTicks;
+    data.nodes = {
+        AutomationNode { 0, normVal, 0.0, CurveType::singleCurve },
+        AutomationNode { spanTicks, normVal, 0.0, CurveType::singleCurve }
+    };
+    data.targets.push_back(AutomationTargetLink { target, "Input", 10.0f });
+
+    const juce::String baseName = target.displayName.isNotEmpty() ? target.displayName : juce::String("Automation");
+    const juce::String clipName = (baseName.substring(0, 72) + " (Auto)").substring(0, 80);
+    const int newIdx = project.addAutomationChannel(clipName, std::move(data));
+    if (newIdx < 0)
+    {
+        setStatus("Could not create automation clip.");
+        return;
+    }
+
+    const int newChannelId = project.channels[static_cast<std::size_t>(newIdx)].id;
+    workingPattern.addChannel(clipName);
+    channelPicker.addItem(clipName, newIdx + 1);
+
+    int preferredLane = -1;
+    if (target.domain == AutomationDomain::audioClip)
+    {
+        for (const auto& clip : project.clips)
+        {
+            if (clip.isAudio() && clip.id == target.objectId)
+            {
+                preferredLane = clip.lane + 1;
+                break;
+            }
+        }
+    }
+
+    const int lane = findAvailableAutomationLane(startTick, startTick + spanTicks, preferredLane);
+    project.placeAutomationClip(newChannelId, lane, startTick, spanTicks, 0);
+    setPlaylistClipFocus(PlaylistComponent::ClipFocus::automation);
+    publishEdit(true);
+    playlist.selectAutomationClip(newChannelId);
+    repaintAllAutomationIndicators();
+    openAutomationEditor(newChannelId);
+    setStatus("Created automation clip: " + clipName);
+}
+
+void MainContentComponent::linkTargetToAutomationClip(int autoChannelId, const AutomationTarget& target)
+{
+    auto* ch = project.findAutomationChannel(autoChannelId);
+    if (ch == nullptr || !ch->automation)
+        return;
+
+    const bool alreadyLinked = std::any_of(ch->automation->targets.begin(), ch->automation->targets.end(),
+        [&target](const AutomationTargetLink& link) { return link.target.matchesTarget(target); });
+    if (alreadyLinked)
+    {
+        setStatus(target.displayName + " is already linked to " + ch->name + ".");
+        if (automationWindow && editingAutomationChannel == autoChannelId)
+            automationWindow->syncFromProject();
+        return;
+    }
+
+    if (static_cast<int>(ch->automation->targets.size()) >= maxAutomationTargets)
+    {
+        setStatus("This automation clip has reached the maximum of " + juce::String(maxAutomationTargets) + " linked targets.");
+        return;
+    }
+
+    ch->automation->targets.push_back(AutomationTargetLink { target, "Input", 10.0f });
+    if (project.autoInitializeControls)
+        project.setInitializedControl(target, currentNormalizedTargetValue(target));
+
+    publishEdit(true);
+    if (automationWindow && editingAutomationChannel == autoChannelId)
+        automationWindow->syncFromProject();
+    repaintAllAutomationIndicators();
+    setStatus("Linked " + target.displayName + " to " + ch->name + ".");
+}
+
+void MainContentComponent::locateAutomationTarget(const AutomationTarget& target)
+{
+    const auto findChannelIndex = [&](int channelId) -> int
+    {
+        for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+            if (project.channels[static_cast<std::size_t>(i)].id == channelId)
+                return i;
+        return -1;
+    };
+
+    switch (target.domain)
+    {
+        case AutomationDomain::channel:
+        {
+            const int idx = findChannelIndex(target.objectId);
+            if (idx >= 0)
+            {
+                if (rack.getFilter() == ChannelRackComponent::Filter::audio
+                    || rack.getFilter() == ChannelRackComponent::Filter::automation)
+                    setRackFilter(ChannelRackComponent::Filter::all);
+                selectChannel(idx);
+                showEditor(Pane::rack);
+                revealRackRow(rack.instrumentRowY(idx));
+            }
+            break;
+        }
+        case AutomationDomain::sampler:
+        {
+            const int idx = findChannelIndex(target.objectId);
+            if (idx >= 0)
+            {
+                selectChannel(idx);
+                openSampler(idx);
+            }
+            break;
+        }
+        case AutomationDomain::hexion:
+        {
+            const int idx = findChannelIndex(target.objectId);
+            if (idx >= 0 && project.channels[static_cast<std::size_t>(idx)].instrument.kind == ProcessorKind::hexion)
+            {
+                const auto& ch = project.channels[static_cast<std::size_t>(idx)];
+                selectChannel(idx);
+                openHexion(ch.id, ch.name, ch.instrument.hexionPatch);
+            }
+            break;
+        }
+        case AutomationDomain::vst3Instrument:
+        {
+            const int idx = findChannelIndex(target.objectId);
+            if (idx >= 0)
+            {
+                selectChannel(idx);
+                openInstrument();
+            }
+            break;
+        }
+        case AutomationDomain::bus:
+        {
+            if (juce::isPositiveAndBelow(target.objectId, static_cast<int>(project.buses.size())))
+                showEditor(Pane::mixer);
+            break;
+        }
+        case AutomationDomain::busEffect:
+        {
+            if (juce::isPositiveAndBelow(target.objectId, static_cast<int>(project.buses.size())))
+            {
+                const auto& chain = project.buses[static_cast<std::size_t>(target.objectId)].effects;
+                if (juce::isPositiveAndBelow(target.slotIndex, static_cast<int>(chain.size())))
+                {
+                    showEditor(Pane::mixer);
+                    editEffect(target.objectId, static_cast<std::size_t>(target.slotIndex));
+                }
+            }
+            break;
+        }
+        case AutomationDomain::vst3Effect:
+        {
+            if (juce::isPositiveAndBelow(target.objectId, static_cast<int>(project.buses.size())))
+            {
+                auto& chain = project.buses[static_cast<std::size_t>(target.objectId)].effects;
+                if (juce::isPositiveAndBelow(target.slotIndex, static_cast<int>(chain.size())))
+                {
+                    auto& slot = chain[static_cast<std::size_t>(target.slotIndex)];
+                    showEditor(Pane::mixer);
+                    if (slot.runtime || loadProcessor(slot))
+                    {
+                        publishEdit(false);
+                        showPluginEditor(slot);
+                    }
+                }
+            }
+            break;
+        }
+        case AutomationDomain::audioClip:
+        {
+            showEditor(Pane::playlist);
+            setPlaylistClipFocus(PlaylistComponent::ClipFocus::audio);
+            playlist.selectClipById(target.objectId);
+            break;
+        }
+        case AutomationDomain::transportBpm:
+        {
+            bpm.grabKeyboardFocus();
+            break;
+        }
+    }
+
+    animateAutomationTarget(target);
+}
+
+void MainContentComponent::animateAutomationTarget(const AutomationTarget& target)
+{
+    rack.animateTarget(target);
+    mixer.animateTarget(target);
+    if (effectWindow)
+        if (auto* ed = dynamic_cast<EffectEditor*>(effectWindow->getContentComponent()))
+            ed->animateTarget(target);
+    if (samplerWindow)
+        samplerWindow->editor().animateTarget(target);
+    if (hexionWindow)
+        hexionWindow->editor().animateTarget(target);
+    if (target.displayName.isNotEmpty())
+        setStatus("Target: " + target.displayName);
+}
+
+void MainContentComponent::convertAutomationToEvents(int channelId)
+{
+    const auto* autoCh = project.findAutomationChannel(channelId);
+    if (autoCh == nullptr || !autoCh->automation)
+        return;
+
+    const auto& clipData = *autoCh->automation;
+    int targetChannelIdx = -1;
+    if (selectedChannel >= 0 && selectedChannel < static_cast<int>(project.channels.size())
+        && !project.channels[static_cast<std::size_t>(selectedChannel)].isAutomation())
+    {
+        targetChannelIdx = selectedChannel;
+    }
+    else
+    {
+        for (const auto& link : clipData.targets)
+        {
+            if (link.target.domain == AutomationDomain::channel || link.target.domain == AutomationDomain::sampler
+                || link.target.domain == AutomationDomain::hexion || link.target.domain == AutomationDomain::vst3Instrument)
+            {
+                for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+                {
+                    if (project.channels[static_cast<std::size_t>(i)].id == link.target.objectId
+                        && !project.channels[static_cast<std::size_t>(i)].isAutomation())
+                    {
+                        targetChannelIdx = i;
+                        break;
+                    }
+                }
+                if (targetChannelIdx >= 0)
+                    break;
+            }
+        }
+        if (targetChannelIdx < 0)
+        {
+            for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
+            {
+                if (!project.channels[static_cast<std::size_t>(i)].isAutomation())
+                {
+                    targetChannelIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    auto& patRows = workingPattern.getChannels();
+    if (targetChannelIdx >= 0 && targetChannelIdx < static_cast<int>(patRows.size()))
+    {
+        auto& row = patRows[static_cast<std::size_t>(targetChannelIdx)];
+        const bool panMode = stepParameter.getSelectedId() == static_cast<int>(ChannelRackComponent::StepParameter::pan);
+        const int steps = workingPattern.stepCount();
+
+        for (int s = 0; s < steps; ++s)
+        {
+            if (row.steps[static_cast<std::size_t>(s)])
+            {
+                row.steps[static_cast<std::size_t>(s)] = false;
+                row.notes.push_back(MidiNoteEvent { rackStepPitch, s * ticksPerStep, ticksPerStep, 1.0f, 0.0f });
+            }
+        }
+
+        if (row.notes.empty())
+        {
+            for (int s = 0; s < steps; ++s)
+            {
+                const Tick stepStart = s * ticksPerStep;
+                const double val = evaluateAutomationClip(clipData, static_cast<double>(stepStart)).scaled;
+                const float vel = panMode ? 0.8f : static_cast<float>(std::clamp(val, 0.05, 1.0));
+                const float notePan = panMode ? static_cast<float>(std::clamp(val * 2.0 - 1.0, -1.0, 1.0)) : 0.0f;
+                row.notes.push_back(MidiNoteEvent { rackStepPitch, stepStart, ticksPerStep, vel, notePan });
+            }
+        }
+        else
+        {
+            for (auto& note : row.notes)
+            {
+                const double val = evaluateAutomationClip(clipData, static_cast<double>(note.start)).scaled;
+                if (panMode)
+                    note.pan = static_cast<float>(std::clamp(val * 2.0 - 1.0, -1.0, 1.0));
+                else
+                    note.velocity = static_cast<float>(std::clamp(val, 0.01, 1.0));
+            }
+        }
+
+        juce::SystemClipboard::copyTextToClipboard(encodeAutomationStateJson(clipData));
+        publishEdit(true);
+        piano.repaint();
+        noteLane.repaint();
+        setStatus("Baked " + autoCh->name + (panMode ? " into step pan for " : " into step velocity for ")
+                  + project.channels[static_cast<std::size_t>(targetChannelIdx)].name + ".");
+        return;
+    }
+
+    juce::SystemClipboard::copyTextToClipboard(encodeAutomationStateJson(clipData));
+    publishEdit(true);
+    setStatus("Copied automation events JSON for " + autoCh->name + " to clipboard.");
+}
+
+void MainContentComponent::selectAutomationInPlaylist(int channelId)
+{
+    setPlaylistClipFocus(PlaylistComponent::ClipFocus::automation);
+    showEditor(Pane::playlist);
+    if (playlist.selectAutomationClip(channelId))
+        setStatus("Selected automation clip in Playlist.");
+    else
+        setStatus("No instances of this automation clip are placed on the Playlist.");
+}
+
+std::optional<std::pair<AutomationTarget, double>> MainContentComponent::findLastTweakedVstTarget() const
+{
+    std::uint64_t bestSeq = 0;
+    std::optional<std::pair<AutomationTarget, double>> best;
+
+    for (const auto& ch : project.channels)
+    {
+        if (ch.instrument.kind == ProcessorKind::vst3 && ch.instrument.runtime)
+        {
+            const auto lt = ch.instrument.runtime->getLastTweaked();
+            if (lt.paramIndex >= 0 && lt.seq > bestSeq)
+            {
+                bestSeq = lt.seq;
+                auto* param = ch.instrument.runtime->cachedParameter(lt.paramIndex);
+                const juce::String pName = param != nullptr ? param->getName(64) : ("Param " + juce::String(lt.paramIndex));
+                const double val = param != nullptr ? static_cast<double>(param->getValue()) : static_cast<double>(lt.value);
+                best = std::make_pair(
+                    AutomationTarget { AutomationDomain::vst3Instrument, ch.id, -1, lt.paramIndex, -1, ch.name + ": " + pName },
+                    std::clamp(val, 0.0, 1.0));
+            }
+        }
+    }
+
+    for (int busIdx = 0; busIdx < static_cast<int>(project.buses.size()); ++busIdx)
+    {
+        const auto& bus = project.buses[static_cast<std::size_t>(busIdx)];
+        const juce::String busName = busIdx == 0 ? "Master" : ("Insert " + juce::String(busIdx));
+        for (int slotIdx = 0; slotIdx < static_cast<int>(bus.effects.size()); ++slotIdx)
+        {
+            const auto& slot = bus.effects[static_cast<std::size_t>(slotIdx)];
+            if (slot.kind == ProcessorKind::vst3 && slot.runtime)
+            {
+                const auto lt = slot.runtime->getLastTweaked();
+                if (lt.paramIndex >= 0 && lt.seq > bestSeq)
+                {
+                    bestSeq = lt.seq;
+                    auto* param = slot.runtime->cachedParameter(lt.paramIndex);
+                    const juce::String pName = param != nullptr ? param->getName(64) : ("Param " + juce::String(lt.paramIndex));
+                    const double val = param != nullptr ? static_cast<double>(param->getValue()) : static_cast<double>(lt.value);
+                    best = std::make_pair(
+                        AutomationTarget { AutomationDomain::vst3Effect, busIdx, slotIdx, lt.paramIndex, -1,
+                                           busName + " " + slot.name + ": " + pName },
+                        std::clamp(val, 0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    return best;
+}
+
+void MainContentComponent::showPlaylistToolsMenu()
+{
+    const auto lastTweaked = findLastTweakedVstTarget();
+    const auto clips = listAutomationClipSummaries();
+
+    juce::PopupMenu lastTweakedSub;
+    if (lastTweaked.has_value())
+    {
+        lastTweakedSub.addSectionHeader(lastTweaked->first.displayName);
+        addAutomationMenuItems(lastTweakedSub, clips, 9001, 9100);
+    }
+    else
+    {
+        lastTweakedSub.addItem(-1, "(No VST3 parameter tweaked yet)", false);
+    }
+
+    juce::PopupMenu menu;
+    menu.addSubMenu("Last tweaked", lastTweakedSub);
+    menu.addSeparator();
+    menu.addItem(1, "Clear time selection", playlist.getTimeSelection().has_value());
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&playlistToolsButton),
+        [safe = SafePointer(this), epoch = projectEpoch, lastTweaked, clips](int choice)
+        {
+            if (!safe || safe->projectEpoch != epoch || choice == 0)
+                return;
+            if (lastTweaked.has_value()
+                && handleAutomationMenuChoice(choice, lastTweaked->first, clips,
+                       [safe](const AutomationTarget& t) { safe->createAutomationClipForTarget(t); },
+                       [safe](int autoId, const AutomationTarget& t) { safe->linkTargetToAutomationClip(autoId, t); },
+                       9001, 9100))
+                return;
+            if (choice == 1)
+                safe->playlist.clearTimeSelection();
+        });
+}
+
+void MainContentComponent::repaintAllAutomationIndicators()
+{
+    rack.repaintAutomationIndicators();
+    mixer.repaintAutomationIndicators();
+    if (effectWindow)
+        if (auto* ed = dynamic_cast<EffectEditor*>(effectWindow->getContentComponent()))
+            ed->repaintAutomationIndicators();
+    if (samplerWindow)
+        samplerWindow->editor().repaintAutomationIndicators();
+    if (hexionWindow)
+        hexionWindow->editor().repaintAutomationIndicators();
 }
 
 MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)

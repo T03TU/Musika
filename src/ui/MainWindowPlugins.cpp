@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "../engine/SamplerCache.h"
+#include <set>
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -132,7 +133,8 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
     workingPattern.addChannel(name);
     channelPicker.addItem(name, index + 1);
     selectChannel(index);
-    if (rack.getFilter() == ChannelRackComponent::Filter::audio)
+    if (rack.getFilter() == ChannelRackComponent::Filter::audio
+        || rack.getFilter() == ChannelRackComponent::Filter::automation)
         setRackFilter(ChannelRackComponent::Filter::all);
     if (commit)
     {
@@ -551,6 +553,24 @@ void MainContentComponent::openSampler(int channelIndex)
             if (safe)
                 safe->audioEngine.getLiveMidi().reset();
         };
+        editor->onCreateAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->createAutomationClipForTarget(target);
+        };
+        editor->onLinkToAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](int autoId, const AutomationTarget& target)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->linkTargetToAutomationClip(autoId, target);
+        };
+        editor->listAutomationClips = [safe = SafePointer(this)]
+        {
+            return safe ? safe->listAutomationClipSummaries() : std::vector<std::pair<int, juce::String>> {};
+        };
+        editor->queryAutomatedValue = [safe = SafePointer(this)](const AutomationTarget& target)
+        {
+            return safe ? safe->sequencer().getAutomatedTargetValue(target) : std::nullopt;
+        };
 
         const juce::String busLabel = channel.destination <= 0 ? "Master" : "Insert " + juce::String(channel.destination);
         samplerWindow = std::make_unique<ChannelSamplerWindow>(channel.name + " (" + busLabel + ")", std::move(editor));
@@ -620,7 +640,8 @@ void MainContentComponent::openAudioAssetInSampler(int assetId)
             safe->workingPattern.addChannel(name);
             safe->channelPicker.addItem(name, index + 1);
             safe->selectChannel(index);
-            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio)
+            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio
+                || safe->rack.getFilter() == ChannelRackComponent::Filter::automation)
                 safe->setRackFilter(ChannelRackComponent::Filter::all);
             safe->publishEdit();
             safe->revealRackRow(safe->rack.instrumentRowY(index));
@@ -641,6 +662,25 @@ void MainContentComponent::openHexion(int channelId, const juce::String& name, s
         hexionWindow.reset();
         editingHexionChannel = channelId;
         auto editor = std::make_unique<HexionEditor>(std::move(patch), deviceRate());
+        editor->setChannelId(channelId);
+        editor->onCreateAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->createAutomationClipForTarget(target);
+        };
+        editor->onLinkToAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](int autoId, const AutomationTarget& target)
+        {
+            if (safe && safe->projectEpoch == epoch)
+                safe->linkTargetToAutomationClip(autoId, target);
+        };
+        editor->listAutomationClips = [safe = SafePointer(this)]
+        {
+            return safe ? safe->listAutomationClipSummaries() : std::vector<std::pair<int, juce::String>> {};
+        };
+        editor->queryAutomatedValue = [safe = SafePointer(this)](const AutomationTarget& target)
+        {
+            return safe ? safe->sequencer().getAutomatedTargetValue(target) : std::nullopt;
+        };
         editor->onEdit = [safe = SafePointer(this), epoch = projectEpoch, channelId](auto current, bool commit)
         {
             if (!safe || safe->projectEpoch != epoch)
@@ -804,6 +844,26 @@ void MainContentComponent::showEffects(int bus, int selectedSlot, juce::Componen
             if (index >= effectsNow.size())
                 return;
             auto& slot = effectsNow[index];
+            const auto swapBusEffectTargets = [&](int slotA, int slotB)
+            {
+                const auto remap = [bus, slotA, slotB](AutomationTarget& t)
+                {
+                    if ((t.domain == AutomationDomain::busEffect || t.domain == AutomationDomain::vst3Effect)
+                        && t.objectId == bus)
+                    {
+                        if (t.slotIndex == slotA)
+                            t.slotIndex = slotB;
+                        else if (t.slotIndex == slotB)
+                            t.slotIndex = slotA;
+                    }
+                };
+                for (auto& ch : safe->project.channels)
+                    if (ch.automation)
+                        for (auto& link : ch.automation->targets)
+                            remap(link.target);
+                for (auto& ic : safe->project.initializedControls)
+                    remap(ic.target);
+            };
             switch ((id - 100) % 10)
             {
                 case 0:
@@ -814,8 +874,20 @@ void MainContentComponent::showEffects(int bus, int selectedSlot, juce::Componen
                     }
                     return;
                 case 1: safe->editEffect(bus, index); return;
-                case 3: if (index > 0) std::swap(slot, effectsNow[index - 1]); break;
-                case 4: if (index + 1 < effectsNow.size()) std::swap(slot, effectsNow[index + 1]); break;
+                case 3:
+                    if (index > 0)
+                    {
+                        std::swap(slot, effectsNow[index - 1]);
+                        swapBusEffectTargets(static_cast<int>(index), static_cast<int>(index - 1));
+                    }
+                    break;
+                case 4:
+                    if (index + 1 < effectsNow.size())
+                    {
+                        std::swap(slot, effectsNow[index + 1]);
+                        swapBusEffectTargets(static_cast<int>(index), static_cast<int>(index + 1));
+                    }
+                    break;
                 case 5:
                     if (slot.runtime && slot.runtime == safe->editingPlugin)
                     {
@@ -824,6 +896,33 @@ void MainContentComponent::showEffects(int bus, int selectedSlot, juce::Componen
                         safe->editingPlugin.reset();
                     }
                     effectsNow.erase(effectsNow.begin() + static_cast<std::ptrdiff_t>(index));
+                    {
+                        const int removedSlot = static_cast<int>(index);
+                        const auto matchesRemoved = [bus, removedSlot](const AutomationTarget& t)
+                        {
+                            return (t.domain == AutomationDomain::busEffect || t.domain == AutomationDomain::vst3Effect)
+                                && t.objectId == bus && t.slotIndex == removedSlot;
+                        };
+                        const auto shiftRemaining = [bus, removedSlot](AutomationTarget& t)
+                        {
+                            if ((t.domain == AutomationDomain::busEffect || t.domain == AutomationDomain::vst3Effect)
+                                && t.objectId == bus && t.slotIndex > removedSlot)
+                            {
+                                --t.slotIndex;
+                            }
+                        };
+                        for (auto& ch : safe->project.channels)
+                        {
+                            if (!ch.automation)
+                                continue;
+                            std::erase_if(ch.automation->targets, [&](const auto& link) { return matchesRemoved(link.target); });
+                            for (auto& link : ch.automation->targets)
+                                shiftRemaining(link.target);
+                        }
+                        std::erase_if(safe->project.initializedControls, [&](const auto& ic) { return matchesRemoved(ic.target); });
+                        for (auto& ic : safe->project.initializedControls)
+                            shiftRemaining(ic.target);
+                    }
                     break;
                 default: return;
             }
@@ -900,6 +999,21 @@ void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
     };
     const auto channel = bus == 0 ? juce::String("Master") : "Insert " + juce::String(bus);
     auto panel = std::make_unique<EffectEditor>(slot.kind, slot.name, channel, *read());
+    int slotIndex = -1;
+    if (validBus(project, bus))
+    {
+        const auto& chain = project.buses[static_cast<std::size_t>(bus)].effects;
+        for (int i = 0; i < static_cast<int>(chain.size()); ++i)
+        {
+            if (&chain[static_cast<std::size_t>(i)] == &slot
+                || (slot.runtime && chain[static_cast<std::size_t>(i)].runtime == slot.runtime))
+            {
+                slotIndex = i;
+                break;
+            }
+        }
+    }
+    panel->setTargetContext(bus, slotIndex);
     panel->readState = read;
     panel->onEdit = [safe = SafePointer(this), locate](const EffectEditor::State& state, bool commit)
     {
@@ -911,6 +1025,24 @@ void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
             safe->mixer.refreshEffects();
             safe->publishEdit(commit);
         }
+    };
+    panel->onCreateAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
+    {
+        if (safe && safe->projectEpoch == epoch)
+            safe->createAutomationClipForTarget(target);
+    };
+    panel->onLinkToAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](int autoId, const AutomationTarget& target)
+    {
+        if (safe && safe->projectEpoch == epoch)
+            safe->linkTargetToAutomationClip(autoId, target);
+    };
+    panel->listAutomationClips = [safe = SafePointer(this)]
+    {
+        return safe ? safe->listAutomationClipSummaries() : std::vector<std::pair<int, juce::String>> {};
+    };
+    panel->queryAutomatedValue = [safe = SafePointer(this)](const AutomationTarget& target)
+    {
+        return safe ? safe->sequencer().getAutomatedTargetValue(target) : std::nullopt;
     };
     if (effectWindow)
         effectWindow->closeButtonPressed();
@@ -1023,10 +1155,33 @@ bool MainContentComponent::prepareExportProcessors(Project& offline, double rate
         if (used[i] && !loadProcessor(instrument, true, rate))
             return false;
     }
-    for (auto& bus : offline.buses)
-        for (auto& effect : bus.effects)
-            if (effect.kind == ProcessorKind::vst3 && !bus.bypassEffects && !effect.bypass && !loadProcessor(effect, true, rate))
+    std::set<std::pair<int, int>> automatedBusEffects;
+    const auto trackAutomatedTarget = [&](const AutomationTarget& target)
+    {
+        if (target.domain == AutomationDomain::busEffect || target.domain == AutomationDomain::vst3Effect)
+            automatedBusEffects.insert({ target.objectId, target.slotIndex });
+    };
+    for (const auto& ch : offline.channels)
+        if (ch.isAutomation())
+            for (const auto& link : ch.automation->targets)
+                trackAutomatedTarget(link.target);
+    for (const auto& ic : offline.initializedControls)
+        trackAutomatedTarget(ic.target);
+
+    for (int busIdx = 0; busIdx < static_cast<int>(offline.buses.size()); ++busIdx)
+    {
+        auto& bus = offline.buses[static_cast<std::size_t>(busIdx)];
+        for (int slotIdx = 0; slotIdx < static_cast<int>(bus.effects.size()); ++slotIdx)
+        {
+            auto& effect = bus.effects[static_cast<std::size_t>(slotIdx)];
+            if (effect.kind != ProcessorKind::vst3)
+                continue;
+            const bool automated = automatedBusEffects.contains({ busIdx, slotIdx });
+            effect.runtime.reset();
+            if (((!bus.bypassEffects && !effect.bypass) || automated) && !loadProcessor(effect, true, rate))
                 return false;
+        }
+    }
     return true;
 }
 }

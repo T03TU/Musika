@@ -8,7 +8,7 @@
 namespace musika::engine
 {
 // Existing numeric values are stored in project files.
-enum class ProcessorKind { none, tone, filter, compressor, delay, reverb, vst3, equalizer, hexion };
+enum class ProcessorKind { none, tone, filter, compressor, delay, reverb, vst3, equalizer, hexion, automation = 9 };
 
 constexpr bool isHostedInstrument(ProcessorKind kind) noexcept
 {

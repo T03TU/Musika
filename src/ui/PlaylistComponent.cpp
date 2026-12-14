@@ -40,6 +40,31 @@ juce::Rectangle<float> PlaylistComponent::bounds(const Clip& clip) const
              std::max(3.0f, width - 2.0f), static_cast<float>(laneHeight - 6) };
 }
 
+juce::Rectangle<float> PlaylistComponent::automationBodyRect(const juce::Rectangle<float>& area) const noexcept
+{
+    return area.withTrimmedTop(std::min(autoHeaderHeight, area.getHeight())).reduced(2.0f, 3.0f);
+}
+
+void PlaylistComponent::setTimeSelection(Tick startTick, Tick endTick)
+{
+    const Tick lo = std::clamp(std::min(startTick, endTick), 0, timelineLimit);
+    const Tick hi = std::clamp(std::max(startTick, endTick), 0, timelineLimit);
+    if (hi > lo)
+        timeSelection = std::make_pair(lo, hi);
+    else
+        timeSelection.reset();
+    repaint();
+}
+
+void PlaylistComponent::clearTimeSelection() noexcept
+{
+    if (timeSelection.has_value())
+    {
+        timeSelection.reset();
+        repaint();
+    }
+}
+
 void PlaylistComponent::fit()
 {
     double end = 0.0;
@@ -82,11 +107,173 @@ void PlaylistComponent::paint(juce::Graphics& g)
             g.drawVerticalLine(x, static_cast<float>(rulerY + rulerHeight), static_cast<float>(visible.getBottom()));
     }
 
+    if (timeSelection && timeSelection->second > timeSelection->first)
+    {
+        const float selX0 = std::max(static_cast<float>(headerWidth), xAt(toBeats(timeSelection->first)));
+        const float selX1 = std::max(selX0, xAt(toBeats(timeSelection->second)));
+        const float laneTop = static_cast<float>(rulerY + rulerHeight);
+        const float laneBot = static_cast<float>(visible.getBottom());
+        if (laneBot > laneTop)
+        {
+            g.setColour(accent.withAlpha(0.10f));
+            g.fillRect(selX0, laneTop, selX1 - selX0, laneBot - laneTop);
+            g.setColour(accent.withAlpha(0.45f));
+            g.drawVerticalLine(static_cast<int>(selX0), laneTop, laneBot);
+            g.drawVerticalLine(static_cast<int>(selX1), laneTop, laneBot);
+        }
+    }
+
+    const auto drawAutomationClip = [&](const Clip& clip, const juce::Rectangle<float>& area)
+    {
+        const auto* autoCh = project.findAutomationChannel(clip.automationChannelId);
+        const juce::Colour baseAmber = autoCh != nullptr
+            ? juce::Colour(autoCh->automation->colourArgb)
+            : juce::Colour(0xffff9c2au);
+        const bool isMuted = autoCh != nullptr && autoCh->mix.muted;
+        const auto clipColour = isMuted ? baseAmber.interpolatedWith(muted, 0.55f) : baseAmber;
+
+        g.setColour(clipColour.interpolatedWith(panel, 0.78f));
+        g.fillRoundedRectangle(area, 5.0f);
+
+        const float headerH = std::min(autoHeaderHeight, area.getHeight());
+        const auto headerRect = area.withHeight(headerH);
+        g.setColour(clipColour.withAlpha(isMuted ? 0.22f : 0.36f));
+        g.fillRoundedRectangle(headerRect, 4.0f);
+        g.setColour(clipColour.withAlpha(0.88f));
+        g.fillRoundedRectangle(area.withWidth(std::min(3.0f, area.getWidth())).reduced(0.0f, 2.0f), 1.5f);
+
+        if (autoCh != nullptr && clip.automationLength > 0)
+        {
+            const auto body = automationBodyRect(area);
+            if (body.getWidth() >= 6.0f && body.getHeight() >= 8.0f)
+            {
+                const auto& data = *autoCh->automation;
+                const int sampleCols = std::clamp(static_cast<int>(std::ceil(body.getWidth() / 2.0f)), 2, 512);
+                juce::Path splinePath;
+                juce::Path lfoPath;
+
+                for (int s = 0; s <= sampleCols; ++s)
+                {
+                    const double u = static_cast<double>(s) / static_cast<double>(sampleCols);
+                    const double localTick = static_cast<double>(clip.automationStart)
+                        + u * static_cast<double>(clip.automationLength);
+                    const double rawVal = evaluateRawSpline(data.nodes, localTick);
+                    const float px = body.getX() + static_cast<float>(u) * body.getWidth();
+                    const float py = body.getBottom() - static_cast<float>(std::clamp(rawVal, 0.0, 1.0)) * body.getHeight();
+
+                    if (s == 0)
+                        splinePath.startNewSubPath(px, py);
+                    else
+                        splinePath.lineTo(px, py);
+
+                    if (data.lfo.enabled)
+                    {
+                        const double localBeats = localTick / static_cast<double>(ticksPerBeat);
+                        const double lfoVal = evaluateClipLfo(data.lfo, localBeats);
+                        const double level = std::clamp(data.lfo.level, -1.0, 1.0);
+                        double combinedVal = rawVal;
+                        if (data.lfo.mode == LfoCombinerMode::multiply)
+                            combinedVal = rawVal * (1.0 + lfoVal * level);
+                        else
+                            combinedVal = rawVal + lfoVal * level * 0.5;
+                        combinedVal = std::clamp(combinedVal, 0.0, 1.0);
+                        const float ly = body.getBottom()
+                            - static_cast<float>(combinedVal) * body.getHeight();
+                        if (s == 0)
+                            lfoPath.startNewSubPath(px, ly);
+                        else
+                            lfoPath.lineTo(px, ly);
+                    }
+                }
+
+                juce::Path areaFill = splinePath;
+                areaFill.lineTo(body.getRight(), body.getBottom());
+                areaFill.lineTo(body.getX(), body.getBottom());
+                areaFill.closeSubPath();
+                g.setColour(clipColour.withAlpha(isMuted ? 0.10f : 0.20f));
+                g.fillPath(areaFill);
+
+                g.setColour(clipColour.withAlpha(isMuted ? 0.55f : 0.95f));
+                g.strokePath(splinePath, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+                if (data.lfo.enabled)
+                {
+                    juce::Path dashed;
+                    const float dashes[2] { 4.0f, 3.0f };
+                    juce::PathStrokeType(1.3f).createDashedStroke(dashed, lfoPath, dashes, 2);
+                    g.setColour(juce::Colour(0xffb48eff).withAlpha(isMuted ? 0.45f : 0.9f));
+                    g.fillPath(dashed);
+                }
+
+                const Tick clipEnd = clip.automationStart + clip.automationLength;
+                const bool clipIsSelected = (clip.id == selected);
+                for (std::size_t i = 0; i < data.nodes.size(); ++i)
+                {
+                    const auto& n = data.nodes[i];
+                    if (n.tick >= clip.automationStart && n.tick <= clipEnd)
+                    {
+                        const auto pt = autoPointFor(clip, body, n.tick, n.value);
+                        const bool nodeSelected = clipIsSelected && selectedAutoNodes.count(static_cast<int>(i)) > 0;
+                        if (nodeSelected)
+                        {
+                            g.setColour(juce::Colours::white.withAlpha(0.9f));
+                            g.drawEllipse(pt.x - 5.2f, pt.y - 5.2f, 10.4f, 10.4f, 1.5f);
+                        }
+                        g.setColour(panel);
+                        g.fillEllipse(pt.x - 4.2f, pt.y - 4.2f, 8.4f, 8.4f);
+                        g.setColour(nodeSelected ? juce::Colours::white : clipColour);
+                        g.fillEllipse(pt.x - 3.0f, pt.y - 3.0f, 6.0f, 6.0f);
+                    }
+
+                    if (i + 1 < data.nodes.size() && data.nodes[i + 1].curve != CurveType::hold)
+                    {
+                        const auto& next = data.nodes[i + 1];
+                        const Tick midTick = static_cast<Tick>(std::llround(0.5 * (static_cast<double>(n.tick) + static_cast<double>(next.tick))));
+                        if (midTick >= clip.automationStart && midTick <= clipEnd)
+                        {
+                            const double midVal = evaluateRawSpline(data.nodes, static_cast<double>(midTick));
+                            const auto mpt = autoPointFor(clip, body, midTick, midVal);
+                            g.setColour(panel.withAlpha(0.85f));
+                            g.fillEllipse(mpt.x - 3.2f, mpt.y - 3.2f, 6.4f, 6.4f);
+                            g.setColour(juce::Colour(0xff5ce6b8));
+                            g.drawEllipse(mpt.x - 3.2f, mpt.y - 3.2f, 6.4f, 6.4f, 1.25f);
+                        }
+                    }
+                }
+            }
+        }
+
+        auto label = autoCh != nullptr ? autoCh->name : ("Automation #" + juce::String(clip.automationChannelId));
+        if (isMuted)
+            label += " [MUTE]";
+        g.setColour(text);
+        g.setFont(font(11.5f, juce::Font::bold));
+        g.drawFittedText(label, headerRect.toNearestInt().reduced(6, 1), juce::Justification::centredLeft, 1);
+
+        if (clip.id == selected)
+        {
+            g.setColour(clipColour);
+            g.drawRoundedRectangle(area, 5.0f, 1.5f);
+        }
+        if (autoGesture == AutoGesture::marquee && clip.id == autoEditClipId && !autoMarqueeRect.isEmpty())
+        {
+            g.setColour(accent.withAlpha(0.16f));
+            g.fillRect(autoMarqueeRect);
+            g.setColour(accent.withAlpha(0.85f));
+            g.drawRect(autoMarqueeRect, 1.0f);
+        }
+    };
+
     const auto drawClip = [&](const Clip& clip)
     {
         const auto area = bounds(clip);
         if (!area.intersects(visible.toFloat()))
             return;
+        if (clip.isAutomation())
+        {
+            drawAutomationClip(clip, area);
+            return;
+        }
         const auto* asset = project.findAsset(clip.assetId);
         const auto* pattern = project.findPattern(clip.patternId);
         const auto* linked = asset != nullptr ? project.findSamplerForAsset(*asset) : nullptr;
@@ -185,6 +372,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
             name += tags;
         }
         g.setColour(text);
+        g.setFont(font(13.0f, juce::Font::bold));
         g.drawFittedText(missing ? "Missing: " + name : name, area.toNearestInt().withHeight(23).reduced(6, 2),
                          juce::Justification::centredLeft, 1);
         if (clip.id == selected)
@@ -217,6 +405,15 @@ void PlaylistComponent::paint(juce::Graphics& g)
 
     g.setColour(panel);
     g.fillRect(0, rulerY, getWidth(), rulerHeight);
+    if (timeSelection && timeSelection->second > timeSelection->first)
+    {
+        const float selX0 = std::max(static_cast<float>(headerWidth), xAt(toBeats(timeSelection->first)));
+        const float selX1 = std::max(selX0, xAt(toBeats(timeSelection->second)));
+        g.setColour(accent.withAlpha(0.24f));
+        g.fillRect(selX0, static_cast<float>(rulerY), selX1 - selX0, static_cast<float>(rulerHeight));
+        g.setColour(accent);
+        g.fillRect(selX0, static_cast<float>(rulerY), selX1 - selX0, 3.0f);
+    }
     g.setColour(muted);
     g.setFont(font(13.0f, juce::Font::bold));
     g.drawText("LANES", 12, rulerY, headerWidth - 20, rulerHeight, juce::Justification::centredLeft);
@@ -247,6 +444,419 @@ Clip* PlaylistComponent::clipById(int id)
     return found == project.clips.end() ? nullptr : &*found;
 }
 
+const Clip* PlaylistComponent::findHitClip(juce::Point<float> pos) const
+{
+    const auto matchesFocus = [this](const Clip& c)
+    {
+        switch (clipFocus)
+        {
+            case ClipFocus::automation: return c.isAutomation();
+            case ClipFocus::audio:      return c.isAudio();
+            case ClipFocus::pattern:    return c.isPattern();
+        }
+        return false;
+    };
+    for (auto it = project.clips.rbegin(); it != project.clips.rend(); ++it)
+        if (matchesFocus(*it) && bounds(*it).contains(pos))
+            return &*it;
+    for (auto it = project.clips.rbegin(); it != project.clips.rend(); ++it)
+        if (bounds(*it).contains(pos))
+            return &*it;
+    return nullptr;
+}
+
+Tick PlaylistComponent::autoTickAtX(const Clip& clip, const juce::Rectangle<float>& body, float px, bool applySnap) const noexcept
+{
+    if (body.getWidth() <= 0.0f || clip.automationLength <= 0)
+        return clip.automationStart;
+    const double rel = std::clamp((static_cast<double>(px) - body.getX()) / body.getWidth(), 0.0, 1.0);
+    const double rawTick = static_cast<double>(clip.automationStart) + rel * static_cast<double>(clip.automationLength);
+    if (!applySnap)
+        return std::clamp(static_cast<Tick>(std::llround(rawTick)), 0, timelineLimit - 1);
+    const double step = static_cast<double>(std::max<Tick>(1, snap));
+    const double snapped = std::round(rawTick / step) * step;
+    return std::clamp(static_cast<Tick>(std::llround(snapped)), 0, timelineLimit - 1);
+}
+
+double PlaylistComponent::autoValueAtY(const juce::Rectangle<float>& body, float py) const noexcept
+{
+    if (body.getHeight() <= 0.0f)
+        return 0.5;
+    return std::clamp((body.getBottom() - static_cast<double>(py)) / body.getHeight(), 0.0, 1.0);
+}
+
+juce::Point<float> PlaylistComponent::autoPointFor(const Clip& clip, const juce::Rectangle<float>& body, Tick tick, double value) const noexcept
+{
+    const double len = static_cast<double>(std::max<Tick>(1, clip.automationLength));
+    const float u = static_cast<float>((static_cast<double>(tick) - static_cast<double>(clip.automationStart)) / len);
+    const float x = body.getX() + u * body.getWidth();
+    const float y = body.getBottom() - static_cast<float>(std::clamp(value, 0.0, 1.0)) * body.getHeight();
+    return { x, y };
+}
+
+int PlaylistComponent::hitTestAutoNode(const Clip& clip, const AutomationClipData& data, juce::Point<float> pos) const
+{
+    const auto body = automationBodyRect(bounds(clip));
+    const Tick clipEnd = clip.automationStart + clip.automationLength;
+    int best = -1;
+    float bestDist = 9.0f;
+    for (std::size_t i = 0; i < data.nodes.size(); ++i)
+    {
+        const auto& n = data.nodes[i];
+        if (n.tick < clip.automationStart || n.tick > clipEnd)
+            continue;
+        const float d = pos.getDistanceFrom(autoPointFor(clip, body, n.tick, n.value));
+        if (d < bestDist)
+        {
+            bestDist = d;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+int PlaylistComponent::hitTestAutoTension(const Clip& clip, const AutomationClipData& data, juce::Point<float> pos) const
+{
+    const auto body = automationBodyRect(bounds(clip));
+    const Tick clipEnd = clip.automationStart + clip.automationLength;
+    int best = -1;
+    float bestDist = 9.0f;
+    for (std::size_t i = 0; i + 1 < data.nodes.size(); ++i)
+    {
+        if (data.nodes[i + 1].curve == CurveType::hold)
+            continue;
+        const Tick midTick = static_cast<Tick>(std::llround(0.5 * (static_cast<double>(data.nodes[i].tick) + static_cast<double>(data.nodes[i + 1].tick))));
+        if (midTick < clip.automationStart || midTick > clipEnd)
+            continue;
+        const double midVal = evaluateRawSpline(data.nodes, static_cast<double>(midTick));
+        const float d = pos.getDistanceFrom(autoPointFor(clip, body, midTick, midVal));
+        if (d < bestDist)
+        {
+            bestDist = d;
+            best = static_cast<int>(i + 1);
+        }
+    }
+    return best;
+}
+
+int PlaylistComponent::insertOrUpdateAutoNode(AutomationClipData& data, Tick tick, double value, CurveType curve)
+{
+    const double clampedVal = std::clamp(value, 0.0, 1.0);
+    const Tick clampedTick = std::clamp(tick, 0, timelineLimit - 1);
+    for (std::size_t i = 0; i < data.nodes.size(); ++i)
+    {
+        if (data.nodes[i].tick == clampedTick)
+        {
+            data.nodes[i].value = clampedVal;
+            data.nodes[i].curve = curve;
+            return static_cast<int>(i);
+        }
+    }
+    if (static_cast<int>(data.nodes.size()) >= maxAutomationNodes)
+        return -1;
+    const auto it = std::lower_bound(data.nodes.begin(), data.nodes.end(), clampedTick,
+                                     [](const AutomationNode& n, Tick t) { return n.tick < t; });
+    const int idx = static_cast<int>(it - data.nodes.begin());
+    data.nodes.insert(it, AutomationNode { clampedTick, clampedVal, 0.0, curve });
+    return idx;
+}
+
+bool PlaylistComponent::handleAutomationBodyMouseDown(const Clip& clip, const juce::MouseEvent& e)
+{
+    auto* autoCh = project.findAutomationChannel(clip.automationChannelId);
+    if (autoCh == nullptr)
+        return false;
+    auto& data = *autoCh->automation;
+    const auto body = automationBodyRect(bounds(clip));
+
+    if (e.mods.isMiddleButtonDown())
+    {
+        selectedAutoNodes.clear();
+        repaint();
+        return true;
+    }
+
+    const int nodeIdx = hitTestAutoNode(clip, data, e.position);
+    if (nodeIdx >= 0)
+    {
+        if (e.mods.isPopupMenu())
+        {
+            if (selectedAutoNodes.count(nodeIdx) == 0)
+                selectedAutoNodes = { nodeIdx };
+            showAutomationNodeMenu(clip.id, nodeIdx);
+            repaint();
+            return true;
+        }
+        if (e.mods.isShiftDown() || e.getNumberOfClicks() >= 2)
+        {
+            if (data.nodes.size() > 2)
+            {
+                data.nodes.erase(data.nodes.begin() + nodeIdx);
+                selectedAutoNodes.clear();
+                commit();
+            }
+            return true;
+        }
+        if (e.mods.isLeftButtonDown())
+        {
+            if (selectedAutoNodes.count(nodeIdx) == 0)
+                selectedAutoNodes = { nodeIdx };
+            autoGesture = AutoGesture::moveNodes;
+            autoEditClipId = clip.id;
+            autoEditChannelId = clip.automationChannelId;
+            autoDragAnchorNode = nodeIdx;
+            autoDragStartTick = data.nodes[static_cast<std::size_t>(nodeIdx)].tick;
+            autoDragStartValue = data.nodes[static_cast<std::size_t>(nodeIdx)].value;
+            autoOriginalNodes = data.nodes;
+            repaint();
+            return true;
+        }
+    }
+
+    const int tensionIdx = hitTestAutoTension(clip, data, e.position);
+    if (tensionIdx >= 1)
+    {
+        if (e.mods.isPopupMenu())
+        {
+            showAutomationCurveMenu(clip.id, tensionIdx);
+            return true;
+        }
+        if (e.getNumberOfClicks() >= 2)
+        {
+            data.nodes[static_cast<std::size_t>(tensionIdx)].tension = 0.0;
+            commit();
+            return true;
+        }
+        if (e.mods.isLeftButtonDown())
+        {
+            autoGesture = AutoGesture::bendTension;
+            autoEditClipId = clip.id;
+            autoEditChannelId = clip.automationChannelId;
+            autoDragAnchorNode = tensionIdx;
+            autoTensionStart = data.nodes[static_cast<std::size_t>(tensionIdx)].tension;
+            autoOriginalNodes = data.nodes;
+            return true;
+        }
+    }
+
+    if (e.mods.isPopupMenu())
+    {
+        const Tick t = autoTickAtX(clip, body, e.position.x, !e.mods.isAltDown());
+        const double v = autoValueAtY(body, e.position.y);
+        if (stepMode && e.mods.isShiftDown())
+        {
+            autoOriginalNodes = data.nodes;
+            autoGesture = AutoGesture::drawHoldSteps;
+            autoEditClipId = clip.id;
+            autoEditChannelId = clip.automationChannelId;
+            const int inserted = insertOrUpdateAutoNode(data, t, v, CurveType::hold);
+            if (inserted >= 0)
+                selectedAutoNodes = { inserted };
+            repaint();
+            return true;
+        }
+        const int inserted = insertOrUpdateAutoNode(data, t, v, CurveType::singleCurve);
+        if (inserted >= 0)
+        {
+            selectedAutoNodes = { inserted };
+            commit();
+        }
+        return true;
+    }
+
+    if (e.mods.isLeftButtonDown())
+    {
+        if (e.mods.isCtrlDown())
+        {
+            autoGesture = AutoGesture::marquee;
+            autoEditClipId = clip.id;
+            autoEditChannelId = clip.automationChannelId;
+            autoMarqueeToggle = e.mods.isShiftDown();
+            autoMarqueeBase = selectedAutoNodes;
+            autoMarqueeRect = { e.position.x, e.position.y, 0.0f, 0.0f };
+            repaint();
+            return true;
+        }
+        if (stepMode)
+        {
+            autoOriginalNodes = data.nodes;
+            autoGesture = AutoGesture::drawSteps;
+            autoEditClipId = clip.id;
+            autoEditChannelId = clip.automationChannelId;
+            const Tick t = autoTickAtX(clip, body, e.position.x, !e.mods.isAltDown());
+            const double v = autoValueAtY(body, e.position.y);
+            const int inserted = insertOrUpdateAutoNode(data, t, v, CurveType::singleCurve);
+            if (inserted >= 0)
+                selectedAutoNodes = { inserted };
+            repaint();
+            return true;
+        }
+        selectedAutoNodes.clear();
+        repaint();
+        return true;
+    }
+
+    return false;
+}
+
+void PlaylistComponent::handleAutomationBodyMouseDrag(const juce::MouseEvent& e)
+{
+    const auto* clip = clipById(autoEditClipId);
+    auto* autoCh = project.findAutomationChannel(autoEditChannelId);
+    if (clip == nullptr || autoCh == nullptr)
+        return;
+    auto& data = *autoCh->automation;
+    const auto body = automationBodyRect(bounds(*clip));
+
+    if (autoGesture == AutoGesture::marquee)
+    {
+        const auto p0 = e.getMouseDownPosition().toFloat();
+        const auto p1 = e.position;
+        autoMarqueeRect = juce::Rectangle<float>::leftTopRightBottom(
+            std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::max(p0.x, p1.x), std::max(p0.y, p1.y));
+        std::set<int> enclosed;
+        const Tick clipEnd = clip->automationStart + clip->automationLength;
+        for (std::size_t i = 0; i < data.nodes.size(); ++i)
+        {
+            const auto& n = data.nodes[i];
+            if (n.tick < clip->automationStart || n.tick > clipEnd)
+                continue;
+            if (autoMarqueeRect.contains(autoPointFor(*clip, body, n.tick, n.value)))
+                enclosed.insert(static_cast<int>(i));
+        }
+        if (autoMarqueeToggle)
+        {
+            selectedAutoNodes = autoMarqueeBase;
+            for (int idx : enclosed)
+            {
+                if (selectedAutoNodes.count(idx) > 0)
+                    selectedAutoNodes.erase(idx);
+                else
+                    selectedAutoNodes.insert(idx);
+            }
+        }
+        else
+        {
+            selectedAutoNodes = std::move(enclosed);
+        }
+        repaint();
+        return;
+    }
+
+    if (autoGesture == AutoGesture::drawSteps || autoGesture == AutoGesture::drawHoldSteps)
+    {
+        const Tick t = autoTickAtX(*clip, body, e.position.x, !e.mods.isAltDown());
+        const double v = autoValueAtY(body, e.position.y);
+        const auto curve = autoGesture == AutoGesture::drawHoldSteps ? CurveType::hold : CurveType::singleCurve;
+        const int inserted = insertOrUpdateAutoNode(data, t, v, curve);
+        if (inserted >= 0)
+            selectedAutoNodes = { inserted };
+        repaint();
+        return;
+    }
+
+    if (autoGesture == AutoGesture::bendTension)
+    {
+        if (autoDragAnchorNode < 1 || !juce::isPositiveAndBelow(autoDragAnchorNode, static_cast<int>(data.nodes.size())))
+            return;
+        const auto idx = static_cast<std::size_t>(autoDragAnchorNode);
+        const double sign = (data.nodes[idx].value >= data.nodes[idx - 1].value) ? 1.0 : -1.0;
+        const double sens = e.mods.isShiftDown() ? 180.0 : 70.0;
+        const double dy = static_cast<double>(e.position.y - e.getMouseDownPosition().y);
+        data.nodes[idx].tension = std::clamp(autoTensionStart + sign * dy / sens, -1.0, 1.0);
+        repaint();
+        return;
+    }
+
+    if (autoGesture == AutoGesture::moveNodes)
+    {
+        if (!juce::isPositiveAndBelow(autoDragAnchorNode, static_cast<int>(autoOriginalNodes.size())))
+            return;
+        const auto p0 = e.getMouseDownPosition();
+        const double len = static_cast<double>(std::max<Tick>(1, clip->automationLength));
+        const double rawDt = body.getWidth() > 0.0f
+            ? static_cast<double>(e.position.x - p0.x) / body.getWidth() * len : 0.0;
+        const double rawDv = body.getHeight() > 0.0f
+            ? -static_cast<double>(e.position.y - p0.y) / body.getHeight() : 0.0;
+
+        double dv = e.mods.isShiftDown() ? 0.0 : rawDv;
+        Tick dt = 0;
+        if (!e.mods.isCtrlDown())
+        {
+            double targetTick = static_cast<double>(autoDragStartTick) + rawDt;
+            if (!e.mods.isAltDown())
+            {
+                const double step = static_cast<double>(std::max<Tick>(1, snap));
+                targetTick = std::round(targetTick / step) * step;
+            }
+            dt = static_cast<Tick>(std::llround(targetTick)) - autoDragStartTick;
+        }
+
+        data.nodes = autoOriginalNodes;
+        const int nCount = static_cast<int>(data.nodes.size());
+
+        if (slideMode && selectedAutoNodes.size() <= 1)
+        {
+            const Tick minDt = autoDragAnchorNode > 0
+                ? data.nodes[static_cast<std::size_t>(autoDragAnchorNode - 1)].tick - autoDragStartTick
+                : -autoDragStartTick;
+            const Tick maxDt = (timelineLimit - 1) - data.nodes.back().tick;
+            const Tick appliedDt = std::clamp(dt, minDt, std::max(minDt, maxDt));
+            for (int i = autoDragAnchorNode; i < nCount; ++i)
+                data.nodes[static_cast<std::size_t>(i)].tick = std::clamp(
+                    data.nodes[static_cast<std::size_t>(i)].tick + appliedDt, 0, timelineLimit - 1);
+            data.nodes[static_cast<std::size_t>(autoDragAnchorNode)].value = std::clamp(autoDragStartValue + dv, 0.0, 1.0);
+        }
+        else
+        {
+            Tick minDt = -timelineLimit;
+            Tick maxDt = timelineLimit;
+            for (int idx : selectedAutoNodes)
+            {
+                if (!juce::isPositiveAndBelow(idx, nCount))
+                    continue;
+                const Tick origT = autoOriginalNodes[static_cast<std::size_t>(idx)].tick;
+                minDt = std::max(minDt, -origT);
+                maxDt = std::min(maxDt, (timelineLimit - 1) - origT);
+                if (idx > 0 && selectedAutoNodes.count(idx - 1) == 0)
+                    minDt = std::max(minDt, autoOriginalNodes[static_cast<std::size_t>(idx - 1)].tick - origT);
+                if (idx + 1 < nCount && selectedAutoNodes.count(idx + 1) == 0)
+                    maxDt = std::min(maxDt, autoOriginalNodes[static_cast<std::size_t>(idx + 1)].tick - origT);
+            }
+            const Tick appliedDt = std::clamp(dt, minDt, std::max(minDt, maxDt));
+            for (int idx : selectedAutoNodes)
+            {
+                if (!juce::isPositiveAndBelow(idx, nCount))
+                    continue;
+                auto& n = data.nodes[static_cast<std::size_t>(idx)];
+                n.tick = std::clamp(n.tick + appliedDt, 0, timelineLimit - 1);
+                n.value = std::clamp(n.value + dv, 0.0, 1.0);
+            }
+        }
+        repaint();
+    }
+}
+
+void PlaylistComponent::handleAutomationBodyMouseUp()
+{
+    const auto g = std::exchange(autoGesture, AutoGesture::none);
+    autoMarqueeRect = {};
+    if (g == AutoGesture::moveNodes || g == AutoGesture::bendTension
+        || g == AutoGesture::drawSteps || g == AutoGesture::drawHoldSteps)
+    {
+        if (auto* autoCh = project.findAutomationChannel(autoEditChannelId))
+        {
+            if (autoCh->automation->nodes != autoOriginalNodes)
+                commit();
+        }
+    }
+    autoOriginalNodes.clear();
+    autoEditClipId = 0;
+    autoEditChannelId = 0;
+    autoDragAnchorNode = -1;
+    repaint();
+}
+
 void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
 {
     if (isShowing())
@@ -255,6 +865,19 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
     preview.reset();
     if (e.y < view.getViewPositionY() + rulerHeight)
     {
+        if (e.mods.isPopupMenu() || (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2))
+        {
+            clearTimeSelection();
+            return;
+        }
+        if (e.x >= headerWidth && e.mods.isLeftButtonDown() && e.mods.isCtrlDown())
+        {
+            rulerSelecting = true;
+            rulerAnchorTick = tickAt(e.x, true);
+            timeSelection.reset();
+            repaint();
+            return;
+        }
         seeking = e.x >= headerWidth && e.mods.isLeftButtonDown();
         if (seeking)
             seekFromRuler(e.x);
@@ -270,13 +893,54 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    const auto hit = std::find_if(project.clips.rbegin(), project.clips.rend(), [&](const auto& clip)
+    if (const auto* hit = findHitClip(e.position))
     {
-        return bounds(clip).contains(e.position);
-    });
-    if (hit != project.clips.rend())
-    {
+        if (selected != hit->id)
+            selectedAutoNodes.clear();
         selected = hit->id;
+
+        if (hit->isAutomation())
+        {
+            const auto area = bounds(*hit);
+            const auto headerRect = area.withHeight(std::min(autoHeaderHeight, area.getHeight()));
+            const bool onHeader = headerRect.contains(e.position) || area.getHeight() <= autoHeaderHeight + 6.0f;
+
+            if (!onHeader)
+            {
+                if (handleAutomationBodyMouseDown(*hit, e))
+                    return;
+            }
+
+            if (e.mods.isPopupMenu())
+            {
+                showAutomationHeaderMenu(selected, tickAt(e.x, true));
+                repaint();
+                return;
+            }
+            if (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2 && onOpenAutomationEditor)
+            {
+                onOpenAutomationEditor(hit->automationChannelId);
+                repaint();
+                return;
+            }
+            if (e.mods.isLeftButtonDown())
+            {
+                original = *hit;
+                const auto left = e.position.x - area.getX();
+                const auto right = area.getRight() - e.position.x;
+                const auto edge = std::min(9.0f, area.getWidth() / 4.0f);
+                gesture = Gesture::move;
+                if (e.mods.isAltDown())
+                    gesture = Gesture::slip;
+                else if (left < edge)
+                    gesture = Gesture::trimLeft;
+                else if (right < edge)
+                    gesture = Gesture::trimRight;
+            }
+            repaint();
+            return;
+        }
+
         if (e.mods.isPopupMenu())
             showClipMenu(selected, tickAt(e.x, true));
         else if (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2 && hit->isAudio() && onOpenAudioSampler)
@@ -307,6 +971,7 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
+    selectedAutoNodes.clear();
     const auto* pattern = project.findPattern(patternId);
     const auto start = tickAt(e.x);
     if (e.mods.isLeftButtonDown() && pattern != nullptr && start + pattern->data.length() <= timelineLimit
@@ -336,9 +1001,26 @@ void PlaylistComponent::seekFromRuler(int x)
 
 void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
 {
+    if (rulerSelecting)
+    {
+        const Tick t = tickAt(e.x, true);
+        const Tick lo = std::min(rulerAnchorTick, t);
+        const Tick hi = std::max(rulerAnchorTick, t);
+        if (hi > lo)
+            timeSelection = std::make_pair(lo, hi);
+        else
+            timeSelection.reset();
+        repaint();
+        return;
+    }
     if (seeking)
     {
         seekFromRuler(e.x);
+        return;
+    }
+    if (autoGesture != AutoGesture::none)
+    {
+        handleAutomationBodyMouseDrag(e);
         return;
     }
     if (!original)
@@ -351,6 +1033,29 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
     {
         clip.start = std::clamp(original->start + delta, 0, timelineLimit - static_cast<Tick>(length));
         clip.lane = std::clamp(laneAt(e.y), 0, project.lanes.size() - 1);
+    }
+    else if (clip.isAutomation())
+    {
+        const Tick minLen = std::max<Tick>(1, ticksPerStep / 4);
+        if (gesture == Gesture::slip)
+        {
+            clip.automationStart = std::clamp<Tick>(original->automationStart + delta, 0,
+                                                    std::max<Tick>(0, timelineLimit - clip.automationLength));
+        }
+        else if (gesture == Gesture::trimLeft)
+        {
+            const Tick minTrim = -std::min(original->start, original->automationStart);
+            const Tick maxTrim = original->automationLength - minLen;
+            const Tick applied = std::clamp(delta, minTrim, maxTrim);
+            clip.start = original->start + applied;
+            clip.automationStart = original->automationStart + applied;
+            clip.automationLength = original->automationLength - applied;
+        }
+        else if (gesture == Gesture::trimRight)
+        {
+            const Tick maxLen = timelineLimit - clip.start;
+            clip.automationLength = std::clamp(original->automationLength + delta, minLen, std::max(minLen, maxLen));
+        }
     }
     else if (const auto* asset = project.findAsset(clip.assetId))
     {
@@ -396,6 +1101,12 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
 void PlaylistComponent::mouseUp(const juce::MouseEvent&)
 {
     seeking = false;
+    rulerSelecting = false;
+    if (autoGesture != AutoGesture::none)
+    {
+        handleAutomationBodyMouseUp();
+        return;
+    }
     if (original && preview && *original != *preview)
         if (auto* target = clipById(original->id))
         {
@@ -407,12 +1118,302 @@ void PlaylistComponent::mouseUp(const juce::MouseEvent&)
     repaint();
 }
 
+void PlaylistComponent::zoomToFitHorizontal()
+{
+    double startBeat = 0.0;
+    double spanBeats = 0.0;
+    if (const auto* sel = clipById(selected); sel != nullptr && sel->isAutomation())
+    {
+        startBeat = toBeats(sel->start);
+        spanBeats = std::max(4.0, project.clipBeats(*sel));
+    }
+    else
+    {
+        double maxEnd = 0.0;
+        for (const auto& c : project.clips)
+            maxEnd = std::max(maxEnd, toBeats(c.start) + project.clipBeats(c));
+        spanBeats = std::max(16.0, maxEnd);
+    }
+
+    const int availW = std::max(120, view.getViewWidth() - headerWidth - 24);
+    const double bars = std::max(1.0, spanBeats / 4.0);
+    pixelsPerBar = std::clamp(static_cast<int>(std::floor(static_cast<double>(availW) / bars)), 24, 420);
+    fit();
+    const int targetScrollX = std::max(0, static_cast<int>(std::floor(startBeat * pixelsPerBar / 4.0)));
+    view.setViewPosition(targetScrollX, view.getViewPositionY());
+    repaint();
+}
+
+bool PlaylistComponent::keyPressed(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::homeKey)
+    {
+        zoomToFitHorizontal();
+        return true;
+    }
+    if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
+    {
+        return deleteSelection();
+    }
+    return false;
+}
+
 bool PlaylistComponent::deleteSelection()
 {
-    if (selected == 0 || original)
+    if (selected == 0 || original || autoGesture != AutoGesture::none)
         return false;
+
+    if (!selectedAutoNodes.empty())
+    {
+        if (const auto* clip = clipById(selected); clip != nullptr && clip->isAutomation())
+        {
+            if (auto* autoCh = project.findAutomationChannel(clip->automationChannelId))
+            {
+                auto& nodes = autoCh->automation->nodes;
+                std::vector<int> desc(selectedAutoNodes.begin(), selectedAutoNodes.end());
+                std::sort(desc.rbegin(), desc.rend());
+                bool deletedAny = false;
+                for (int idx : desc)
+                {
+                    if (nodes.size() <= 2)
+                        break;
+                    if (juce::isPositiveAndBelow(idx, static_cast<int>(nodes.size())))
+                    {
+                        nodes.erase(nodes.begin() + idx);
+                        deletedAny = true;
+                    }
+                }
+                selectedAutoNodes.clear();
+                if (deletedAny)
+                    commit();
+                else
+                    repaint();
+                return deletedAny;
+            }
+        }
+        selectedAutoNodes.clear();
+    }
+
     eraseSelected();
     return true;
+}
+
+void PlaylistComponent::showAutomationHeaderMenu(int id, Tick at)
+{
+    const auto* clip = clipById(id);
+    if (clip == nullptr || !clip->isAutomation())
+        return;
+
+    juce::PopupMenu menu;
+    menu.addItem(1, "Open Channel Settings...");
+    menu.addSeparator();
+    menu.addItem(2, "Duplicate after clip", project.clips.size() < maxClips);
+    menu.addItem(3, "Split at cursor", at > clip->start && at < clip->start + clip->automationLength
+                                       && clip->automationLength > 1 && project.clips.size() < maxClips);
+    menu.addItem(4, "Make Unique", project.channels.size() < maxChannels);
+    menu.addSeparator();
+    menu.addItem(5, "Delete");
+
+    menu.showMenuAsync(juce::PopupMenu::Options(), [safe = SafePointer(this), id, at](int choice)
+    {
+        if (!safe || choice == 0)
+            return;
+        auto* target = safe->clipById(id);
+        if (target == nullptr || !target->isAutomation())
+            return;
+        auto& state = safe->project;
+        if (choice == 1)
+        {
+            if (safe->onOpenAutomationEditor)
+                safe->onOpenAutomationEditor(target->automationChannelId);
+            return;
+        }
+        if (choice == 2)
+        {
+            auto copy = *target;
+            const auto length = std::max<Tick>(1, copy.automationLength);
+            if (copy.start + 2 * length > timelineLimit || state.clips.size() >= maxClips)
+            {
+                if (safe->onStatus) safe->onStatus("The duplicate would exceed the Playlist limits.");
+                return;
+            }
+            copy.id = nextId(state.clips);
+            copy.start += length;
+            state.clips.push_back(copy);
+            safe->selected = copy.id;
+            safe->selectedAutoNodes.clear();
+        }
+        else if (choice == 3)
+        {
+            if (!state.splitAutomationClip(id, at))
+                return;
+            safe->selectedAutoNodes.clear();
+        }
+        else if (choice == 4)
+        {
+            if (!state.makeAutomationClipUnique(id))
+                return;
+            safe->selectedAutoNodes.clear();
+        }
+        else if (choice == 5)
+        {
+            safe->selected = id;
+            safe->selectedAutoNodes.clear();
+            safe->eraseSelected();
+            return;
+        }
+        else
+            return;
+        safe->commit();
+    });
+}
+
+void PlaylistComponent::showAutomationNodeMenu(int clipId, int nodeIdx)
+{
+    const auto* clip = clipById(clipId);
+    if (clip == nullptr || !clip->isAutomation())
+        return;
+    const auto* autoCh = project.findAutomationChannel(clip->automationChannelId);
+    if (autoCh == nullptr || !juce::isPositiveAndBelow(nodeIdx, static_cast<int>(autoCh->automation->nodes.size())))
+        return;
+    const auto& node = autoCh->automation->nodes[static_cast<std::size_t>(nodeIdx)];
+
+    juce::PopupMenu menu;
+    menu.addItem(1, "Delete", autoCh->automation->nodes.size() > 2);
+    menu.addItem(2, "Copy value");
+    menu.addItem(3, "Paste value", copiedAutoValue.has_value());
+    menu.addItem(4, "Type in value...");
+    menu.addSeparator();
+    for (int c = 0; c <= 10; ++c)
+    {
+        const auto ct = static_cast<CurveType>(c);
+        menu.addItem(100 + c, curveTypeName(ct), true, node.curve == ct);
+    }
+
+    menu.showMenuAsync(juce::PopupMenu::Options(), [safe = SafePointer(this), clipId, nodeIdx](int choice)
+    {
+        if (!safe || choice == 0)
+            return;
+        auto* c = safe->clipById(clipId);
+        if (c == nullptr || !c->isAutomation())
+            return;
+        auto* ch = safe->project.findAutomationChannel(c->automationChannelId);
+        if (ch == nullptr)
+            return;
+        auto& nodes = ch->automation->nodes;
+        if (!juce::isPositiveAndBelow(nodeIdx, static_cast<int>(nodes.size())))
+            return;
+
+        if (choice == 1)
+        {
+            if (nodes.size() > 2)
+            {
+                nodes.erase(nodes.begin() + nodeIdx);
+                safe->selectedAutoNodes.clear();
+                safe->commit();
+            }
+        }
+        else if (choice == 2)
+        {
+            safe->copiedAutoValue = nodes[static_cast<std::size_t>(nodeIdx)].value;
+        }
+        else if (choice == 3 && safe->copiedAutoValue.has_value())
+        {
+            nodes[static_cast<std::size_t>(nodeIdx)].value = *safe->copiedAutoValue;
+            safe->commit();
+        }
+        else if (choice == 4)
+        {
+            safe->promptNodeValueDialog(clipId, nodeIdx);
+        }
+        else if (choice >= 100 && choice <= 110)
+        {
+            nodes[static_cast<std::size_t>(nodeIdx)].curve = static_cast<CurveType>(choice - 100);
+            safe->commit();
+        }
+    });
+}
+
+void PlaylistComponent::showAutomationCurveMenu(int clipId, int nodeIdx)
+{
+    const auto* clip = clipById(clipId);
+    if (clip == nullptr || !clip->isAutomation())
+        return;
+    const auto* autoCh = project.findAutomationChannel(clip->automationChannelId);
+    if (autoCh == nullptr || nodeIdx < 1 || !juce::isPositiveAndBelow(nodeIdx, static_cast<int>(autoCh->automation->nodes.size())))
+        return;
+    const auto currentCurve = autoCh->automation->nodes[static_cast<std::size_t>(nodeIdx)].curve;
+
+    juce::PopupMenu menu;
+    for (int c = 0; c <= 10; ++c)
+    {
+        const auto ct = static_cast<CurveType>(c);
+        menu.addItem(100 + c, curveTypeName(ct), true, currentCurve == ct);
+    }
+    menu.addSeparator();
+    menu.addItem(200, "Reset tension");
+
+    menu.showMenuAsync(juce::PopupMenu::Options(), [safe = SafePointer(this), clipId, nodeIdx](int choice)
+    {
+        if (!safe || choice == 0)
+            return;
+        auto* c = safe->clipById(clipId);
+        if (c == nullptr || !c->isAutomation())
+            return;
+        auto* ch = safe->project.findAutomationChannel(c->automationChannelId);
+        if (ch == nullptr || nodeIdx < 1 || !juce::isPositiveAndBelow(nodeIdx, static_cast<int>(ch->automation->nodes.size())))
+            return;
+        if (choice == 200)
+        {
+            ch->automation->nodes[static_cast<std::size_t>(nodeIdx)].tension = 0.0;
+            safe->commit();
+        }
+        else if (choice >= 100 && choice <= 110)
+        {
+            ch->automation->nodes[static_cast<std::size_t>(nodeIdx)].curve = static_cast<CurveType>(choice - 100);
+            safe->commit();
+        }
+    });
+}
+
+void PlaylistComponent::promptNodeValueDialog(int clipId, int nodeIdx)
+{
+    const auto* clip = clipById(clipId);
+    if (clip == nullptr || !clip->isAutomation())
+        return;
+    const auto* autoCh = project.findAutomationChannel(clip->automationChannelId);
+    if (autoCh == nullptr || !juce::isPositiveAndBelow(nodeIdx, static_cast<int>(autoCh->automation->nodes.size())))
+        return;
+
+    auto* dialog = new juce::AlertWindow("Node Value", "Enter a normalized value (0.0 to 1.0) or percentage (0% to 100%).",
+                                         juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor("value", juce::String(autoCh->automation->nodes[static_cast<std::size_t>(nodeIdx)].value, 3));
+    dialog->addButton("Apply", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe = SafePointer(this), dialog, clipId, nodeIdx](int result)
+    {
+        if (!safe || result != 1)
+            return;
+        auto* c = safe->clipById(clipId);
+        if (c == nullptr || !c->isAutomation())
+            return;
+        auto* ch = safe->project.findAutomationChannel(c->automationChannelId);
+        if (ch == nullptr || !juce::isPositiveAndBelow(nodeIdx, static_cast<int>(ch->automation->nodes.size())))
+            return;
+        auto raw = dialog->getTextEditorContents("value").trim();
+        const bool isPct = raw.endsWithChar('%');
+        if (isPct)
+            raw = raw.dropLastCharacters(1).trim();
+        if (!raw.containsAnyOf("0123456789"))
+            return;
+        double val = raw.getDoubleValue();
+        if (isPct)
+            val /= 100.0;
+        if (!std::isfinite(val))
+            return;
+        ch->automation->nodes[static_cast<std::size_t>(nodeIdx)].value = std::clamp(val, 0.0, 1.0);
+        safe->commit();
+    }), true);
 }
 
 void PlaylistComponent::showClipMenu(int id, Tick at)
@@ -420,12 +1421,21 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
     const auto* clip = clipById(id);
     if (clip == nullptr)
         return;
+    if (clip->isAutomation())
+    {
+        showAutomationHeaderMenu(id, at);
+        return;
+    }
     juce::PopupMenu menu;
     menu.addItem(1, "Duplicate after clip", project.clips.size() < maxClips);
     menu.addItem(2, "Delete");
     if (clip->isAudio())
     {
         menu.addItem(6, "Open in Channel Sampler...");
+        juce::PopupMenu automateSub;
+        automateSub.addItem(200, "Volume");
+        automateSub.addItem(201, "Panning");
+        menu.addSubMenu("Automate", automateSub);
         menu.addSeparator();
         menu.addItem(3, "Split at cursor", at > clip->start && toBeats(at - clip->start) < project.clipBeats(*clip)
                                            && project.clips.size() < maxClips);
@@ -490,6 +1500,11 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
         else if (choice == 6)
         {
             if (safe->onOpenAudioSampler) safe->onOpenAudioSampler(target->assetId);
+            return;
+        }
+        else if (choice == 200 || choice == 201)
+        {
+            if (safe->onAutomateAudioClip) safe->onAutomateAudioClip(target->id, choice - 200);
             return;
         }
         else if (choice >= 100 && choice < 100 + static_cast<int>(state.buses.size()))
@@ -572,9 +1587,26 @@ void PlaylistComponent::addLane()
 
 void PlaylistComponent::eraseSelected()
 {
+    std::vector<int> deletedAudioClipIds;
+    for (const auto& clip : project.clips)
+        if (clip.id == selected && clip.isAudio())
+            deletedAudioClipIds.push_back(clip.id);
+
     if (std::erase_if(project.clips, [this](const auto& clip) { return clip.id == selected; }) != 0)
     {
+        for (int clipId : deletedAudioClipIds)
+        {
+            const auto matchesAudioClip = [clipId](const AutomationTarget& t)
+            {
+                return t.domain == AutomationDomain::audioClip && t.objectId == clipId;
+            };
+            for (auto& ch : project.channels)
+                if (ch.automation)
+                    std::erase_if(ch.automation->targets, [&](const auto& link) { return matchesAudioClip(link.target); });
+            std::erase_if(project.initializedControls, [&](const auto& ic) { return matchesAudioClip(ic.target); });
+        }
         selected = 0;
+        selectedAutoNodes.clear();
         commit();
     }
 }
@@ -582,8 +1614,44 @@ void PlaylistComponent::eraseSelected()
 void PlaylistComponent::clearSelection() noexcept
 {
     selected = 0;
+    selectedAutoNodes.clear();
     original.reset();
     preview.reset();
+    autoGesture = AutoGesture::none;
+    autoOriginalNodes.clear();
+}
+
+bool PlaylistComponent::selectClipById(int clipId)
+{
+    const auto* clip = clipById(clipId);
+    if (clip == nullptr)
+        return false;
+
+    selected = clip->id;
+    selectedAutoNodes.clear();
+    fit();
+    const int targetX = std::max(0, static_cast<int>(std::floor(toBeats(clip->start) * pixelsPerBar / 4.0)) - 24);
+    const int laneY = clip->lane * laneHeight;
+    const int curY = view.getViewPositionY();
+    const int viewH = std::max(laneHeight, view.getViewHeight() - rulerHeight);
+    int targetY = curY;
+    if (laneY < curY)
+        targetY = laneY;
+    else if (laneY + laneHeight > curY + viewH)
+        targetY = std::max(0, laneY + laneHeight - viewH);
+    view.setViewPosition(targetX, targetY);
+    repaint();
+    return true;
+}
+
+bool PlaylistComponent::selectAutomationClip(int channelId)
+{
+    for (const auto& clip : project.clips)
+    {
+        if (clip.isAutomation() && clip.automationChannelId == channelId)
+            return selectClipById(clip.id);
+    }
+    return false;
 }
 
 void PlaylistComponent::commit()
@@ -598,7 +1666,8 @@ bool PlaylistComponent::isInterestedInDragSource(const SourceDetails& details)
     const auto description = details.description.toString();
     return description.startsWith("musika-file:")
         || description.startsWith("musika-audio-source:")
-        || description.startsWith("musika-pattern:");
+        || description.startsWith("musika-pattern:")
+        || description.startsWith("musika-automation:");
 }
 
 void PlaylistComponent::itemDropped(const SourceDetails& details)
@@ -614,6 +1683,11 @@ void PlaylistComponent::itemDropped(const SourceDetails& details)
     {
         if (onPlacePattern && isAudioDropPosition(x, y))
             onPlacePattern(description.fromFirstOccurrenceOf(":", false, false).getIntValue(), laneAt(y), tickAt(x));
+    }
+    else if (description.startsWith("musika-automation:"))
+    {
+        if (onPlaceAutomation && isAudioDropPosition(x, y))
+            onPlaceAutomation(description.fromFirstOccurrenceOf(":", false, false).getIntValue(), laneAt(y), tickAt(x));
     }
     else if (description.startsWith("musika-file:"))
         filesDropped({ description.fromFirstOccurrenceOf("musika-file:", false, false) }, x, y);

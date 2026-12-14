@@ -34,7 +34,8 @@ void MainContentComponent::importSample(const juce::File& file)
             safe->selectChannel(index);
             safe->publishEdit();
             safe->showEditor(Pane::rack);
-            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio)
+            if (safe->rack.getFilter() == ChannelRackComponent::Filter::audio
+                || safe->rack.getFilter() == ChannelRackComponent::Filter::automation)
                 safe->setRackFilter(ChannelRackComponent::Filter::all);
             safe->revealRackRow(safe->rack.instrumentRowY(index));
             safe->browser.recordRecentItem({

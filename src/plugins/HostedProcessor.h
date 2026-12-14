@@ -5,12 +5,22 @@
 #include "../hexion/Engine.h"
 #include "../engine/Project.h"
 #include <array>
+#include <atomic>
+#include <cstdint>
+#include <vector>
 
 namespace musika::plugins
 {
 class HostedProcessor final : private juce::AudioPlayHead
 {
 public:
+    struct LastTweaked
+    {
+        int paramIndex { -1 };
+        float value { 0.0f };
+        std::uint64_t seq { 0 };
+    };
+
     static constexpr int blockSize = 256;
     static std::shared_ptr<HostedProcessor> create(const engine::ProcessorSlot&, PluginManager*,
                                                    double rate, bool offline, juce::String& error);
@@ -22,6 +32,22 @@ public:
     juce::AudioPluginInstance* plugin() const noexcept { return instance.get(); }
     float gainReduction() const noexcept { return builtIn ? builtIn->gainReduction() : 0.0f; }
 
+    LastTweaked getLastTweaked() const noexcept
+    {
+        const auto seq = lastTweakedSeq.load(std::memory_order_acquire);
+        return { lastTweakedParam.load(std::memory_order_relaxed),
+                 lastTweakedVal.load(std::memory_order_relaxed),
+                 seq };
+    }
+    int cachedParameterCount() const noexcept { return static_cast<int>(cachedParams.size()); }
+    juce::AudioProcessorParameter* cachedParameter(int index) const noexcept
+    {
+        return (index >= 0 && static_cast<std::size_t>(index) < cachedParams.size())
+            ? cachedParams[static_cast<std::size_t>(index)]
+            : nullptr;
+    }
+    void setAutomatedParameter(int paramIndex, float normalizedValue) noexcept;
+
     bool beginMidi(bool panic);
     void note(int pitch, float velocity, int frame, std::uint32_t id = 0, float pan = 0, double elapsedBeats = 0);
     bool hasHexionTail() const noexcept { return hexionActive.load(std::memory_order_relaxed); }
@@ -29,11 +55,7 @@ public:
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
 
 private:
-    explicit HostedProcessor(engine::ProcessorKind kind)
-    {
-        if (!engine::effectParameters(kind).empty())
-            builtIn = std::make_unique<EffectDSP>(kind);
-    }
+    explicit HostedProcessor(engine::ProcessorKind kind);
     juce::Optional<PositionInfo> getPosition() const override { return position; }
 
     std::unique_ptr<EffectDSP> builtIn;
@@ -47,6 +69,13 @@ private:
     std::unique_ptr<HexionRuntime> hexionInstrument;
     std::atomic<bool> hexionActive {}, reprepareMidi {};
     std::unique_ptr<juce::AudioPluginInstance> instance;
+    class ParameterListener;
+    std::unique_ptr<ParameterListener> paramListener;
+    std::vector<juce::AudioProcessorParameter*> cachedParams;
+    std::atomic<int> lastTweakedParam { -1 };
+    std::atomic<float> lastTweakedVal { 0.0f };
+    std::atomic<std::uint64_t> lastTweakedSeq { 0 };
+    std::atomic<bool> applyingAutomation { false };
     juce::CriticalSection configuration;
     double preparedRate {};
     bool offlineInstance {};
