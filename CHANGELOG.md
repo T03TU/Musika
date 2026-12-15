@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1
+
+### Hexion Performance & Stability
+
+- Rewrote Hexion's synthesis pipeline (`src/hexion/Engine.cpp`) into an event-chunked, voice-outer block DSP engine with `juce::ScopedNoDenormals` protection, 32-bit fixed-point wavetable phase accumulators, precomputed mipmap band slices, cached static (`key`/`velocity`/`unison`/`random`) and release-entry envelope terms, flat sustain plateau short-circuits, strided dynamic envelopes/LFOs, and shared unison trajectories when `Envelope spread` is zero.
+- Optimized Hexion's per-voice filters and waveshaper (`src/hexion/Patch.h`, `src/hexion/Patch.cpp`, `src/hexion/Engine.cpp`) with hoisted topology/slope block loops, clamped Padé `[5/4]` `fastTanh()` saturation for Lime and Mango filters, `double`-precision biquad states, interpolated modulated filter coefficients, and a pre-baked 512-step spline waveshaper lookup table (`Patch::transferLut`).
+- Replaced per-sample modulo half-band decimation and per-sample effects calls with a contiguous unrolled 6-tap FIR block decimator (skipping unused FX bus decimation) and block-based host-rate effects (`Effects::processBlock()` in `src/hexion/Effects.h` / `src/hexion/Effects.cpp`) featuring complex-phasor chorus oscillators, power-of-2 delay rings, and an immediate bypass fast-path.
+- Tightened Hexion voice lifecycle and build tuning: `releaseLimit` now inspects active operators/filters only, FX-only patch revisions no longer reset active subvoices, silent releasing voices auto-cull after 256 host frames, voice stealing applies a short de-click decay, new/factory patch Draft defaults now use `2×` oversampling with `HQ Draft envelopes` off (preserving `8×` + HQ on for Render), and `MusikaCore` links `juce::juce_recommended_config_flags` for full Release optimization.
+
 ## 0.6.0
 
 ### Automation Clips

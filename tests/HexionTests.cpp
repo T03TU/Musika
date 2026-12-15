@@ -382,3 +382,120 @@ TEST_CASE("Hexion WAV export uses Render quality and keeps the Playlist length")
         CHECK(project.channels[0].instrument.runtime == draftRuntime);
     }
 }
+
+TEST_CASE("Hexion handles heavy polyphony and rapid chord bursts across all factory presets")
+{
+    Engine engine;
+    engine.prepare(rate);
+    for (int preset = 0; preset < static_cast<int>(presetNames.size()); ++preset)
+    {
+        const auto patch = compile(factoryPatch(preset));
+        std::vector<NoteEvent> events;
+        for (int n = 0; n < 16; ++n)
+            events.push_back({ static_cast<std::uint32_t>(n + 1), 40 + n * 2, (n % 4) * 32, .75f, 0.f });
+        for (int n = 0; n < 12; ++n)
+            events.push_back({ static_cast<std::uint32_t>(100 + n), 48 + n, 512 + n * 48, .8f, 0.f });
+
+        juce::AudioBuffer<float> audio(2, 8192);
+        audio.clear();
+        engine.render(audio.getWritePointer(0), audio.getWritePointer(1), 8192, 120,
+                      *patch, false, events, true);
+
+        CHECK(audio.getRMSLevel(0, 0, 8192) > .005f);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int s = 0; s < 8192; ++s)
+                REQUIRE(std::isfinite(audio.getSample(ch, s)));
+    }
+}
+
+TEST_CASE("Hexion auto-culls silent releasing voices and ignores inactive operator release times")
+{
+    auto patch = sine();
+    patch.osc[0].values[op::declick] = 0;
+    patch.osc[0].articulation[target::volume].curves[art::env] =
+        { {{ 0.f, 0.f }, { .01f, 0.f }, { .03f, -1.f }}, 1.f, false, 1 };
+    // Inactive operators 1..5 have long release times (1.5 s) that must not keep voices alive.
+    for (int i = 1; i < operators; ++i)
+        patch.osc[i].articulation[target::volume].curves[art::env] =
+            { {{ 0.f, 0.f }, { .01f, 0.f }, { 1.5f, -1.f }}, 1.f, false, 1 };
+
+    const auto ready = compile(patch);
+    Engine engine;
+    engine.prepare(rate);
+    run(engine, *ready, 1024, {{ 1, 69, 0, 1.f, 0.f }});
+    REQUIRE(engine.sounding());
+    run(engine, *ready, 2400, {{ 1, 69, 0, 0.f, 0.f }});
+    CHECK_FALSE(engine.sounding());
+}
+
+TEST_CASE("Hexion modulated filters and pre-baked waveshaper stay finite and track spline accuracy")
+{
+    auto patch = sine();
+    patch.osc[0].values[op::shape] = .5f;
+    patch.filterInput[0][0] = 1.f;
+    patch.route[0] = {};
+    patch.route[operators] = { 0.f, 0.f, 1.f };
+
+    auto& filt = patch.filter[0];
+    filt.transfer = {{ 0.f, -1.f }, { .25f, -.3f, .4f }, { .6f, .5f, -.2f }, { 1.f, 1.f }};
+    filt.values[filt::drive] = .65f;
+    filt.values[filt::cut] = 1200.f;
+    filt.values[filt::res] = .65f;
+    filt.articulation[filterTarget::cut].curves[art::env] =
+        { {{ 0.f, .8f }, { .08f, -.6f, .3f }}, 1.f, false, -1 };
+    filt.articulation[filterTarget::res].curves[art::lfo].depth = .25f;
+    filt.articulation[filterTarget::res].lfo[lfo::speed] = 6.f;
+
+    const auto ready = compile(patch);
+    REQUIRE(ready->transferLut[0] != nullptr);
+    for (int i = 0; i <= 100; ++i)
+    {
+        const float u = static_cast<float>(i) / 100.f;
+        CHECK(sampleTransfer(ready->transferLut[0]->data(), u) == Approx(splineValue(filt.transfer, u)).margin(.002));
+    }
+
+    Engine engine;
+    engine.prepare(rate);
+    for (int type : { 0, 1, 2, 3, 11, 12 })
+    {
+        auto p = patch;
+        p.filter[0].values[filt::type] = static_cast<float>(type);
+        const auto compiled = compile(p, ready.get());
+        const auto audio = run(engine, *compiled, 4096, {{ 1, 57, 0, .9f, 0.f }}, false, true);
+        CHECK(audio.getRMSLevel(0, 0, 4096) > .01f);
+        for (int s = 0; s < 4096; ++s)
+            REQUIRE(std::isfinite(audio.getSample(0, s)));
+    }
+}
+
+TEST_CASE("Hexion FX wet automation does not reset active voices")
+{
+    auto model = sine();
+    model.route[0] = { 0.f, .4f, 1.f };
+    auto ready = compile(model);
+    Engine engine;
+    engine.prepare(rate);
+
+    juce::AudioBuffer<float> audio(2, 2048);
+    audio.clear();
+    engine.render(audio.getWritePointer(0), audio.getWritePointer(1), 512, 120, *ready, false,
+                  std::array<NoteEvent, 1> {{ 1, 69, 0, 1.f, 0.f }}, false);
+
+    for (int block = 1; block < 4; ++block)
+    {
+        auto automated = *ready;
+        automated.chorus[chorus::wet] = .05f * static_cast<float>(block);
+        automated.room[room::wet] = .04f * static_cast<float>(block);
+        automated.revision = ready->revision + static_cast<std::uint64_t>(block);
+        engine.render(audio.getWritePointer(0) + block * 512, audio.getWritePointer(1) + block * 512,
+                      512, 120, automated, false, {}, false);
+    }
+
+    // Check continuity across block boundaries (440 Hz step <= ~0.06/sample, no zero reset)
+    for (int boundary : { 512, 1024, 1536 })
+    {
+        const float delta = std::abs(audio.getSample(0, boundary) - audio.getSample(0, boundary - 1));
+        CHECK(delta < .15f);
+        CHECK(std::abs(audio.getSample(0, boundary)) > .0f);
+    }
+}

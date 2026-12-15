@@ -3,6 +3,7 @@
 
 #include "Effects.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
 
@@ -29,6 +30,18 @@ void Effects::Line::prepare(int size)
     clear();
 }
 
+void Effects::Line::preparePow2(int minSize)
+{
+    const auto size = static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::max(4, minSize))));
+    if (size != capacity)
+    {
+        data = std::make_unique_for_overwrite<float[]>(static_cast<std::size_t>(size));
+        capacity = size;
+    }
+    mask = capacity - 1;
+    clear();
+}
+
 float Effects::Line::read(float lag) const noexcept
 {
     lag = std::clamp(lag, 1.f, static_cast<float>(capacity - 2));
@@ -49,6 +62,25 @@ void Effects::Line::push(float sample) noexcept
     valid = std::min(valid + 1, capacity);
 }
 
+float Effects::Line::readPow2(float lag) const noexcept
+{
+    const float maxLag = static_cast<float>(capacity - 2);
+    lag = lag < 1.f ? 1.f : (lag > maxLag ? maxLag : lag);
+    const auto n = static_cast<int>(lag);
+    if (n > valid) return 0.f;
+    const auto* d = data.get();
+    const float a = d[(cursor - n) & mask];
+    const float b = n < valid ? d[(cursor - n - 1) & mask] : 0.f;
+    return a + (lag - static_cast<float>(n)) * (b - a);
+}
+
+void Effects::Line::pushPow2(float sample) noexcept
+{
+    data[static_cast<std::size_t>(cursor)] = sample;
+    cursor = (cursor + 1) & mask;
+    if (valid < capacity) ++valid;
+}
+
 Stereo Effects::Section::process(Stereo input) noexcept
 {
     const auto run = [&](float value, std::size_t channel)
@@ -65,12 +97,12 @@ void Effects::prepare(double sampleRate)
 {
     rate = static_cast<float>(sampleRate);
     const auto size = [&](float seconds) { return 4 + static_cast<int>(std::ceil(rate * seconds)); };
-    for (auto& line : chorusLines) line.prepare(size(.065f));
-    for (auto& line : preDelay) line.prepare(size(.201f));
+    for (auto& line : chorusLines) line.preparePow2(size(.065f));
+    for (auto& line : preDelay) line.preparePow2(size(.201f));
     for (auto& delay : echo)
         for (auto& line : delay.lines) line.prepare(size(12.11f));
-    for (auto& line : diffusers) line.prepare(size(.02f));
-    for (auto& line : tank) line.prepare(size(.17f));
+    for (auto& line : diffusers) line.preparePow2(size(.02f));
+    for (auto& line : tank) line.preparePow2(size(.17f));
     reset();
 }
 
@@ -96,6 +128,8 @@ void Effects::reset() noexcept
     previousRevision = 0;
     previousBpm = 0;
     chorusPhase = 0;
+    chorusCos = 1.f;
+    chorusSin = 0.f;
     remaining = 0;
 }
 
@@ -112,6 +146,21 @@ void Effects::configure(const Patch& patch, double bpm) noexcept
     chorusLag = patch.chorus[chorus::time] * .001f * rate;
     chorusDepth = patch.chorus[chorus::depth] * .001f * rate;
     chorusIncrement = patch.chorus[chorus::speed] / rate;
+    chorusTaps = std::max(1, static_cast<int>(patch.chorus[chorus::order]));
+    const auto stepAngle = tau * chorusIncrement;
+    chorusStepCos = std::cos(stepAngle);
+    chorusStepSin = std::sin(stepAngle);
+    const auto tapAngle = tau / static_cast<float>(chorusTaps);
+    chorusTapCos = std::cos(tapAngle);
+    chorusTapSin = std::sin(tapAngle);
+    const auto spreadAngle = patch.chorus[chorus::spread] * .5f * tau;
+    chorusSpreadCos = std::cos(spreadAngle);
+    chorusSpreadSin = std::sin(spreadAngle);
+    if (previousRevision == 0)
+    {
+        chorusCos = std::cos(tau * chorusPhase);
+        chorusSin = std::sin(tau * chorusPhase);
+    }
 
     float echoTail = 0;
     for (std::size_t i = 0; i < echo.size(); ++i)
@@ -170,20 +219,30 @@ Stereo Effects::chorus(Stereo input, const Patch& patch) noexcept
 {
     if (!chorusOn) return {};
     const auto& p = patch.chorus;
-    const auto taps = static_cast<int>(p[chorus::order]);
+    const auto taps = chorusTaps;
+    const float cross = p[chorus::cross];
     Stereo result;
+    float c = chorusCos;
+    float s = chorusSin;
     for (int tap = 0; tap < taps; ++tap)
     {
-        const auto offset = static_cast<float>(tap) / static_cast<float>(taps);
-        const auto angle = tau * (chorusPhase + offset);
-        const auto left = chorusLines[0].read(chorusLag + chorusDepth * std::sin(angle));
-        const auto right = chorusLines[1].read(chorusLag + chorusDepth * std::sin(angle + p[chorus::spread] * .5f * tau));
-        result += { std::lerp(left, right, p[chorus::cross]), std::lerp(right, left, p[chorus::cross]) };
+        const float sLeft = s;
+        const float sRight = s * chorusSpreadCos + c * chorusSpreadSin;
+        const float left = chorusLines[0].readPow2(chorusLag + chorusDepth * sLeft);
+        const float right = chorusLines[1].readPow2(chorusLag + chorusDepth * sRight);
+        result.left += left + cross * (right - left);
+        result.right += right + cross * (left - right);
+        const float nc = c * chorusTapCos - s * chorusTapSin;
+        const float ns = s * chorusTapCos + c * chorusTapSin;
+        c = nc;
+        s = ns;
     }
-    chorusLines[0].push(input.left);
-    chorusLines[1].push(input.right);
-    chorusPhase += chorusIncrement;
-    if (chorusPhase >= 1) chorusPhase -= 1;
+    chorusLines[0].pushPow2(input.left);
+    chorusLines[1].pushPow2(input.right);
+    const float nextCos = chorusCos * chorusStepCos - chorusSin * chorusStepSin;
+    const float nextSin = chorusSin * chorusStepCos + chorusCos * chorusStepSin;
+    chorusCos = nextCos;
+    chorusSin = nextSin;
     return result * (p[chorus::wet] / static_cast<float>(taps));
 }
 
@@ -214,30 +273,31 @@ Stereo Effects::delays(Stereo input, const Patch& patch) noexcept
 Stereo Effects::reverb(Stereo input, const Patch& patch) noexcept
 {
     if (!reverbOn) return {};
-    auto signal = preLag >= 1 ? Stereo { preDelay[0].read(preLag), preDelay[1].read(preLag) } : input;
-    preDelay[0].push(input.left);
-    preDelay[1].push(input.right);
+    auto signal = preLag >= 1 ? Stereo { preDelay[0].readPow2(preLag), preDelay[1].readPow2(preLag) } : input;
+    preDelay[0].pushPow2(input.left);
+    preDelay[1].pushPow2(input.right);
     approach(roomLow, signal, lowCut);
     signal += roomLow * -1;
     approach(roomHigh, signal, highCut);
     signal = roomHigh;
 
+    const float diffusion = patch.room[room::diffusion];
+    const float g = .72f * diffusion;
     const auto diffuse = [&](float value, std::size_t i)
     {
-        const auto g = .72f * patch.room[room::diffusion];
-        const auto delayed = diffusers[i].read(rate * (.0031f + .0021f * static_cast<float>(i)));
+        const auto delayed = diffusers[i].readPow2(rate * (.0031f + .0021f * static_cast<float>(i)));
         const auto filtered = delayed - g * value;
-        diffusers[i].push(value + g * filtered);
-        return std::lerp(value, filtered, patch.room[room::diffusion]);
+        diffusers[i].pushPow2(value + g * filtered);
+        return value + diffusion * (filtered - value);
     };
     const auto inLeft = diffuse(diffuse(signal.left, 0), 2);
     const auto inRight = diffuse(diffuse(signal.right, 1), 3);
     for (std::size_t i = 0; i < tank.size(); ++i)
-        dampState[i] += damping * (tank[i].read(roomLag[i]) - dampState[i]);
+        dampState[i] += damping * (tank[i].readPow2(roomLag[i]) - dampState[i]);
     const auto halfSum = .5f * (dampState[0] + dampState[1] + dampState[2] + dampState[3]);
     const std::array injection { inLeft, inRight, -inRight, -inLeft };
     for (std::size_t i = 0; i < tank.size(); ++i)
-        tank[i].push(.5f * injection[i] + (dampState[i] - halfSum) * roomGain[i]);
+        tank[i].pushPow2(.5f * injection[i] + (dampState[i] - halfSum) * roomGain[i]);
     return Stereo { dampState[0] - dampState[2], dampState[1] - dampState[3] } * (.65f * patch.room[room::wet]);
 }
 
@@ -262,5 +322,106 @@ Stereo Effects::process(Stereo direct, Stereo send, const Patch& patch) noexcept
     if (eqRoute == 1 || eqRoute == 3) wet = filterEq(wet, returnEq);
     direct += wet;
     return direct;
+}
+
+void Effects::processBlock(float* outL, float* outR, const float* directL, const float* directR,
+                           const float* fxL, const float* fxR, const float* master, int frames, const Patch& patch) noexcept
+{
+    if (!needsFxBus() && eqRoute == 0)
+    {
+        for (int i = 0; i < frames; ++i)
+        {
+            const float m = master[i];
+            const float l = directL[i] * m;
+            const float r = directR[i] * m;
+            if (std::isfinite(l) && std::isfinite(r))
+            {
+                outL[i] += l;
+                outR[i] += r;
+            }
+        }
+        remaining = 0;
+        return;
+    }
+
+    bool fxInputActive = false;
+    if (chorusOn || reverbOn || delayOn[0] || delayOn[1] || delayOn[2])
+    {
+        for (int i = 0; i < frames; ++i)
+        {
+            if (std::abs(fxL[i]) > .00001f || std::abs(fxR[i]) > .00001f)
+            {
+                fxInputActive = true;
+                break;
+            }
+        }
+    }
+
+    if (!fxInputActive && remaining == 0)
+    {
+        const bool directEqOn = (eqRoute == 1 || eqRoute == 2);
+        for (int i = 0; i < frames; ++i)
+        {
+            Stereo d { directL[i], directR[i] };
+            if (directEqOn) d = filterEq(d, directEq);
+            const float m = master[i];
+            const float l = d.left * m;
+            const float r = d.right * m;
+            if (std::isfinite(l) && std::isfinite(r))
+            {
+                outL[i] += l;
+                outR[i] += r;
+            }
+        }
+        return;
+    }
+
+    const bool anyDelay = delayOn[0] || delayOn[1] || delayOn[2];
+    const bool directEqOn = (eqRoute == 1 || eqRoute == 2);
+    const bool returnEqOn = (eqRoute == 1 || eqRoute == 3);
+
+    for (int i = 0; i < frames; ++i)
+    {
+        const Stereo send { fxL[i], fxR[i] };
+        if (std::max(std::abs(send.left), std::abs(send.right)) > .00001f)
+            remaining = tailFrames;
+        else if (remaining > 0)
+            --remaining;
+
+        Stereo wet {};
+        if (chorusOn) wet += chorus(send, patch);
+        if (anyDelay) wet += delays(send, patch);
+        if (reverbOn)
+        {
+            Stereo space = send;
+            space += wet;
+            wet += reverb(space, patch);
+        }
+
+        Stereo direct { directL[i], directR[i] };
+        if (directEqOn) direct = filterEq(direct, directEq);
+        if (returnEqOn) wet = filterEq(wet, returnEq);
+        direct += wet;
+
+        const float m = master[i];
+        const float l = direct.left * m;
+        const float r = direct.right * m;
+        if (std::isfinite(l) && std::isfinite(r))
+        {
+            outL[i] += l;
+            outR[i] += r;
+        }
+    }
+
+    if (chorusOn)
+    {
+        const float magSq = chorusCos * chorusCos + chorusSin * chorusSin;
+        if (magSq > 0.f)
+        {
+            const float inv = 0.5f * (3.f - magSq);
+            chorusCos *= inv;
+            chorusSin *= inv;
+        }
+    }
 }
 }

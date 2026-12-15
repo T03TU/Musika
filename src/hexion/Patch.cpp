@@ -11,9 +11,9 @@
 namespace musika::hexion
 {
 const std::array<Control, main::count> mainControls {{
-    { "Draft oversampling", 0, 6, 2, 1, "", "1\xc3\x97|2\xc3\x97|4\xc3\x97|8\xc3\x97|16\xc3\x97|32\xc3\x97|64\xc3\x97" },
+    { "Draft oversampling", 0, 6, 1, 1, "", "1\xc3\x97|2\xc3\x97|4\xc3\x97|8\xc3\x97|16\xc3\x97|32\xc3\x97|64\xc3\x97" },
     { "Render oversampling", 0, 6, 3, 1, "", "1\xc3\x97|2\xc3\x97|4\xc3\x97|8\xc3\x97|16\xc3\x97|32\xc3\x97|64\xc3\x97" },
-    { "HQ Draft envelopes", 0, 1, 1, 1 }, { "HQ Render envelopes", 0, 1, 1, 1 },
+    { "HQ Draft envelopes", 0, 1, 0, 1 }, { "HQ Render envelopes", 0, 1, 1, 1 },
     { "Gibbs Off", 0, 1, 1, 1 }, { "Mono legato", 0, 1, 0, 1 },
     { "Portamento", 0, 2000, 0, 1, " ms" }, { "Global pitch envelope", 0, 1, 0, 1 },
     { "Soften", 0, 1, 0, .01f }, { "Unison voices", 1, 9, 1, 1 },
@@ -424,35 +424,101 @@ std::shared_ptr<const Patch> compile(Patch patch, const Patch* previous)
     };
     patch.operatorMask = mask(activeOsc, nonzero);
     patch.filterMask = mask(activeFilter, nonzero);
+    patch.activeOpCount = 0;
+    patch.activeFilterCount = 0;
+    patch.hasDirectOut = false;
+    patch.hasFxSend = false;
+    patch.anyFmOrRm = false;
+    patch.anyPluck = false;
+    patch.anyNoise = false;
+
+    const auto splitArtMasks = [](const Articulation& a, unsigned& staticMask, unsigned& xyMask, unsigned& dynMask, unsigned bit)
+    {
+        if (a.curves[art::env].depth != 0 && !a.curves[art::env].points.empty())
+            dynMask |= bit;
+        if (a.curves[art::lfo].depth != 0)
+            dynMask |= bit;
+        if ((a.curves[art::x].depth != 0 && !a.curves[art::x].points.empty())
+            || (a.curves[art::y].depth != 0 && !a.curves[art::y].points.empty()))
+            xyMask |= bit;
+        for (int s : { art::key, art::velocity, art::unison, art::random })
+            if (a.curves[static_cast<std::size_t>(s)].depth != 0 && !a.curves[static_cast<std::size_t>(s)].points.empty())
+            {
+                staticMask |= bit;
+                break;
+            }
+    };
+
     for (int i = 0; i < operators; ++i)
     {
         patch.fmMask[i] = mask(patch.fm[i], nonzero);
         patch.rmMask[i] = mask(patch.rm[i], nonzero);
         patch.oscArtMask[i] = mask(patch.osc[i].articulation, modulated);
+        patch.oscStaticArtMask[i] = 0;
+        patch.oscXyArtMask[i] = 0;
+        patch.oscDynamicArtMask[i] = 0;
+        for (unsigned target = 0; target < patch.osc[i].articulation.size(); ++target)
+            splitArtMasks(patch.osc[i].articulation[target], patch.oscStaticArtMask[i],
+                          patch.oscXyArtMask[i], patch.oscDynamicArtMask[i], 1u << target);
+
+        patch.activeFmCount[i] = 0;
+        patch.activeRmCount[i] = 0;
+        for (int j = 0; j < operators; ++j)
+        {
+            if (patch.fm[i][j] != 0)
+                patch.activeFm[i][patch.activeFmCount[i]++] = static_cast<std::uint8_t>(j);
+            if (patch.rm[i][j] != 0)
+                patch.activeRm[i][patch.activeRmCount[i]++] = static_cast<std::uint8_t>(j);
+        }
+
+        if (activeOsc[i])
+        {
+            patch.activeOps[patch.activeOpCount++] = static_cast<std::uint8_t>(i);
+            patch.hasDirectOut |= patch.route[i].out != 0;
+            patch.hasFxSend |= patch.route[i].fx != 0;
+            patch.anyFmOrRm |= (patch.activeFmCount[i] > 0 || patch.activeRmCount[i] > 0);
+            patch.anyPluck |= (patch.osc[i].values[op::mode] == 2);
+            patch.anyNoise |= (patch.osc[i].values[op::noise] != 0);
+        }
     }
     for (int i = 0; i < filters; ++i)
     {
         patch.filterInputMask[i] = mask(patch.filterInput[i], nonzero);
         patch.filterArtMask[i] = mask(patch.filter[i].articulation, modulated);
+        patch.filterStaticArtMask[i] = 0;
+        patch.filterXyArtMask[i] = 0;
+        patch.filterDynamicArtMask[i] = 0;
+        for (unsigned target = 0; target < patch.filter[i].articulation.size(); ++target)
+            splitArtMasks(patch.filter[i].articulation[target], patch.filterStaticArtMask[i],
+                          patch.filterXyArtMask[i], patch.filterDynamicArtMask[i], 1u << target);
+
+        patch.activeFiltInCount[i] = 0;
+        for (int j = 0; j < operators; ++j)
+            if (patch.filterInput[i][j] != 0)
+                patch.activeFiltIn[i][patch.activeFiltInCount[i]++] = static_cast<std::uint8_t>(j);
+
+        if (activeFilter[i])
+        {
+            patch.activeFilters[patch.activeFilterCount++] = static_cast<std::uint8_t>(i);
+            patch.hasDirectOut |= patch.route[operators + i].out != 0;
+            patch.hasFxSend |= patch.route[operators + i].fx != 0;
+        }
+
+        if (previous != nullptr && previous->transferLut[i] && patch.filter[i].transfer == previous->filter[i].transfer)
+        {
+            patch.transferLut[i] = previous->transferLut[i];
+        }
+        else
+        {
+            auto lut = std::make_shared<TransferLut>();
+            for (int k = 0; k <= transferLutSize; ++k)
+                (*lut)[static_cast<std::size_t>(k)] = splineValue(patch.filter[i].transfer,
+                                                                   static_cast<float>(k) / static_cast<float>(transferLutSize));
+            (*lut)[transferLutSize + 1] = (*lut)[transferLutSize];
+            patch.transferLut[i] = std::move(lut);
+        }
     }
     return std::make_shared<const Patch>(std::move(patch));
-}
-
-float Wavetable::sample(float phase, float harmonicLimit, bool limited) const noexcept
-{
-    phase -= std::floor(phase);
-    const auto position = phase * tableSize;
-    const auto i = std::min(tableSize - 1, static_cast<int>(position));
-    const auto fraction = position - static_cast<float>(i);
-    const auto at = [&](int band) { return std::lerp(bands[band][i], bands[band][i + 1], fraction); };
-    if (!limited || harmonicLimit >= 512)
-        return at(tableBands - 1);
-    if (harmonicLimit <= 1)
-        return 0;
-    int exponent;
-    const auto mantissa = std::frexp(harmonicLimit, &exponent);
-    const auto band = exponent - 1;
-    return std::lerp(band > 0 ? at(band - 1) : 0.f, at(band), 2 * mantissa - 1);
 }
 
 float curveValue(std::span<const Point> points, float time) noexcept
@@ -463,7 +529,10 @@ float curveValue(std::span<const Point> points, float time) noexcept
     if (next == points.begin()) return next->value;
     const auto& before = *std::prev(next);
     if (next == points.end()) return before.value;
-    auto u = std::clamp((time - before.time) / (next->time - before.time), 0.f, 1.f);
+    const auto uLinear = (time - before.time) / (next->time - before.time);
+    if (uLinear <= 0.f) return before.value;
+    if (uLinear >= 1.f) return next->value;
+    auto u = uLinear;
     if (next->tension != 0)
         u = next->tension > 0 ? std::pow(u, 1 + 4 * next->tension)
                               : 1 - std::pow(1 - u, 1 - 4 * next->tension);
