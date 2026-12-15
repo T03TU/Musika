@@ -73,6 +73,8 @@ juce::File MainContentComponent::pluginCatalog() const
 
 bool MainContentComponent::loadProcessor(ProcessorSlot& slot, bool offline, double rate)
 {
+    if (!offline && slot.kind == ProcessorKind::vst3)
+        notifyRiskyOperation();
     juce::String error;
     auto runtime = plugins::HostedProcessor::create(slot, &pluginManager, rate > 0.0 ? rate : deviceRate(), offline, error);
     if (!runtime)
@@ -522,6 +524,12 @@ void MainContentComponent::openSampler(int channelIndex)
                 safe->togglePanel(safe->libraryExpanded);
             if (!safe->browser.revealFile(file))
                 safe->setStatus("Could not locate " + file.getFileName() + " in Browser folders.");
+        };
+
+        editor->onOpenInExternalEditor = [safe = SafePointer(this)](const juce::File& file)
+        {
+            if (safe)
+                safe->openFileInExternalEditor(file);
         };
 
         editor->onUnloadSample = [safe = SafePointer(this), epoch = projectEpoch, channelId]
@@ -1095,6 +1103,7 @@ void MainContentComponent::scanPlugins(bool chooseFolder)
 
 void MainContentComponent::scanPluginFolder(const juce::String& folder)
 {
+    notifyRiskyOperation();
     setStatus("Scanning VST3 plugins...");
     runMediaWork([safe = SafePointer(this), folder](std::stop_token stop) -> Action
     {

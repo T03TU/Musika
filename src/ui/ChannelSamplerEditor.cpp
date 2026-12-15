@@ -1497,6 +1497,8 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         menu.addItem(1, "Reset precomputed effects");
         menu.addItem(2, "Detect step length from BPM");
         menu.addItem(3, "Locate in Browser", sampleFile != juce::File());
+        if (onOpenInExternalEditor)
+            menu.addItem(5, "Open in audio editor", sampleFile.existsAsFile());
         menu.addItem(4, "Stop audition");
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
             [safe = juce::Component::SafePointer<ChannelSamplerEditor>(this)](int choice)
@@ -1522,6 +1524,10 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
                 else if (choice == 4 && safe->onStopAudition)
                 {
                     safe->onStopAudition();
+                }
+                else if (choice == 5 && safe->onOpenInExternalEditor && safe->sampleFile.existsAsFile())
+                {
+                    safe->onOpenInExternalEditor(safe->sampleFile);
                 }
             });
     };

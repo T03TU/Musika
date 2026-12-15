@@ -580,6 +580,15 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     browser.onLinkToAutomationClip = [this](int autoId, const AutomationTarget& target) { linkTargetToAutomationClip(autoId, target); };
     browser.listAutomationClips = [this] { return listAutomationClipSummaries(); };
     browser.onOpenAutomationEditor = [this](int channelId) { openAutomationEditor(channelId); };
+    browser.getFileSettings = [this] { return fileSettings; };
+    browser.onOpenInExternalEditor = [this](const juce::File& file, std::optional<storage::ExternalToolSlot> tool)
+    {
+        openFileInExternalEditor(file, std::move(tool));
+    };
+    playlist.onOpenInExternalEditor = [this](const juce::File& file)
+    {
+        openFileInExternalEditor(file);
+    };
     browser.onDeleteInitializedControl = [this](const AutomationTarget& target)
     {
         if (project.removeInitializedControl(target))
@@ -728,6 +737,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     mixer.setAvailableInputs(audioEngine.getAvailableInputChannels());
     mixer.setSampleRate(deviceRate());
     juce::Desktop::getInstance().addFocusChangeListener(this);
+    launchStartupExternalTools();
     startTimerHz(30);
 }
 
@@ -774,6 +784,9 @@ MainContentComponent::~MainContentComponent()
     }
     pluginWindow.reset();
     editingPlugin.reset();
+    backupWorker.request_stop();
+    if (backupWorker.joinable())
+        backupWorker.join();
     mediaWorker.request_stop();
     if (mediaWorker.joinable())
         mediaWorker.join();
@@ -799,7 +812,15 @@ juce::File MainContentComponent::browserStateFile() const
 
 void MainContentComponent::syncBrowser()
 {
-    browser.syncDawState({ &project, &history, &pluginManager, &globalMidiLinks, projectFile });
+    browser.syncDawState({
+        &project,
+        &history,
+        &pluginManager,
+        &globalMidiLinks,
+        projectFile,
+        storage::BackupStore::resolveDirectory(fileSettings, projectFile),
+        storage::BackupStore::projectNameFor(projectFile)
+    });
 }
 
 void MainContentComponent::placePatternClip(int patId, int lane, Tick start)
@@ -834,6 +855,9 @@ juce::File MainContentComponent::projectFolder() const
 {
     if (projectFile != juce::File() && projectFile.getParentDirectory().isDirectory())
         return projectFile.getParentDirectory();
+    const auto userProjects = fileSettings.resolvedUserDataFolder().getChildFile("Projects");
+    if (userProjects.isDirectory())
+        return userProjects;
     const auto documents = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     return documents.isDirectory() ? documents : juce::File::getSpecialLocation(juce::File::userHomeDirectory);
 }
@@ -1054,6 +1078,10 @@ void MainContentComponent::timerCallback()
     if (isPlayingNow || wasPlayingForAutomation)
         repaintAllAutomationIndicators();
     wasPlayingForAutomation = isPlayingNow;
+    if (wasPlayingForBackup && !isPlayingNow)
+        handleBackupDecision(backupScheduler.onTransportStop(dirtySinceLastBackup));
+    wasPlayingForBackup = isPlayingNow;
+    handleBackupDecision(backupScheduler.tick(storage::BackupScheduler::Clock::now(), isPlayingNow, dirtySinceLastBackup));
     const bool hasOutput = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr;
     outputStatus.setText(hasOutput ? "Audio ready" : "No audio output", juce::dontSendNotification);
     const auto& palette = theme.colours();
@@ -1088,7 +1116,7 @@ void MainContentComponent::startAudioRecordingSession()
         || audioEngine.getAudioRecorder().isRecording())
         return;
 
-    const auto folder = storage::DirectoryManager::recordedAudioFolder(projectFile);
+    const auto folder = storage::DirectoryManager::recordedAudioFolder(projectFile, fileSettings.resolvedUserDataFolder());
     const auto latency = audioEngine.getLatencyInfo();
     auto* session = audioEngine.getAudioRecorder().startSession(
         project, latency.sampleRate, folder, latency.rtlSamples);
@@ -1887,6 +1915,7 @@ void MainContentComponent::scheduleSamplerCacheRebuild(int channelId, bool force
 
 void MainContentComponent::publishEdit(bool commit)
 {
+    dirtySinceLastBackup = true;
     auto& pattern = project.patterns[static_cast<std::size_t>(activePattern)];
     pattern.data = workingPattern;
     if (commit && history.hasUncommittedChanges(project))
@@ -1955,6 +1984,7 @@ void MainContentComponent::undo(bool redo)
     editingPlugin.reset();
     stopSamplerCacheWorker();
     history.restore(project, redo);
+    dirtySinceLastBackup = true;
     hydrateProcessors();
     for (auto& channel : project.channels)
     {
@@ -2165,6 +2195,9 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     hydrateProcessors();
     projectFile = file;
     ++projectEpoch;
+    dirtySinceLastBackup = false;
+    wasPlayingForBackup = false;
+    backupScheduler.reset();
     mixer.invalidateMenus(true);
     history.reset(project);
     playlist.clearSelection();
@@ -2201,6 +2234,8 @@ void MainContentComponent::showFileMenu()
     menu.addSeparator();
     menu.addItem(3, "Save");
     menu.addItem(4, "Save As...");
+    menu.addItem(13, "Revert to last backup",
+                 !mediaBusy && storage::BackupStore::latestFor(fileSettings, projectFile).has_value());
     juce::PopupMenu exportMenu;
     exportMenu.addItem(6, "48 kHz / 24-bit stereo");
     exportMenu.addItem(7, "44.1 kHz / 24-bit stereo");
@@ -2234,6 +2269,7 @@ void MainContentComponent::showFileMenu()
                 case 10: safe->scanPlugins(false); break;
                 case 11: safe->scanPlugins(true); break;
                 case 12: safe->showAboutDialog(); break;
+                case 13: safe->revertToLastBackup(); break;
                 default: break;
             }
         });
@@ -2316,6 +2352,15 @@ void MainContentComponent::writeProject(const juce::File& file, Action after)
     projectFile = file;
     history.markSaved();
     updateTitle();
+    if (fileSettings.autosave != storage::AutosaveMode::never)
+    {
+        runBackup(true);
+    }
+    else
+    {
+        dirtySinceLastBackup = false;
+        backupScheduler.markBackupWritten(storage::BackupScheduler::Clock::now());
+    }
     browser.recordRecentItem({
         "fs:" + file.getFullPathName(),
         file.getFileNameWithoutExtension(),
@@ -2967,6 +3012,149 @@ void MainContentComponent::repaintAllAutomationIndicators()
         samplerWindow->editor().repaintAutomationIndicators();
     if (hexionWindow)
         hexionWindow->editor().repaintAutomationIndicators();
+}
+
+void MainContentComponent::handleBackupDecision(storage::BackupDecision decision)
+{
+    if (decision == storage::BackupDecision::remind)
+        setStatus("Reminder: Remember to save your project (Ctrl+S).");
+    else if (decision == storage::BackupDecision::writeBackup)
+        runBackup(false);
+}
+
+void MainContentComponent::runBackup(bool manualOverwrite)
+{
+    if (backupInFlight.load() && !manualOverwrite)
+        return;
+    if (backupWorker.joinable())
+        backupWorker.join();
+
+    capturePluginState();
+    const auto dir = storage::BackupStore::resolveDirectory(fileSettings, projectFile);
+    const auto projName = storage::BackupStore::projectNameFor(projectFile);
+    const auto fileName = storage::BackupStore::fileName(projName, juce::Time::getCurrentTime(), manualOverwrite);
+
+    juce::MemoryBlock bytes;
+    if (const auto serResult = storage::ProjectSerializer::serialiseToMemory(project, dir, bytes); serResult.failed())
+    {
+        setStatus("Backup failed: " + serResult.getErrorMessage());
+        return;
+    }
+
+    dirtySinceLastBackup = false;
+    backupScheduler.markBackupWritten(storage::BackupScheduler::Clock::now());
+    backupInFlight.store(true);
+
+    const int maxKeep = fileSettings.maxBackups;
+    auto* inFlight = &backupInFlight;
+    backupWorker = std::jthread([safe = SafePointer(this), inFlight, dir, fileName, maxKeep, manualOverwrite, bytes = std::move(bytes)](std::stop_token) mutable
+    {
+        juce::File written;
+        const auto res = storage::BackupStore::write(dir, fileName, bytes, &written);
+        if (res.wasOk())
+            storage::BackupStore::prune(dir, maxKeep);
+
+        inFlight->store(false);
+
+        juce::MessageManager::callAsync([safe, res, written, manualOverwrite]
+        {
+            if (!safe)
+                return;
+            if (res.failed())
+                safe->setStatus("Backup failed: " + res.getErrorMessage());
+            else
+            {
+                safe->syncBrowser();
+                if (!manualOverwrite)
+                    safe->setStatus("Autosaved backup: " + written.getFileName());
+            }
+        });
+    });
+}
+
+void MainContentComponent::revertToLastBackup()
+{
+    if (mediaBusy)
+        return;
+    const auto latest = storage::BackupStore::latestFor(fileSettings, projectFile);
+    if (!latest.has_value() || !latest->existsAsFile())
+    {
+        setStatus("No backup found for this project.");
+        return;
+    }
+    confirmDiscard([safe = SafePointer(this), backupFile = *latest]
+    {
+        if (safe)
+            safe->loadProjectFile(backupFile);
+    });
+}
+
+void MainContentComponent::notifyRiskyOperation()
+{
+    handleBackupDecision(backupScheduler.beforeRiskyOperation(dirtySinceLastBackup));
+}
+
+void MainContentComponent::launchStartupExternalTools()
+{
+    const auto startupTools = storage::ExternalTools::toolsForMode(
+        fileSettings, storage::ExternalLaunchMode::atStartup);
+    int failed = 0;
+    for (const auto& tool : startupTools)
+        if (!storage::ExternalTools::launch(tool))
+            ++failed;
+    if (failed > 0)
+        setStatus(juce::String(failed) + " startup external tool(s) could not be launched.");
+}
+
+void MainContentComponent::openFileInExternalEditor(const juce::File& file,
+                                                    std::optional<storage::ExternalToolSlot> explicitTool)
+{
+    if (!file.existsAsFile())
+    {
+        setStatus("Audio file does not exist on disk.");
+        return;
+    }
+    const auto tool = explicitTool.has_value() ? explicitTool : storage::ExternalTools::defaultAudioEditor(fileSettings);
+    if (!tool.has_value())
+    {
+        setStatus("No external audio editor configured in Settings -> File.");
+        return;
+    }
+    if (!storage::ExternalTools::launch(*tool, file))
+        setStatus("Could not launch external tool: " + tool->executable.getFileName());
+    else
+        setStatus("Opened " + file.getFileName() + " in " + tool->displayName() + ".");
+}
+
+void MainContentComponent::resetAllSettings()
+{
+    fileSettings = {};
+    backupScheduler.configure(fileSettings.autosave);
+    storage::UserDataLayout::provision(fileSettings.resolvedUserDataFolder());
+    themePreset = 0;
+    customAccent.reset();
+    keyBindings = defaultShortcuts();
+    autoInitializeControls = true;
+    project.autoInitializeControls = true;
+    applyWorkspaceTheme();
+    saveWorkspaceSettings();
+    syncBrowser();
+    setStatus("All preferences restored to defaults.");
+    if (auto* w = settingsWindow.getComponent())
+    {
+        if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(w->getContentComponent()))
+        {
+            for (int i = 0; i < tabs->getNumTabs(); ++i)
+                if (auto* fp = dynamic_cast<FileSettingsPanel*>(tabs->getTabContentComponent(i)))
+                    fp->setState(fileSettings, directoryManager.getDirectories());
+        }
+        juce::MessageManager::callAsync([safe = SafePointer(this)]
+        {
+            if (safe)
+                if (auto* win = safe->settingsWindow.getComponent())
+                    win->exitModalState(0);
+        });
+    }
 }
 
 MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)

@@ -763,10 +763,11 @@ std::shared_ptr<const engine::Sample> ProjectSerializer::decodeSample(const juce
     return sample;
 }
 
-juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine::Project& state)
+juce::Result ProjectSerializer::serialiseToMemory(const engine::Project& state, const juce::File& baseDirectory,
+                                                  juce::MemoryBlock& out)
 {
     Array channels, patterns, lanes, assets, clips, buses;
-    const auto parent = file.getParentDirectory();
+    const auto parent = baseDirectory;
     int version = 2;
     bool usesSamplerSettings = false;
     bool usesAutomation = !state.initializedControls.empty() || !state.autoInitializeControls;
@@ -971,8 +972,19 @@ juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine
         }
         root.getDynamicObject()->setProperty("initializedControls", icArray);
     }
+    const auto json = juce::JSON::toString(root);
+    out.replaceAll(json.toRawUTF8(), static_cast<std::size_t>(json.getNumBytesAsUTF8()));
+    return juce::Result::ok();
+}
+
+juce::Result ProjectSerializer::saveProject(const juce::File& file, const engine::Project& state)
+{
+    juce::MemoryBlock bytes;
+    if (const auto res = serialiseToMemory(state, file.getParentDirectory(), bytes); res.failed())
+        return res;
     juce::TemporaryFile temporary(file);
-    if (!temporary.getFile().replaceWithText(juce::JSON::toString(root)) || !temporary.overwriteTargetFileWithTemporary())
+    if (!temporary.getFile().replaceWithData(bytes.getData(), bytes.getSize())
+        || !temporary.overwriteTargetFileWithTemporary())
         return juce::Result::fail("Could not save " + file.getFileName());
     return juce::Result::ok();
 }

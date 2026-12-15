@@ -61,6 +61,9 @@ public:
      */
     std::shared_ptr<const WaveformPeakData> getOrRequestPeaks(const juce::File& audioFile);
 
+    /** Clears decoded thumbnail and waveform peak caches. */
+    void clearCache();
+
     /** Paints a crisp vector glyph for a BrowserNode IconType. */
     static void paintNodeIcon(juce::Graphics& g,
                               juce::Rectangle<float> bounds,

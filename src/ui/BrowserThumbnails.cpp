@@ -245,6 +245,15 @@ BrowserThumbnails::~BrowserThumbnails()
     workerPool.removeAllJobs(true, 2000);
 }
 
+void BrowserThumbnails::clearCache()
+{
+    std::scoped_lock lock(cacheMutex);
+    imageCache.clear();
+    imageLru.clear();
+    peakCache.clear();
+    peakLru.clear();
+}
+
 void BrowserThumbnails::touchImageLruLocked(const std::string& key)
 {
     imageLru.remove(key);

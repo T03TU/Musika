@@ -69,6 +69,7 @@ public:
     std::function<void(const engine::MixSettings&, int destination, const engine::SamplerSettings&, bool commit)> onEdit;
     std::function<void(const juce::File&)> onLoadFile;
     std::function<void(const juce::File&)> onLocateInBrowser;
+    std::function<void(const juce::File&)> onOpenInExternalEditor;
     std::function<void()> onUnloadSample;
     std::function<void(float normalizedOffset)> onAuditionAt;
     std::function<void()> onStopAudition;

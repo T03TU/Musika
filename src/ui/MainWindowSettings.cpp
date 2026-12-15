@@ -368,6 +368,10 @@ void MainContentComponent::loadWorkspaceSettings()
                 dm.initialiseWithDefaultDevices(0, 2);
         }
     }
+
+    fileSettings = storage::FileSettings::fromXml(settings->getChildByName("fileSettings"));
+    backupScheduler.configure(fileSettings.autosave);
+    storage::UserDataLayout::provision(fileSettings.resolvedUserDataFolder());
 }
 
 void MainContentComponent::saveWorkspaceSettings()
@@ -425,6 +429,8 @@ void MainContentComponent::saveWorkspaceSettings()
     audio->setAttribute("playbackTrackingMode", static_cast<int>(audioEngine.getPlaybackTrackingMode()));
     if (auto deviceXml = audioEngine.getDeviceManager().createStateXml())
         audio->addChildElement(deviceXml.release());
+
+    settings.addChildElement(fileSettings.toXml().release());
 
     const auto file = libraryConfig().getSiblingFile("workspace.xml");
     if (file.getParentDirectory().createDirectory().failed() || !settings.writeTo(file))
@@ -849,6 +855,64 @@ void MainContentComponent::showSettings(SettingsPage page)
         if (safe)
             safe->saveWorkspaceSettings();
     }), true);
+
+    auto filePanel = std::make_unique<FileSettingsPanel>(
+        fileSettings,
+        directoryManager.getDirectories(),
+        [safe = SafePointer(this)] { return safe ? safe->projectFile : juce::File(); });
+    filePanel->onFileSettingsChanged = [safe = SafePointer(this)](const storage::FileSettings& updated)
+    {
+        if (!safe)
+            return;
+        safe->fileSettings = updated;
+        safe->fileSettings.sanitise();
+        safe->backupScheduler.configure(safe->fileSettings.autosave);
+        storage::UserDataLayout::provision(safe->fileSettings.resolvedUserDataFolder());
+        safe->saveWorkspaceSettings();
+        safe->syncBrowser();
+    };
+    filePanel->onSearchFoldersChanged = [safe = SafePointer(this)](const std::vector<storage::ManagedDirectory>& folders)
+    {
+        if (!safe)
+            return;
+        safe->directoryManager.setDirectories(folders);
+        safe->directoryManager.rescanAll();
+        safe->directoryManager.saveConfig(safe->libraryConfig());
+        safe->browser.refreshList();
+        safe->syncBrowser();
+    };
+    filePanel->onManagePlugins = [safe = SafePointer(this)]
+    {
+        if (!safe)
+            return;
+        juce::PopupMenu menu;
+        menu.addItem(1, "Scan installed VST3 plugins", !safe->mediaBusy);
+        menu.addItem(2, "Scan a VST3 folder...", !safe->mediaBusy);
+        menu.showMenuAsync(juce::PopupMenu::Options(), [safe](int choice)
+        {
+            if (!safe)
+                return;
+            if (choice == 1)
+                safe->scanPlugins(false);
+            else if (choice == 2)
+                safe->scanPlugins(true);
+        });
+    };
+    filePanel->onResetBrowserCache = [safe = SafePointer(this)]
+    {
+        if (!safe)
+            return;
+        safe->browser.resetCaches(safe->browserStateFile());
+        safe->syncBrowser();
+        safe->setStatus("Browser cache reset and library rescanned.");
+    };
+    filePanel->onResetSettings = [safe = SafePointer(this)]
+    {
+        if (safe)
+            safe->resetAllSettings();
+    };
+    tabs->addTab("File", colour, filePanel.release(), true);
+
     tabs->setCurrentTabIndex(index);
     tabs->setSize(658, 680);
 

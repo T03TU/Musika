@@ -63,6 +63,16 @@ add_library(MusikaCore STATIC
     src/engine/Pattern.h
     src/storage/DirectoryManager.cpp
     src/storage/DirectoryManager.h
+    src/storage/FileSettings.cpp
+    src/storage/FileSettings.h
+    src/storage/BackupScheduler.cpp
+    src/storage/BackupScheduler.h
+    src/storage/BackupStore.cpp
+    src/storage/BackupStore.h
+    src/storage/UserDataLayout.cpp
+    src/storage/UserDataLayout.h
+    src/storage/ExternalTools.cpp
+    src/storage/ExternalTools.h
     src/storage/NfoSidecar.cpp
     src/storage/NfoSidecar.h
     src/storage/ProjectSerializer.cpp
@@ -145,6 +155,8 @@ target_sources(Musika PRIVATE
     src/ui/MidiSettingsPanel.h
     src/ui/MainWindowPlugins.cpp
     src/ui/MainWindowSettings.cpp
+    src/ui/FileSettingsPanel.cpp
+    src/ui/FileSettingsPanel.h
     src/ui/MainWindowWorkspace.cpp
     src/ui/Workspace.cpp
     src/ui/Workspace.h
@@ -205,6 +217,11 @@ add_executable(MusikaTests
     tests/TransportControllerTests.cpp
     tests/MetronomeTests.cpp
     tests/DirectoryManagerTests.cpp
+    tests/FileSettingsTests.cpp
+    tests/BackupSchedulerTests.cpp
+    tests/BackupStoreTests.cpp
+    tests/UserDataLayoutTests.cpp
+    tests/ExternalToolsTests.cpp
     tests/ProjectSerializerTests.cpp
     tests/SequencerTests.cpp
     tests/LiveMidiTests.cpp
@@ -231,6 +248,7 @@ add_executable(MusikaTests
     src/ui/PlaylistComponent.cpp
     src/ui/TempoTapperDialog.cpp
     src/ui/Workspace.cpp
+    src/ui/FileSettingsPanel.cpp
 )
 
 target_link_libraries(MusikaTests PRIVATE
