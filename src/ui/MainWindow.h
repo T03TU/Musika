@@ -7,8 +7,14 @@
 #include "../engine/ProjectHistory.h"
 #include <thread>
 #include "../engine/AudioEngine.h"
+#include "../storage/BackupScheduler.h"
+#include "../storage/BackupStore.h"
+#include "../storage/ExternalTools.h"
+#include "../storage/FileSettings.h"
 #include "../storage/ProjectSerializer.h"
+#include "../storage/UserDataLayout.h"
 #include "BrowserPanel.h"
+#include "FileSettingsPanel.h"
 #include "ChannelRackComponent.h"
 #include "ChannelCustomizeDialog.h"
 #include "PianoRollComponent.h"
@@ -70,7 +76,7 @@ private:
     void updateWorkspaceNavigation();
     void openChannelPiano(int channel, engine::Tick tick);
     void showFileMenu();
-    enum class SettingsPage { workspace, audio, midi };
+    enum class SettingsPage { workspace, audio, midi, file };
     void showSettings(SettingsPage);
     void showAboutDialog();
     void showTypingOptions();
@@ -98,6 +104,14 @@ private:
     void updateHeaderLogo();
     void loadWorkspaceSettings();
     void saveWorkspaceSettings();
+    void runBackup(bool manualOverwrite);
+    void handleBackupDecision(storage::BackupDecision decision);
+    void revertToLastBackup();
+    void notifyRiskyOperation();
+    void launchStartupExternalTools();
+    void openFileInExternalEditor(const juce::File& file,
+                                  std::optional<storage::ExternalToolSlot> explicitTool = std::nullopt);
+    void resetAllSettings();
     void updatePianoControls();
     void togglePanel(bool& expanded);
     void showNoteControl(PianoRollComponent::NoteControl control);
@@ -193,6 +207,12 @@ private:
     engine::Project project;
     engine::Pattern workingPattern;
     storage::DirectoryManager directoryManager;
+    storage::FileSettings fileSettings;
+    storage::BackupScheduler backupScheduler;
+    std::jthread backupWorker;
+    std::atomic<bool> backupInFlight { false };
+    bool wasPlayingForBackup {};
+    bool dirtySinceLastBackup {};
     WorkspaceTheme theme;
     juce::Image headerLogo;
     plugins::PluginManager pluginManager;

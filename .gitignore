@@ -12,3 +12,4 @@ CMakeUserPresets.json
 *.aiff
 /concepts/
 .agents/
+/docs/SMOKE_TEST_CHECKLIST.md

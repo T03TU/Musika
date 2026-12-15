@@ -38,3 +38,48 @@ TEST_CASE("DirectoryManager indexes audio files and filters by search query", "[
 
     tempRoot.deleteRecursively();
 }
+
+TEST_CASE("DirectoryManager enforces 30-folder cap, deduplicates, and supports setDirectories", "[filesettings][storage]")
+{
+    const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("MusikaDirCapTest_" + juce::String(juce::Time::currentTimeMillis()));
+    tempRoot.createDirectory();
+
+    DirectoryManager manager;
+    for (int i = 0; i < 30; ++i)
+    {
+        const auto folder = tempRoot.getChildFile("Folder_" + juce::String(i));
+        folder.createDirectory();
+        REQUIRE(manager.addDirectory(folder, DirectoryCategory::Samples));
+    }
+
+    // 31st rejected
+    const auto extra = tempRoot.getChildFile("Folder_30");
+    extra.createDirectory();
+    CHECK_FALSE(manager.addDirectory(extra, DirectoryCategory::Samples));
+    CHECK(manager.getDirectories().size() == DirectoryManager::maxDirectories);
+
+    // Duplicate rejected even after removing one
+    const auto first = tempRoot.getChildFile("Folder_0");
+    const auto second = tempRoot.getChildFile("Folder_1");
+    REQUIRE(manager.removeDirectory(first));
+    CHECK_FALSE(manager.addDirectory(second, DirectoryCategory::Samples));
+
+    // setDirectories dedupes, truncates to 30, and falls back blank alias to leaf name
+    std::vector<musika::storage::ManagedDirectory> batch;
+    for (int i = 0; i < 35; ++i)
+        batch.push_back({ "", tempRoot.getChildFile("Batch_" + juce::String(i)), DirectoryCategory::Presets });
+    batch.insert(batch.begin() + 1, { "DuplicateIgnored", tempRoot.getChildFile("Batch_0"), DirectoryCategory::Presets });
+
+    manager.setDirectories(std::move(batch));
+    REQUIRE(manager.getDirectories().size() == DirectoryManager::maxDirectories);
+    CHECK(manager.getDirectories()[0].name == "Batch_0");
+
+    const auto cfg = tempRoot.getChildFile("cfg.json");
+    REQUIRE(manager.saveConfig(cfg));
+    DirectoryManager reloaded;
+    REQUIRE(reloaded.loadConfig(cfg));
+    CHECK(reloaded.getDirectories().size() == DirectoryManager::maxDirectories);
+
+    tempRoot.deleteRecursively();
+}

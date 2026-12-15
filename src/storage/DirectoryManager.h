@@ -62,10 +62,13 @@ struct DirectoryTreeEntry
 class DirectoryManager
 {
 public:
+    static constexpr std::size_t maxDirectories = 30;
+
     DirectoryManager() = default;
 
-    void addDirectory(const juce::File& path, DirectoryCategory category, const juce::String& displayName = {});
+    bool addDirectory(const juce::File& path, DirectoryCategory category, const juce::String& displayName = {});
     bool removeDirectory(const juce::File& path);
+    void setDirectories(std::vector<ManagedDirectory> next);
     const std::vector<ManagedDirectory>& getDirectories() const noexcept { return directories; }
 
     /** Scans all Samples directories and rebuilds the indexed sample list. */
@@ -85,7 +88,7 @@ public:
     static bool isSupportedAudioFile(const juce::File& file);
     static bool isSupportedProjectFile(const juce::File& file);
     static bool isSupportedPresetFile(const juce::File& file);
-    static juce::File recordedAudioFolder(const juce::File& projectFile);
+    static juce::File recordedAudioFolder(const juce::File& projectFile, const juce::File& userDataRoot = {});
 
 private:
     std::vector<ManagedDirectory> directories;

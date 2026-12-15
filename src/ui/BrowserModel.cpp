@@ -2,6 +2,7 @@
 // Copyright (C) 2026 MusikaAudio
 
 #include "BrowserModel.h"
+#include "../storage/BackupStore.h"
 #include <algorithm>
 
 namespace musika::ui
@@ -411,6 +412,14 @@ BrowserTabConfig BrowserStateStore::makeDefaultTab(TabId id)
 void BrowserStateStore::resetTab(TabId id)
 {
     tabConfigs[static_cast<std::size_t>(id)] = makeDefaultTab(id);
+}
+
+void BrowserStateStore::resetAll()
+{
+    for (int i = 0; i < static_cast<int>(TabId::count); ++i)
+        resetTab(static_cast<TabId>(i));
+    starred.clear();
+    recents.clear();
 }
 
 bool BrowserStateStore::isStarred(const juce::String& nodeId) const
@@ -1223,6 +1232,61 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
         std::nullopt
     };
     currentProject.children.push_back(std::move(projSamplesNode));
+
+    // 1g. Backups (Autosaved & overwritten snapshots for the active project)
+    {
+        BrowserNode backupsNode;
+        backupsNode.id = "current-project/backups";
+        backupsNode.parentId = currentProject.id;
+        backupsNode.label = "Backups";
+        backupsNode.lowerLabel = "backups";
+        backupsNode.kind = NodeKind::dawCategory;
+        backupsNode.icon = IconType::historyFolder;
+        backupsNode.accent = AccentRole::coral;
+        backupsNode.tags = { "Project", "Backup" };
+        backupsNode.starred = state.isStarred(backupsNode.id);
+
+        std::vector<juce::File> backupFiles;
+        if (daw.backupDirectory != juce::File() && daw.backupDirectory.isDirectory())
+            backupFiles = storage::BackupStore::list(daw.backupDirectory, daw.backupProjectName);
+
+        backupsNode.metadata = {
+            "Project Backups",
+            nowText,
+            juce::String(backupFiles.size()) + (backupFiles.size() == 1 ? " Backup" : " Backups"),
+            daw.backupDirectory != juce::File() ? daw.backupDirectory.getFullPathName()
+                                                : juce::String("DAW://ActiveSession/CurrentProject/Backups/"),
+            WatermarkType::backupFolder,
+            std::nullopt
+        };
+
+        for (const auto& f : backupFiles)
+        {
+            const auto path = f.getFullPathName();
+            BrowserNode item;
+            item.id = "current-project/backups/" + path;
+            item.parentId = backupsNode.id;
+            item.label = f.getFileNameWithoutExtension();
+            item.lowerLabel = item.label.toLowerCase();
+            item.kind = NodeKind::projectFile;
+            item.icon = IconType::projectFile;
+            item.sourceFile = f;
+            item.payload = { PayloadKind::projectFile, path };
+            item.tags = { "Project", "Backup" };
+            item.starred = state.isStarred(item.id);
+            item.metadata = {
+                f.getFileName(),
+                formatTimestamp(f.getLastModificationTime()),
+                formatByteSize(f.getSize()),
+                path,
+                WatermarkType::backupFolder,
+                std::nullopt
+            };
+            backupsNode.children.push_back(std::move(item));
+        }
+        currentProject.children.push_back(std::move(backupsNode));
+    }
+
     roots.push_back(std::move(currentProject));
 
     // -------------------------------------------------------------------------

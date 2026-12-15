@@ -2,6 +2,7 @@
 // Copyright (C) 2026 MusikaAudio
 
 #include "DirectoryManager.h"
+#include "UserDataLayout.h"
 #include <algorithm>
 #include <optional>
 
@@ -157,7 +158,7 @@ bool DirectoryManager::isSupportedPresetFile(const juce::File& file)
     return ext == ".fst" || ext == ".musikapreset";
 }
 
-juce::File DirectoryManager::recordedAudioFolder(const juce::File& projectFile)
+juce::File DirectoryManager::recordedAudioFolder(const juce::File& projectFile, const juce::File& userDataRoot)
 {
     if (projectFile != juce::File())
     {
@@ -165,18 +166,19 @@ juce::File DirectoryManager::recordedAudioFolder(const juce::File& projectFile)
         if (parent.isDirectory())
             return parent.getChildFile("Audio").getChildFile("Recorded");
     }
-    return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-        .getChildFile("Musika")
-        .getChildFile("Audio")
-        .getChildFile("Recorded");
+    const auto base = userDataRoot != juce::File() ? userDataRoot : UserDataLayout::defaultRoot();
+    return base.getChildFile("Audio").getChildFile("Recorded");
 }
 
-void DirectoryManager::addDirectory(const juce::File& path, DirectoryCategory category, const juce::String& displayName)
+bool DirectoryManager::addDirectory(const juce::File& path, DirectoryCategory category, const juce::String& displayName)
 {
+    if (directories.size() >= maxDirectories)
+        return false;
+
     for (const auto& dir : directories)
     {
         if (dir.path == path && dir.category == category)
-            return;
+            return false;
     }
 
     ManagedDirectory entry;
@@ -184,6 +186,30 @@ void DirectoryManager::addDirectory(const juce::File& path, DirectoryCategory ca
     entry.category = category;
     entry.name = displayName.isNotEmpty() ? displayName : path.getFileName();
     directories.push_back(std::move(entry));
+    return true;
+}
+
+void DirectoryManager::setDirectories(std::vector<ManagedDirectory> next)
+{
+    std::vector<ManagedDirectory> cleaned;
+    cleaned.reserve(std::min(next.size(), maxDirectories));
+    for (auto& entry : next)
+    {
+        if (cleaned.size() >= maxDirectories)
+            break;
+        if (entry.path == juce::File())
+            continue;
+        const bool duplicate = std::any_of(cleaned.begin(), cleaned.end(), [&entry](const ManagedDirectory& existing)
+        {
+            return existing.path == entry.path && existing.category == entry.category;
+        });
+        if (duplicate)
+            continue;
+        if (entry.name.trim().isEmpty())
+            entry.name = entry.path.getFileName();
+        cleaned.push_back(std::move(entry));
+    }
+    directories = std::move(cleaned);
 }
 
 bool DirectoryManager::removeDirectory(const juce::File& path)

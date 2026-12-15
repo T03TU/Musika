@@ -4,6 +4,7 @@
 #include "BrowserPanel.h"
 #include "AutomationUiHelper.h"
 #include "WorkspaceTheme.h"
+#include "../storage/ExternalTools.h"
 #include <algorithm>
 #include <cmath>
 
@@ -1121,6 +1122,22 @@ void BrowserPanel::saveBrowserState(const juce::File& file) const
     stateStore.save(file);
 }
 
+void BrowserPanel::resetCaches(const juce::File& file)
+{
+    thumbnails.clearCache();
+    stateStore.resetAll();
+    if (file != juce::File())
+        file.deleteFile();
+    if (stateFile != juce::File() && stateFile != file)
+        stateFile.deleteFile();
+    activeTag = {};
+    searchBox.setText({}, juce::dontSendNotification);
+    clearSearchButton.setVisible(false);
+    updateTabButtonStyles();
+    directoryManager.rescanAll();
+    rebuildTreeAndLayout();
+}
+
 void BrowserPanel::persistState()
 {
     if (stateFile != juce::File())
@@ -1381,6 +1398,23 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
             menu.addSeparator();
             menu.addItem(3, "Add to Channel Rack");
             menu.addItem(4, "Add as streamed audio source");
+            if (onOpenInExternalEditor && getFileSettings)
+            {
+                const auto settings = getFileSettings();
+                const auto defEditor = storage::ExternalTools::defaultAudioEditor(settings);
+                const auto fileTools = storage::ExternalTools::toolsForMode(settings, storage::ExternalLaunchMode::withFile);
+                if (defEditor.has_value() || !fileTools.empty())
+                    menu.addSeparator();
+                if (defEditor.has_value())
+                    menu.addItem(40, "Open in audio editor (" + defEditor->displayName() + ")");
+                if (!fileTools.empty())
+                {
+                    juce::PopupMenu openWithMenu;
+                    for (std::size_t ti = 0; ti < fileTools.size() && ti < 10; ++ti)
+                        openWithMenu.addItem(2000 + static_cast<int>(ti), fileTools[ti].displayName());
+                    menu.addSubMenu("Open with", openWithMenu);
+                }
+            }
         }
         else if (nodeCopy.payload.kind == PayloadKind::instrument)
         {
@@ -1477,7 +1511,21 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
                         if (safe->onOpenAutomationEditor && nodeCopy.automationChannelId > 0)
                             safe->onOpenAutomationEditor(nodeCopy.automationChannelId);
                         break;
-                    default: break;
+                    case 40:
+                        if (safe->onOpenInExternalEditor && nodeCopy.sourceFile.existsAsFile())
+                            safe->onOpenInExternalEditor(nodeCopy.sourceFile, std::nullopt);
+                        break;
+                    default:
+                        if (choice >= 2000 && choice < 2010 && safe->onOpenInExternalEditor && safe->getFileSettings
+                            && nodeCopy.sourceFile.existsAsFile())
+                        {
+                            const auto fileTools = storage::ExternalTools::toolsForMode(
+                                safe->getFileSettings(), storage::ExternalLaunchMode::withFile);
+                            const auto idx = static_cast<std::size_t>(choice - 2000);
+                            if (idx < fileTools.size())
+                                safe->onOpenInExternalEditor(nodeCopy.sourceFile, fileTools[idx]);
+                        }
+                        break;
                 }
             });
         return;
@@ -1562,7 +1610,11 @@ void BrowserPanel::promptAddFolder(storage::DirectoryCategory category)
             const auto folder = chooser.getResult();
             if (folder.isDirectory())
             {
-                safe->directoryManager.addDirectory(folder, category);
+                if (!safe->directoryManager.addDirectory(folder, category))
+                {
+                    safe->emptyLabel.setText("Maximum 30 search folders or folder already added.", juce::dontSendNotification);
+                    return;
+                }
                 safe->directoryManager.rescanAll();
                 safe->stateStore.tab(safe->activeTab).expandedNodeIds.insert("fs:" + folder.getFullPathName());
                 safe->refreshList();

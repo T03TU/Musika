@@ -65,6 +65,7 @@ public:
     std::function<void(int)> onOpenAudioSampler;
     std::function<void(int channelId)> onOpenAutomationEditor;
     std::function<void(int clipId, int paramIndex)> onAutomateAudioClip;
+    std::function<void(const juce::File&)> onOpenInExternalEditor;
     std::function<void(const juce::String&)> onStatus;
 
 private:

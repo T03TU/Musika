@@ -1435,6 +1435,11 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
     if (clip->isAudio())
     {
         menu.addItem(6, "Open in Channel Sampler...");
+        if (onOpenInExternalEditor)
+        {
+            if (const auto* asset = project.findAsset(clip->assetId); asset != nullptr && asset->file.existsAsFile())
+                menu.addItem(7, "Open in audio editor");
+        }
         juce::PopupMenu automateSub;
         automateSub.addItem(200, "Volume");
         automateSub.addItem(201, "Panning");
@@ -1503,6 +1508,13 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
         else if (choice == 6)
         {
             if (safe->onOpenAudioSampler) safe->onOpenAudioSampler(target->assetId);
+            return;
+        }
+        else if (choice == 7)
+        {
+            if (safe->onOpenInExternalEditor)
+                if (const auto* asset = state.findAsset(target->assetId); asset != nullptr && asset->file.existsAsFile())
+                    safe->onOpenInExternalEditor(asset->file);
             return;
         }
         else if (choice == 200 || choice == 201)

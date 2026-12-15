@@ -22,9 +22,10 @@ Musika's Library Browser is an owner-drawn, non-native 2D retained-mode widget m
   - **Generators**: Channel Rack samplers, instruments (with expandable `NodeKind::automatableParam` parameter trees), and automation clips (`PayloadKind::automationClip`; double-click or context menu **Open Automation Clip Editor...**, or drag onto a Playlist lane).
   - **Remote control**: Project automation links (double-click opens Automation Clip Editor) alongside project and global MIDI CC routes.
   - **Samples**: In-use sampler and streamed Playlist audio files.
+  - **Backups**: Timestamped autosave and overwrite snapshots for the active project from the resolved backup folder (double-click or context menu **Open project** to recover).
 - **MRU Cache (`Recent files`)**: Tracks up to 24 recently used samples, plugins, and `.musika` projects.
 - **Plugin Database**: Built-in `Basic Synth` and `Hexion`, built-in Mixer effects (`Equalizer`, `Low-pass filter`, `Compressor`, `Reverb`, `Delay`), and scanned VST3 instruments/effects.
-- **Physical VFS Folders**: Managed via `DirectoryManager` across `Samples`, `Presets`, and `Projects` categories.
+- **Physical VFS Folders**: Managed via `DirectoryManager` across `Samples`, `Presets`, and `Projects` categories (up to `30` custom search folders, configurable in the Browser or **Settings → File**, with custom `Browser name` aliases falling back to the directory leaf name). Audio sample context menus also expose **Open in audio editor** and **Open with** when external tools are configured in **Settings → File**.
 
 ## Sidecar `.nfo` & `.png` Pairing
 
@@ -54,5 +55,5 @@ ColIndex=4
 ## Persistence
 
 - **Managed directories**: `%APPDATA%\Musika\config.json`
-- **Browser view state, stars, and MRU recents**: `%APPDATA%\Musika\browser_state.json`
+- **Browser view state, stars, and MRU recents**: `%APPDATA%\Musika\browser_state.json` (cleared via **Settings → File → Troubleshooting... → Reset browser cache**)
 - **Library sidebar width & collapse state**: `%APPDATA%\Musika\workspace.xml` (`library`, `libraryWidth`)

@@ -1,5 +1,6 @@
 #include "ui/Workspace.h"
 #include "ui/WorkspaceIconButton.h"
+#include "ui/FileSettingsPanel.h"
 #include "ui/MixerComponent.h"
 #include <catch2/catch_test_macros.hpp>
 
@@ -269,4 +270,101 @@ TEST_CASE("Dragging the workspace title and divider docks, floats and resizes th
     CHECK_FALSE(workspace.isDocked(Pane::rack));
     CHECK(workspace.getLocalBounds().contains(workspace.paneBounds(Pane::rack)));
     CHECK(workspace.content(Pane::rack).getParentComponent() == &frame);
+}
+
+TEST_CASE("FileSettingsPanel builds headless, clamps backups 1-999, and emits changes", "[filesettings]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    musika::storage::FileSettings initial;
+    musika::ui::FileSettingsPanel panel(initial, {});
+    panel.setSize(640, 660);
+
+    std::optional<musika::storage::FileSettings> lastSettings;
+    std::optional<std::vector<musika::storage::ManagedDirectory>> lastFolders;
+    panel.onFileSettingsChanged = [&](const musika::storage::FileSettings& s) { lastSettings = s; };
+    panel.onSearchFoldersChanged = [&](const std::vector<musika::storage::ManagedDirectory>& f) { lastFolders = f; };
+
+    CHECK(panel.getMaxBackupsSlider().getMinimum() == 1.0);
+    CHECK(panel.getMaxBackupsSlider().getMaximum() == 999.0);
+
+    panel.getAutosaveCombo().setSelectedId(static_cast<int>(musika::storage::AutosaveMode::frequently) + 1,
+                                           juce::sendNotificationSync);
+    REQUIRE(lastSettings.has_value());
+    CHECK(lastSettings->autosave == musika::storage::AutosaveMode::frequently);
+
+    panel.getMaxBackupsSlider().setValue(5000.0, juce::sendNotificationSync);
+    CHECK(lastSettings->maxBackups == 999);
+
+    std::vector<musika::storage::ManagedDirectory> many;
+    const auto base = juce::File::getSpecialLocation(juce::File::tempDirectory);
+    for (int i = 0; i < 35; ++i)
+        many.push_back({ "Slot " + juce::String(i), base.getChildFile("S" + juce::String(i)),
+                         musika::storage::DirectoryCategory::Samples });
+    panel.setSearchFolderSlotsForTest(std::move(many));
+    REQUIRE(lastFolders.has_value());
+    CHECK(lastFolders->size() == musika::storage::FileSettings::maxSearchFolders);
+}
+
+TEST_CASE("FileSettingsPanel adds, compacts, and removes extra browser folders", "[filesettings]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("MusikaPanelFolders_" + juce::String(juce::Time::getHighResolutionTicks()));
+    tempRoot.createDirectory();
+
+    const auto d1 = tempRoot.getChildFile("Drums");
+    const auto d2 = tempRoot.getChildFile("Synths");
+    const auto d3 = tempRoot.getChildFile("FX");
+    d1.createDirectory();
+    d2.createDirectory();
+    d3.createDirectory();
+
+    musika::ui::FileSettingsPanel panel(musika::storage::FileSettings{}, {});
+    panel.setSize(640, 660);
+
+    std::vector<musika::storage::ManagedDirectory> emitted;
+    int emitCount = 0;
+    panel.onSearchFoldersChanged = [&](const std::vector<musika::storage::ManagedDirectory>& folders)
+    {
+        emitted = folders;
+        ++emitCount;
+    };
+
+    CHECK(panel.getAddSearchFolderButton().isEnabled());
+    CHECK_FALSE(panel.getRemoveSearchFolderButton().isEnabled());
+
+    REQUIRE(panel.addSearchFolder(d1, musika::storage::DirectoryCategory::Samples, "01_Drums"));
+    REQUIRE(panel.addSearchFolder(d2, musika::storage::DirectoryCategory::Presets));
+    REQUIRE(panel.addSearchFolder(d3, musika::storage::DirectoryCategory::Projects, "Songs"));
+    CHECK_FALSE(panel.addSearchFolder(d1, musika::storage::DirectoryCategory::Samples)); // duplicate rejected
+    CHECK(emitCount == 3);
+    REQUIRE(emitted.size() == 3);
+    CHECK(emitted[0].name == "01_Drums");
+    CHECK(emitted[1].name == "Synths"); // leaf fallback
+    CHECK(panel.getRemoveSearchFolderButton().isEnabled()); // newly added row is selected
+
+    // Remove middle item (row 1) -> compacts remaining items
+    REQUIRE(panel.removeSearchFolderAt(1));
+    REQUIRE(emitted.size() == 2);
+    CHECK(emitted[0].path == d1);
+    CHECK(emitted[1].path == d3);
+    CHECK(panel.getRemoveSearchFolderButton().isEnabled());
+
+    // Remove remaining two
+    REQUIRE(panel.removeSearchFolderAt(0));
+    REQUIRE(panel.removeSearchFolderAt(0));
+    CHECK(emitted.empty());
+    CHECK_FALSE(panel.getRemoveSearchFolderButton().isEnabled());
+    CHECK_FALSE(panel.removeSearchFolderAt(0));
+
+    // Fill to 30 and verify Add button disables
+    for (int i = 0; i < musika::storage::FileSettings::maxSearchFolders; ++i)
+    {
+        const auto slotDir = tempRoot.getChildFile("Slot_" + juce::String(i));
+        slotDir.createDirectory();
+        REQUIRE(panel.addSearchFolder(slotDir));
+    }
+    CHECK_FALSE(panel.getAddSearchFolderButton().isEnabled());
+
+    tempRoot.deleteRecursively();
 }

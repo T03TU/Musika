@@ -232,6 +232,7 @@ public:
     const std::vector<RecentEntry>& recentEntries() const noexcept { return recents; }
 
     void resetTab(TabId id);
+    void resetAll();
     bool save(const juce::File& file) const;
     bool load(const juce::File& file);
 
@@ -273,6 +274,8 @@ public:
         const plugins::PluginManager* plugins { nullptr };
         const std::vector<engine::MidiLink>* globalMidiLinks { nullptr };
         juce::File projectFile;
+        juce::File backupDirectory;
+        juce::String backupProjectName;
     };
 
     static std::vector<BrowserNode> buildRoots(const storage::DirectoryManager& directoryManager,

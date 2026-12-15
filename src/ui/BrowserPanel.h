@@ -6,12 +6,14 @@
 #include "BrowserModel.h"
 #include "BrowserThumbnails.h"
 #include "../storage/DirectoryManager.h"
+#include "../storage/FileSettings.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace musika::ui
 {
@@ -46,6 +48,7 @@ public:
     void recordRecentItem(RecentEntry entry);
     void loadBrowserState(const juce::File& file);
     void saveBrowserState(const juce::File& file) const;
+    void resetCaches(const juce::File& file);
 
     void stopPreview();
     void setOutputGain(float gain) noexcept { previewPlayer.setGain(gain * 0.5f); }
@@ -78,6 +81,8 @@ public:
     std::function<void(int channelId)> onOpenAutomationEditor;
     std::function<void(const engine::AutomationTarget&)> onDeleteInitializedControl;
     std::function<void()> onClearInitializedControls;
+    std::function<storage::FileSettings()> getFileSettings;
+    std::function<void(const juce::File&, std::optional<storage::ExternalToolSlot>)> onOpenInExternalEditor;
 
 private:
     class MicroScrollRail;
