@@ -94,6 +94,8 @@ target_link_libraries(MusikaCore PUBLIC
     juce::juce_gui_basics
 )
 
+target_link_libraries(MusikaCore PRIVATE juce::juce_recommended_config_flags)
+
 target_compile_definitions(MusikaCore PUBLIC
     JUCE_PLUGINHOST_VST3=1
     JUCE_WASAPI=1

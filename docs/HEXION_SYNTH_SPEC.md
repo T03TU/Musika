@@ -74,7 +74,7 @@ The operators each have **Pan**, **Volume**, **Modulation**, **Pitch**, **Phase*
 - Click the graph to add a point and drag to move it. Right-click a point or select it and press Delete to remove it. Curves support up to 32 ordered points and per-segment tension. Tension and depth range from −1 to +1.
 - Envelope time runs from 0 to 32 seconds or beats. Select a point to set or clear sustain or loop markers. Pitch-envelope points can keep the current arpeggio pitch or step one semitone up or down. The pitch envelope maps a modulation value of 1 to one octave.
 - LFO settings include speed (0.025–40 Hz or cycles per beat), phase, tension, skew, pulse width, attack (0–10 seconds), and global or per-note timing. A sine is the default LFO waveform. Key, velocity, unison, X/Y, and random curves use normalized horizontal inputs.
-- Unison creates 1–9 graphs per note. **Pan**, **Volume balance**, **Sub mix**, **Phase**, and **Envelope spread** range from 0 to 1. **Detune** spans 0–100 cents. The default unison has one voice. Each instrument can render up to 16 note groups and 36 subvoices at once. When the pool is full it replaces released groups first, then the oldest held groups. Mono prioritizes the last held note and uses exponential portamento with a 0–2,000 ms control. **Global pitch envelope** shares pitch-envelope timing across active voices.
+- Unison creates 1–9 graphs per note. **Pan**, **Volume balance**, **Sub mix**, **Phase**, and **Envelope spread** range from 0 to 1. **Detune** spans 0–100 cents. The default unison has one voice. Each instrument can render up to 16 note groups and 36 subvoices at once. When the pool is full it replaces released groups first, then the oldest held groups, applying a short de-click decay to prevent pops on stolen voices. Releasing notes whose active volume envelopes have finished and whose output stays silent auto-cull automatically. Mono prioritizes the last held note and uses exponential portamento with a 0–2,000 ms control. **Global pitch envelope** shares pitch-envelope timing across active voices.
 
 ## Filters, effects, and master
 
@@ -86,7 +86,7 @@ The operators each have **Pan**, **Volume**, **Modulation**, **Pitch**, **Phase*
 | Mango | Nonlinear low-pass with drive in the feedback path |
 | Cherry | Feedback phaser based on cascaded all-pass stages |
 
-Each filter offers one, two, or three sections with 12, 24, and 36 dB/octave labels, plus two alternate resonance settings for the two-section option. Vanilla low-pass at 24 dB/octave is the default. Cutoff covers 20 Hz–20 kHz (2.4 kHz default), resonance 0–1 (0.20 default), and shelf or peak gain ±18 dB (0 dB default). The waveshaper uses an editable transfer curve with drive from 0 to 1. Its initial curve is linear and its drive defaults to zero. A filter response plot shows the nominal response at the current control values. Modulation and input-dependent saturation change the audible response.
+Each filter offers one, two, or three sections with 12, 24, and 36 dB/octave labels, plus two alternate resonance settings for the two-section option. Vanilla low-pass at 24 dB/octave is the default. Cutoff covers 20 Hz–20 kHz (2.4 kHz default), resonance 0–1 (0.20 default), and shelf or peak gain ±18 dB (0 dB default). The waveshaper uses an editable transfer curve—pre-baked into a 512-step lookup table when a patch is compiled—with drive from 0 to 1. Its initial curve is linear and its drive defaults to zero. A filter response plot shows the nominal response at the current control values. Modulation and input-dependent saturation change the audible response.
 
 | Effect | Controls and defaults |
 | --- | --- |
@@ -99,7 +99,7 @@ Modulation, spread, diffusion, and wet levels use normalized amounts unless anot
 
 ## Playback quality, project state, and export
 
-The voice graph uses 1×, 2×, 4×, 8×, 16×, 32×, or 64× oversampling. **Draft** applies to playback and defaults to 4×. **Render** applies to WAV export and defaults to 8×. The HQ envelope switches default on and evaluate articulators at the oversampled rate. With HQ disabled, the engine interpolates across 24 internal samples. Stereo OUT and FX sends are decimated before host-rate effects.
+The voice graph uses 1×, 2×, 4×, 8×, 16×, 32×, or 64× oversampling and renders in event-chunked, voice-outer blocks. **Draft** applies to playback and defaults to 2× with **HQ Draft envelopes** off; **Render** applies to WAV export and defaults to 8× with **HQ Render envelopes** on. With HQ enabled, dynamic envelopes and LFOs evaluate at host-rate strides (up to 48 kHz); with HQ disabled, they interpolate across 16-host-sample strides. Stereo OUT and FX sends pass through contiguous half-band decimation (skipping unused FX bus decimation) before block-based host-rate effects.
 
 The editor header shows **Audio CPU**, the percentage of the audio buffer deadline consumed by Musika, and **RAM**, Musika’s resident memory on Windows. If Audio CPU approaches 100% while playing chords, try a lower Draft factor, disable HQ Draft envelopes, or reduce unison. Render quality has its own settings.
 

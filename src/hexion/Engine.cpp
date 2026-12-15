@@ -3,10 +3,13 @@
 
 #include "Engine.h"
 #include "Effects.h"
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <complex>
+#include <cstring>
+#include <limits>
 #include <numbers>
 
 namespace musika::hexion
@@ -14,7 +17,63 @@ namespace musika::hexion
 namespace
 {
 constexpr float tau = 2 * std::numbers::pi_v<float>;
-constexpr int maxNotes = 16, subvoices = 36, maxHeld = 256, controlPeriod = 24;
+constexpr int maxNotes = 16, subvoices = 36, maxHeld = 256, maxInternalBlock = 256, halfBandHist = 21;
+constexpr double twoPow32 = 4294967296.0;
+
+inline float fastClamp(float v, float lo, float hi) noexcept
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline float fastLerp(float a, float b, float t) noexcept
+{
+    return a + t * (b - a);
+}
+
+inline float fastTanh(float x) noexcept
+{
+    if (x <= -4.97f) return -1.f;
+    if (x >= 4.97f) return 1.f;
+    const float x2 = x * x;
+    const float x4 = x2 * x2;
+    return x * (945.f + 105.f * x2 + x4) / (945.f + 420.f * x2 + 15.f * x4);
+}
+
+inline std::uint32_t hzToPhaseInc(float hz, float internalRate) noexcept
+{
+    const double cycles = static_cast<double>(hz) / static_cast<double>(internalRate);
+    return static_cast<std::uint32_t>(static_cast<std::int64_t>(std::llround(cycles * twoPow32)));
+}
+
+inline float fastCurveValue(const Point* pts, int count, float time, int& hint) noexcept
+{
+    if (count <= 0) return 0.f;
+    if (time <= pts[0].time)
+    {
+        hint = 0;
+        return pts[0].value;
+    }
+    if (time >= pts[count - 1].time)
+    {
+        hint = count - 1;
+        return pts[count - 1].value;
+    }
+    int idx = hint;
+    if (idx < 0 || idx >= count - 1) idx = 0;
+    while (idx > 0 && time < pts[idx].time) --idx;
+    while (idx + 1 < count - 1 && time >= pts[idx + 1].time) ++idx;
+    hint = idx;
+    const auto& before = pts[idx];
+    const auto& next = pts[idx + 1];
+    const float uLinear = (time - before.time) / (next.time - before.time);
+    if (uLinear <= 0.f) return before.value;
+    if (uLinear >= 1.f) return next.value;
+    float u = uLinear;
+    if (next.tension != 0.f)
+        u = next.tension > 0.f ? std::pow(u, 1.f + 4.f * next.tension)
+                               : 1.f - std::pow(1.f - u, 1.f - 4.f * next.tension);
+    return before.value + u * (next.value - before.value);
+}
 
 void forActive(unsigned mask, auto visit) noexcept
 {
@@ -22,8 +81,9 @@ void forActive(unsigned mask, auto visit) noexcept
         visit(std::countr_zero(mask));
 }
 
-float wrap(float phase) noexcept { return phase - std::floor(phase); }
-float random(std::uint32_t& seed) noexcept
+inline float wrap(float phase) noexcept { return phase - std::floor(phase); }
+
+inline float random(std::uint32_t& seed) noexcept
 {
     seed ^= seed << 13;
     seed ^= seed >> 17;
@@ -31,64 +91,123 @@ float random(std::uint32_t& seed) noexcept
     return static_cast<float>(seed >> 8) * (1.f / 8388608.f) - 1.f;
 }
 
-float midiHz(int note) noexcept { return 440.f * std::exp2(static_cast<float>(note - 69) / 12); }
+inline float midiHz(int note) noexcept { return 440.f * std::exp2(static_cast<float>(note - 69) / 12.f); }
 
-struct ArtTime
+struct EnvState
 {
-    double age, beats, releaseAge, releaseBeats, global, globalBeats;
-    float key, velocity, unison, x, y, random;
-    bool released;
+    int envHint {};
+    int lfoHint {};
+    float relCorrection {};
+    float relInvLen {};
+    bool relCached {};
+    bool finished {};
 };
 
-float evaluate(const Articulation& a, const ArtTime& time, bool sharedPitch = false, bool pitch = false) noexcept
+float evaluateStatic(const Articulation& a, float key, float velocity, float unison, float rnd) noexcept
 {
-    float result = 0;
-    const auto& env = a.curves[art::env];
-    if (!env.points.empty() && env.depth != 0)
+    float result = 0.f;
+    const std::array inputs { key, velocity, unison, rnd };
+    constexpr std::array sources { art::key, art::velocity, art::unison, art::random };
+    for (std::size_t k = 0; k < inputs.size(); ++k)
     {
-        const auto age = sharedPitch ? (env.sync ? time.globalBeats : time.global)
-                                     : (env.sync ? time.beats : time.age);
-        const auto release = env.sync ? time.releaseBeats : time.releaseAge;
-        const auto inRelease = time.released && !sharedPitch && env.sustain >= 0;
-        const auto t = envelopeTime(env, static_cast<float>(age), static_cast<float>(release),
-                                    time.released && !sharedPitch);
-        auto value = curveValue(env.points, t);
-        if (inRelease)
+        const auto& mapping = a.curves[static_cast<std::size_t>(sources[k])];
+        if (mapping.depth != 0.f && !mapping.points.empty())
+            result += mapping.depth * curveValue(mapping.points, inputs[k]);
+    }
+    return result;
+}
+
+float evaluateXy(const Articulation& a, float x, float y) noexcept
+{
+    float result = 0.f;
+    const auto& mx = a.curves[art::x];
+    if (mx.depth != 0.f && !mx.points.empty())
+        result += mx.depth * curveValue(mx.points, x);
+    const auto& my = a.curves[art::y];
+    if (my.depth != 0.f && !my.points.empty())
+        result += my.depth * curveValue(my.points, y);
+    return result;
+}
+
+float evaluateDynamic(const Articulation& a, EnvState& es, double age, double beats,
+                      double releaseAge, double releaseBeats, double globalSec, double globalBeats,
+                      bool released, bool sharedPitch, bool pitch) noexcept
+{
+    float result = 0.f;
+    const auto& env = a.curves[art::env];
+    if (!env.points.empty() && env.depth != 0.f)
+    {
+        const auto envAge = sharedPitch ? (env.sync ? globalBeats : globalSec)
+                                        : (env.sync ? beats : age);
+        const auto release = env.sync ? releaseBeats : releaseAge;
+        const bool isReleased = released && !sharedPitch;
+        const bool inRelease = isReleased && env.sustain >= 0;
+        const int sustainIdx = env.sustain;
+        const auto* pts = env.points.data();
+        const int nPts = static_cast<int>(env.points.size());
+        const float sustainTime = sustainIdx >= 0 ? pts[sustainIdx].time : std::numeric_limits<float>::infinity();
+        const bool hasLoop = (env.loopStart >= 0 && env.loopEnd > env.loopStart
+                              && pts[env.loopEnd].time <= sustainTime);
+
+        if (!isReleased && sustainIdx >= 0 && !hasLoop && static_cast<float>(envAge) >= sustainTime)
         {
-            const auto sustain = env.points[static_cast<std::size_t>(env.sustain)].time;
-            const auto atRelease = envelopeTime(env, static_cast<float>(std::max(0., age - release)), 0, false);
-            const auto length = env.points.back().time - sustain;
-            const auto correction = curveValue(env.points, atRelease) - curveValue(env.points, sustain);
-            value += correction * std::clamp(1.f - static_cast<float>(release) / std::max(.001f, length), 0.f, 1.f);
+            const float value = pts[sustainIdx].value;
+            const float arp = pitch ? static_cast<float>(arpStep(env, sustainTime)) / 12.f : 0.f;
+            result += env.depth * (value + arp);
+            es.relCached = false;
+            es.finished = false;
         }
-        result += env.depth * (value + (pitch ? static_cast<float>(arpStep(env, t)) / 12.f : 0.f));
+        else
+        {
+            const float t = envelopeTime(env, static_cast<float>(envAge), static_cast<float>(release), isReleased);
+            float value = fastCurveValue(pts, nPts, t, es.envHint);
+            if (inRelease)
+            {
+                if (!es.relCached)
+                {
+                    const float atRelease = envelopeTime(env, static_cast<float>(std::max(0.0, envAge - release)), 0.f, false);
+                    int tmpHint = 0;
+                    es.relCorrection = fastCurveValue(pts, nPts, atRelease, tmpHint) - pts[sustainIdx].value;
+                    es.relInvLen = 1.f / std::max(.001f, pts[nPts - 1].time - sustainTime);
+                    es.relCached = true;
+                }
+                const float fade = fastClamp(1.f - static_cast<float>(release) * es.relInvLen, 0.f, 1.f);
+                value += es.relCorrection * fade;
+                es.finished = (t >= pts[nPts - 1].time) && (fade <= 0.f);
+            }
+            else
+            {
+                es.relCached = false;
+                es.finished = isReleased && (t >= pts[nPts - 1].time);
+            }
+            result += env.depth * (value + (pitch ? static_cast<float>(arpStep(env, t)) / 12.f : 0.f));
+        }
+    }
+    else
+    {
+        es.finished = released;
     }
 
     const auto& l = a.curves[art::lfo];
-    if (l.depth != 0)
+    if (l.depth != 0.f)
     {
+        es.finished = false;
         const auto& p = a.lfo;
-        const auto clock = p[lfo::global] != 0 ? (p[lfo::sync] != 0 ? time.globalBeats : time.global)
-                                               : (p[lfo::sync] != 0 ? time.beats : time.age);
+        const auto clock = p[lfo::global] != 0.f ? (p[lfo::sync] != 0.f ? globalBeats : globalSec)
+                                                 : (p[lfo::sync] != 0.f ? beats : age);
         const auto cycles = clock * p[lfo::speed] + p[lfo::phase];
         auto phase = static_cast<float>(cycles - std::floor(cycles));
-        const auto midpoint = std::clamp(p[lfo::width] + .42f * p[lfo::skew], .03f, .97f);
-        phase = phase < midpoint ? .5f * phase / midpoint : .5f + .5f * (phase - midpoint) / (1 - midpoint);
-        auto wave = l.points.empty() ? std::sin(tau * phase) : curveValue(l.points, phase);
-        if (p[lfo::tension] != 0 && wave != 0)
-            wave = std::copysign(std::pow(std::abs(wave), std::exp2(2 * p[lfo::tension])), wave);
-        const auto fade = p[lfo::attack] > 0 ? std::min(1.f, static_cast<float>(time.age) / p[lfo::attack]) : 1.f;
+        const float midpoint = fastClamp(p[lfo::width] + .42f * p[lfo::skew], .03f, .97f);
+        phase = phase < midpoint ? .5f * phase / midpoint : .5f + .5f * (phase - midpoint) / (1.f - midpoint);
+        float wave = l.points.empty()
+            ? std::sin(tau * phase)
+            : fastCurveValue(l.points.data(), static_cast<int>(l.points.size()), phase, es.lfoHint);
+        if (p[lfo::tension] != 0.f && wave != 0.f)
+            wave = std::copysign(std::pow(std::abs(wave), std::exp2(2.f * p[lfo::tension])), wave);
+        const float fade = p[lfo::attack] > 0.f ? std::min(1.f, static_cast<float>(age) / p[lfo::attack]) : 1.f;
         result += l.depth * wave * fade;
     }
-
-    const std::array inputs { time.key, time.velocity, time.unison, time.x, time.y, time.random };
-    for (std::size_t i = 0; i < inputs.size(); ++i)
-    {
-        const auto& mapping = a.curves[i + art::key];
-        if (mapping.depth != 0)
-            result += mapping.depth * curveValue(mapping.points, inputs[i]);
-    }
-    return std::clamp(result, -4.f, 4.f);
+    return result;
 }
 
 int sections(float slope) noexcept
@@ -136,186 +255,403 @@ engine::Biquad biquad(int kind, float frequency, float q, float gain, float rate
 struct FilterState
 {
     struct Stage { float a {}, b {}; };
+    struct BiquadStage { double a {}, b {}; };
     std::array<Stage, 6> stages {};
+    std::array<BiquadStage, 6> biquadStages {};
     engine::Biquad coefficients;
     float frequency {}, q {}, rate {}, gain {}, g {}, r {}, ap {}, phaser {};
     int kind { -1 };
+
+    void reset() noexcept
+    {
+        stages = {};
+        biquadStages = {};
+        phaser = 0.f;
+        kind = -1;
+    }
 
     void update(int type, float hz, float quality, float db, float internalRate) noexcept
     {
         if (kind == type && frequency == hz && q == quality && rate == internalRate && gain == db)
             return;
-        if (kind != type) { stages = {}; phaser = 0; }
-        kind = type; frequency = hz; q = quality; rate = internalRate; gain = db;
+        if (kind != type)
+        {
+            stages = {};
+            biquadStages = {};
+            phaser = 0.f;
+        }
+        kind = type;
+        frequency = hz;
+        q = quality;
+        rate = internalRate;
+        gain = db;
         if (type == 0 || type == 11)
         {
             g = std::tan(.5f * tau * hz / rate);
-            r = 1.f / (1 + g * (g + 1 / q));
+            r = 1.f / (1.f + g * (g + 1.f / q));
         }
         else if (type == 1 || type == 2)
-            g = 1 - std::exp(-tau * hz / rate);
+        {
+            g = 1.f - std::exp(-tau * hz / rate);
+        }
         else if (type == 12)
         {
             const auto t = std::tan(.5f * tau * hz / rate);
-            ap = (1 - t) / (1 + t);
+            ap = (1.f - t) / (1.f + t);
         }
         else
+        {
             coefficients = biquad(type, hz, q, db, rate);
+        }
     }
 
-    float process(float x, int count, float res) noexcept
+    void processBlockConst(float* buf, int count, int stageCount, float res) noexcept
     {
+        auto* st = stages.data();
         switch (kind)
         {
-            case 0: case 11:
-                for (int i = 0; i < count; ++i)
+            case 0:
+            {
+                const float gLoc = g, rLoc = r;
+                for (int s = 0; s < count; ++s)
                 {
-                    auto& s = stages[static_cast<std::size_t>(i)];
-                    const auto input = kind == 11 ? std::tanh(1.8f * x - res * .36f * (std::tanh(s.b + .1f) - .099668f)) : x;
-                    const auto v1 = r * (s.a + g * (input - s.b));
-                    const auto v2 = s.b + g * v1;
-                    s.a = 2 * v1 - s.a;
-                    s.b = 2 * v2 - s.b;
-                    x = v2;
+                    float x = buf[s];
+                    for (int i = 0; i < stageCount; ++i)
+                    {
+                        const float v1 = rLoc * (st[i].a + gLoc * (x - st[i].b));
+                        const float v2 = st[i].b + gLoc * v1;
+                        st[i].a = 2.f * v1 - st[i].a;
+                        st[i].b = 2.f * v2 - st[i].b;
+                        x = v2;
+                    }
+                    if (!(std::abs(x) <= 64.f))
+                    {
+                        stages = {};
+                        x = 0.f;
+                    }
+                    buf[s] = x;
                 }
                 break;
-            case 1: case 2:
-                for (int i = 0; i < count; ++i)
+            }
+            case 11:
+            {
+                const float gLoc = g, rLoc = r, fb = res * .36f;
+                for (int s = 0; s < count; ++s)
                 {
-                    auto& s = stages[static_cast<std::size_t>(i)];
-                    const auto input = std::tanh(x - res * 2 * s.b);
-                    s.a += g * (input - s.a);
-                    s.b += g * (s.a - s.b);
-                    x = kind == 1 ? s.b : input - 2 * s.a + s.b;
+                    float x = buf[s];
+                    for (int i = 0; i < stageCount; ++i)
+                    {
+                        const float input = fastTanh(1.8f * x - fb * (fastTanh(st[i].b + .1f) - .099668f));
+                        const float v1 = rLoc * (st[i].a + gLoc * (input - st[i].b));
+                        const float v2 = st[i].b + gLoc * v1;
+                        st[i].a = 2.f * v1 - st[i].a;
+                        st[i].b = 2.f * v2 - st[i].b;
+                        x = v2;
+                    }
+                    if (!(std::abs(x) <= 64.f))
+                    {
+                        stages = {};
+                        x = 0.f;
+                    }
+                    buf[s] = x;
                 }
                 break;
+            }
+            case 1:
+            case 2:
+            {
+                const float gLoc = g, fb = res * 2.f;
+                const bool lp = (kind == 1);
+                for (int s = 0; s < count; ++s)
+                {
+                    float x = buf[s];
+                    for (int i = 0; i < stageCount; ++i)
+                    {
+                        const float input = fastTanh(x - fb * st[i].b);
+                        st[i].a += gLoc * (input - st[i].a);
+                        st[i].b += gLoc * (st[i].a - st[i].b);
+                        x = lp ? st[i].b : (input - 2.f * st[i].a + st[i].b);
+                    }
+                    if (!(std::abs(x) <= 64.f))
+                    {
+                        stages = {};
+                        x = 0.f;
+                    }
+                    buf[s] = x;
+                }
+                break;
+            }
             case 12:
             {
-                auto y = x + .77f * res * phaser;
-                for (int i = 0; i < 2 * count; ++i)
+                const float apLoc = ap, fb = .77f * res;
+                const int allpassStages = 2 * stageCount;
+                float ph = phaser;
+                for (int s = 0; s < count; ++s)
                 {
-                    auto& s = stages[static_cast<std::size_t>(i)];
-                    const auto next = s.a - ap * y;
-                    s.a = y + ap * next;
-                    y = next;
+                    const float x = buf[s];
+                    float y = x + fb * ph;
+                    for (int i = 0; i < allpassStages; ++i)
+                    {
+                        const float next = st[i].a - apLoc * y;
+                        st[i].a = y + apLoc * next;
+                        y = next;
+                    }
+                    ph = y;
+                    float out = .5f * (x + y);
+                    if (!(std::abs(out) <= 64.f))
+                    {
+                        stages = {};
+                        ph = 0.f;
+                        out = 0.f;
+                    }
+                    buf[s] = out;
                 }
-                phaser = y;
-                x = .5f * (x + y);
+                phaser = ph;
                 break;
             }
             default:
-                for (int i = 0; i < count; ++i)
+            {
+                const double b0 = coefficients.b0, b1 = coefficients.b1, b2 = coefficients.b2;
+                const double a1 = coefficients.a1, a2 = coefficients.a2;
+                auto* bs = biquadStages.data();
+                for (int s = 0; s < count; ++s)
                 {
-                    auto& s = stages[static_cast<std::size_t>(i)];
-                    const auto out = coefficients.b0 * x + s.a;
-                    s.a = static_cast<float>(coefficients.b1 * x - coefficients.a1 * out + s.b);
-                    s.b = static_cast<float>(coefficients.b2 * x - coefficients.a2 * out);
-                    x = static_cast<float>(out);
+                    double x = buf[s];
+                    for (int i = 0; i < stageCount; ++i)
+                    {
+                        const double out = b0 * x + bs[i].a;
+                        bs[i].a = b1 * x - a1 * out + bs[i].b;
+                        bs[i].b = b2 * x - a2 * out;
+                        x = out;
+                    }
+                    auto xf = static_cast<float>(x);
+                    if (!(std::abs(xf) <= 64.f))
+                    {
+                        biquadStages = {};
+                        xf = 0.f;
+                    }
+                    buf[s] = xf;
                 }
                 break;
+            }
         }
-        if (!std::isfinite(x) || std::abs(x) > 64)
+    }
+
+    void processBlockMod(float* buf, int start, int len, int type, float targetHz, float targetQ,
+                         float targetDb, float targetFbRes, float prevFbRes, int stageCount, float internalRate) noexcept
+    {
+        if (kind != type)
+            update(type, targetHz, targetQ, targetDb, internalRate);
+
+        const float invLen = 1.f / static_cast<float>(len);
+        float fb = prevFbRes;
+        const float dFb = (targetFbRes - prevFbRes) * invLen;
+        auto* st = stages.data();
+
+        if (type == 0 || type == 11)
         {
-            stages = {}; phaser = 0;
-            return 0;
+            const float targetG = std::tan(.5f * tau * targetHz / internalRate);
+            const float targetR = 1.f / (1.f + targetG * (targetG + 1.f / targetQ));
+            const float dG = (targetG - g) * invLen;
+            const float dR = (targetR - r) * invLen;
+            float gLoc = g, rLoc = r;
+            const bool mango = (type == 11);
+            for (int s = start; s < start + len; ++s)
+            {
+                gLoc += dG;
+                rLoc += dR;
+                fb += dFb;
+                float x = buf[s];
+                for (int i = 0; i < stageCount; ++i)
+                {
+                    const float input = mango ? fastTanh(1.8f * x - fb * .36f * (fastTanh(st[i].b + .1f) - .099668f)) : x;
+                    const float v1 = rLoc * (st[i].a + gLoc * (input - st[i].b));
+                    const float v2 = st[i].b + gLoc * v1;
+                    st[i].a = 2.f * v1 - st[i].a;
+                    st[i].b = 2.f * v2 - st[i].b;
+                    x = v2;
+                }
+                if (!(std::abs(x) <= 64.f)) { stages = {}; x = 0.f; }
+                buf[s] = x;
+            }
+            g = targetG;
+            r = targetR;
         }
-        return x;
+        else if (type == 1 || type == 2)
+        {
+            const float targetG = 1.f - std::exp(-tau * targetHz / internalRate);
+            const float dG = (targetG - g) * invLen;
+            float gLoc = g;
+            const bool lp = (type == 1);
+            for (int s = start; s < start + len; ++s)
+            {
+                gLoc += dG;
+                fb += dFb;
+                float x = buf[s];
+                for (int i = 0; i < stageCount; ++i)
+                {
+                    const float input = fastTanh(x - fb * 2.f * st[i].b);
+                    st[i].a += gLoc * (input - st[i].a);
+                    st[i].b += gLoc * (st[i].a - st[i].b);
+                    x = lp ? st[i].b : (input - 2.f * st[i].a + st[i].b);
+                }
+                if (!(std::abs(x) <= 64.f)) { stages = {}; x = 0.f; }
+                buf[s] = x;
+            }
+            g = targetG;
+        }
+        else if (type == 12)
+        {
+            const float t = std::tan(.5f * tau * targetHz / internalRate);
+            const float targetAp = (1.f - t) / (1.f + t);
+            const float dAp = (targetAp - ap) * invLen;
+            float apLoc = ap, ph = phaser;
+            const int allpassStages = 2 * stageCount;
+            for (int s = start; s < start + len; ++s)
+            {
+                apLoc += dAp;
+                fb += dFb;
+                const float x = buf[s];
+                float y = x + .77f * fb * ph;
+                for (int i = 0; i < allpassStages; ++i)
+                {
+                    const float next = st[i].a - apLoc * y;
+                    st[i].a = y + apLoc * next;
+                    y = next;
+                }
+                ph = y;
+                float out = .5f * (x + y);
+                if (!(std::abs(out) <= 64.f)) { stages = {}; ph = 0.f; out = 0.f; }
+                buf[s] = out;
+            }
+            ap = targetAp;
+            phaser = ph;
+        }
+        else
+        {
+            const auto targetC = biquad(type, targetHz, targetQ, targetDb, internalRate);
+            const double invD = 1.0 / static_cast<double>(len);
+            double b0 = coefficients.b0, b1 = coefficients.b1, b2 = coefficients.b2;
+            double a1 = coefficients.a1, a2 = coefficients.a2;
+            const double dB0 = (targetC.b0 - b0) * invD, dB1 = (targetC.b1 - b1) * invD, dB2 = (targetC.b2 - b2) * invD;
+            const double dA1 = (targetC.a1 - a1) * invD, dA2 = (targetC.a2 - a2) * invD;
+            auto* bs = biquadStages.data();
+            for (int s = start; s < start + len; ++s)
+            {
+                b0 += dB0; b1 += dB1; b2 += dB2; a1 += dA1; a2 += dA2;
+                double x = buf[s];
+                for (int i = 0; i < stageCount; ++i)
+                {
+                    const double out = b0 * x + bs[i].a;
+                    bs[i].a = b1 * x - a1 * out + bs[i].b;
+                    bs[i].b = b2 * x - a2 * out;
+                    x = out;
+                }
+                auto xf = static_cast<float>(x);
+                if (!(std::abs(xf) <= 64.f)) { biquadStages = {}; xf = 0.f; }
+                buf[s] = xf;
+            }
+            coefficients = targetC;
+        }
+        frequency = targetHz;
+        q = targetQ;
+        gain = targetDb;
+        rate = internalRate;
     }
 };
 
 class FractionalString
 {
 public:
-    void prepare(int length)
+    void prepare(int minLength)
     {
-        if (length != size)
+        const int pow2 = static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::max(16, minLength))));
+        if (pow2 != size)
         {
-            ring = std::make_unique_for_overwrite<float[]>(static_cast<std::size_t>(length));
-            size = length;
+            ring = std::make_unique_for_overwrite<float[]>(static_cast<std::size_t>(pow2));
+            size = pow2;
+            mask = pow2 - 1;
         }
         reset();
     }
-    void reset() noexcept { head = filled = 0; last = next = 0; }
+    void reset() noexcept { head = filled = 0; last = next = 0.f; }
 
-    float render(float frequency, float damp, float hostRate, int slice, int factor, std::uint32_t& seed) noexcept
+    void stepHostFrame(float frequency, float damp, float hostRate, std::uint32_t& seed,
+                       float& outLast, float& outNext) noexcept
     {
-        if (slice == 0)
+        last = next;
+        const float maxLag = static_cast<float>(size - 2);
+        const float absF = std::abs(frequency);
+        const float lag = fastClamp(hostRate / (absF > 8.f ? absF : 8.f), 2.f, maxLag);
+        const int base = static_cast<int>(lag);
+        if (filled < base + 1)
         {
-            last = next;
-            const auto lag = std::clamp(hostRate / std::max(8.f, std::abs(frequency)), 2.f, static_cast<float>(size - 2));
-            const auto base = static_cast<int>(lag);
-            if (filled < base + 1)
-                next = random(seed) * .8f;
-            else
-            {
-                const auto read = [&](int offset)
-                {
-                    const auto index = head - offset;
-                    return ring[static_cast<std::size_t>(index < 0 ? index + size : index)];
-                };
-                const auto low = read(base), high = read(base + 1);
-                const auto fraction = lag - static_cast<float>(base);
-                const auto center = std::lerp(low, high, fraction);
-                const auto neighbors = .5f * (std::lerp(read(base - 1), low, fraction)
-                    + std::lerp(high, filled > base + 1 ? read(base + 2) : high, fraction));
-                next = std::lerp(center, neighbors, .65f * damp);
-                next *= 1 - (.00035f + .013f * damp * damp);
-            }
-            ring[static_cast<std::size_t>(head)] = next;
-            if (++head == size) head = 0;
-            filled = std::min(filled + 1, size);
+            next = random(seed) * .8f;
         }
-        return std::lerp(last, next, static_cast<float>(slice + 1) / static_cast<float>(factor));
+        else
+        {
+            const auto* r = ring.get();
+            const float low = r[(head - base) & mask];
+            const float high = r[(head - base - 1) & mask];
+            const float fraction = lag - static_cast<float>(base);
+            const float center = low + fraction * (high - low);
+            const float prevSample = r[(head - base + 1) & mask];
+            const float nextSample = filled > base + 1 ? r[(head - base - 2) & mask] : high;
+            const float n0 = prevSample + fraction * (low - prevSample);
+            const float n1 = high + fraction * (nextSample - high);
+            const float neighbors = .5f * (n0 + n1);
+            next = center + (.65f * damp) * (neighbors - center);
+            next *= 1.f - (.00035f + .013f * damp * damp);
+        }
+        ring[static_cast<std::size_t>(head)] = next;
+        head = (head + 1) & mask;
+        if (filled < size) ++filled;
+        outLast = last;
+        outNext = next;
     }
 
 private:
     std::unique_ptr<float[]> ring;
-    int size {}, head {}, filled {};
+    int size {}, mask {}, head {}, filled {};
     float last {}, next {};
 };
 
-// Each stage emits on alternate input frames. Symmetric taps cost eight multiplies per output.
-struct HalfBand
+constexpr std::array<float, 23> halfBandTaps()
 {
-    static constexpr int length = 23;
-    std::array<std::array<float, length>, 4> history {};
-    int cursor {};
-    bool odd {};
-    bool push(std::array<float, 4>& buses, const std::array<float, length>& taps) noexcept
-    {
-        for (std::size_t i = 0; i < buses.size(); ++i)
-            history[i][static_cast<std::size_t>(cursor)] = buses[i];
-        if (++cursor == length) cursor = 0;
-        odd = !odd;
-        if (odd) return false;
-        for (std::size_t i = 0; i < buses.size(); ++i)
-        {
-            const auto& h = history[i];
-            const auto at = [&](int index) { return h[static_cast<std::size_t>((cursor + index) % length)]; };
-            auto value = .5f * at(length / 2);
-            for (int tap = 0; tap < length / 2; tap += 2)
-                value += taps[static_cast<std::size_t>(tap)] * (at(tap) + at(length - 1 - tap));
-            buses[i] = value;
-        }
-        return true;
-    }
-};
-
-std::array<float, HalfBand::length> halfBandTaps()
-{
-    std::array<float, HalfBand::length> taps {};
-    constexpr int center = HalfBand::length / 2;
-    float sum = 0;
+    std::array<float, 23> taps {};
+    constexpr int center = 23 / 2;
+    float sum = 0.f;
     for (int i = 0; i < center; i += 2)
     {
         const auto distance = static_cast<float>(i - center);
-        const auto windowPhase = tau * static_cast<float>(i) / (HalfBand::length - 1);
+        const auto windowPhase = tau * static_cast<float>(i) / 22.f;
         const auto sinc = std::sin(.25f * tau * distance) / (.5f * tau * distance);
-        taps[static_cast<std::size_t>(i)] = sinc * (.42f - .5f * std::cos(windowPhase) + .08f * std::cos(2 * windowPhase));
+        taps[static_cast<std::size_t>(i)] = sinc * (.42f - .5f * std::cos(windowPhase) + .08f * std::cos(2.f * windowPhase));
         sum += taps[static_cast<std::size_t>(i)];
     }
     for (auto& tap : taps) tap *= .25f / sum;
     return taps;
+}
+
+void decimateChannel(float* buf, int inputCount, std::array<float, halfBandHist>& hist,
+                     const std::array<float, 23>& taps, float* scratch) noexcept
+{
+    std::memcpy(scratch, hist.data(), static_cast<std::size_t>(halfBandHist) * sizeof(float));
+    std::memcpy(scratch + halfBandHist, buf, static_cast<std::size_t>(inputCount) * sizeof(float));
+    const float t0 = taps[0], t2 = taps[2], t4 = taps[4], t6 = taps[6], t8 = taps[8], t10 = taps[10];
+    const int outCount = inputCount >> 1;
+    for (int k = 0; k < outCount; ++k)
+    {
+        const float* p = scratch + 2 * k;
+        buf[k] = .5f * p[11]
+            + t0 * (p[0] + p[22])
+            + t2 * (p[2] + p[20])
+            + t4 * (p[4] + p[18])
+            + t6 * (p[6] + p[16])
+            + t8 * (p[8] + p[14])
+            + t10 * (p[10] + p[12]);
+    }
+    std::memcpy(hist.data(), scratch + inputCount, static_cast<std::size_t>(halfBandHist) * sizeof(float));
 }
 
 struct Note
@@ -327,36 +663,31 @@ struct Note
     double age {}, beats {}, release {}, releaseBeats {};
     float currentPitch {}, random {};
     bool releasing {};
+    int silentHostFrames {};
+    Stereo lastOut {};
 };
 
 struct Modulation
 {
     std::array<std::array<float, 6>, operators> osc {};
     std::array<std::array<float, 4>, filters> filt {};
-
-    void approach(const Modulation& goal, float fraction, const Patch& patch) noexcept
-    {
-        forActive(patch.operatorMask, [&](int i)
-        {
-            forActive(patch.oscArtMask[i], [&](int j) { osc[i][j] = std::lerp(osc[i][j], goal.osc[i][j], fraction); });
-        });
-        forActive(patch.filterMask, [&](int i)
-        {
-            forActive(patch.filterArtMask[i], [&](int j) { filt[i][j] = std::lerp(filt[i][j], goal.filt[i][j], fraction); });
-        });
-    }
 };
 
 struct SubVoice
 {
-    std::array<float, operators> phase {}, previous {}, soften {};
+    std::array<std::uint32_t, operators> phaseU32 {};
+    std::array<float, operators> previous {}, soften {};
     std::array<FractionalString, operators> string;
     std::array<FilterState, filters> filter;
-    Modulation modulation {}, goal {};
-    float unison {}, rateScale { 1 }, detune {}, weight {}, pan {};
+    std::array<std::array<EnvState, 6>, operators> oscEnv {};
+    std::array<std::array<EnvState, 4>, filters> filtEnv {};
+    Modulation staticMod {}, xyMod {};
+    float unison {}, rateScale { 1.f }, detune {}, detuneRatio { 1.f }, weight {}, pan {};
     float cachedPitch { std::numeric_limits<float>::infinity() }, baseHz {};
+    uint64_t staticRevision {};
+    int staticPitch { -1 };
+    float staticVelocity { -1.f };
     bool active {};
-    int untilControl {};
     std::uint32_t seed { 1 };
 
     void configure(const Patch& patch, float spread, int index, int count) noexcept
@@ -365,44 +696,77 @@ struct SubVoice
         unison = spread;
         rateScale = 1.f + unison * g[main::env] * .6f;
         const bool subOctave = index % 2 != 0 && g[main::sub] > 0;
-        detune = unison * g[main::detune] / 100 - (subOctave ? 12.f : 0.f);
-        weight = (1 - .65f * std::abs(unison) * (1 - g[main::volume]))
-            * (subOctave ? g[main::sub] : 1) / std::sqrt(static_cast<float>(count));
+        detune = unison * g[main::detune] / 100.f - (subOctave ? 12.f : 0.f);
+        detuneRatio = std::exp2(detune / 12.f);
+        weight = (1.f - .65f * std::abs(unison) * (1.f - g[main::volume]))
+            * (subOctave ? g[main::sub] : 1.f) / std::sqrt(static_cast<float>(count));
         pan = unison * g[main::pan];
         cachedPitch = std::numeric_limits<float>::infinity();
-        modulation = goal = {};
-        untilControl = 0;
+        staticRevision = 0;
     }
 
     void start(const Patch& patch, float spread, double globalSeconds, float noteHz, std::uint32_t noiseSeed) noexcept
     {
         active = true;
         previous = soften = {};
-        filter = {};
+        for (auto& f : filter) f.reset();
+        oscEnv = {};
+        filtEnv = {};
+        staticRevision = 0;
+        cachedPitch = std::numeric_limits<float>::infinity();
         seed = noiseSeed;
         for (int i = 0; i < operators; ++i)
         {
             const auto& p = patch.osc[i].values;
-            const auto free = p[op::global] != 0 ? globalSeconds * (noteHz * p[op::ratio] + p[op::offset]) : 0;
-            phase[i] = wrap(p[op::phase] + static_cast<float>(free - std::floor(free)) + spread * patch.global[main::phase]);
+            const auto free = p[op::global] != 0.f ? globalSeconds * (noteHz * p[op::ratio] + p[op::offset]) : 0.0;
+            const float ph = wrap(p[op::phase] + static_cast<float>(free - std::floor(free)) + spread * patch.global[main::phase]);
+            phaseU32[i] = static_cast<std::uint32_t>(static_cast<std::int64_t>(std::llround(static_cast<double>(ph) * twoPow32)));
             string[i].reset();
         }
     }
-};
 
-struct Buses
-{
-    Stereo out, fx;
-    void add(float value, float pan, const Route& route) noexcept
+    void refreshStatic(const Patch& patch, const Note& note) noexcept
     {
-        if (route.out == 0 && route.fx == 0) return;
-        pan = std::clamp(pan + route.pan, -1.f, 1.f);
-        const Stereo stereo { value * (1 - std::max(pan, 0.f)), value * (1 + std::min(pan, 0.f)) };
-        out += stereo * route.out;
-        fx += stereo * route.fx;
+        if (staticRevision == patch.revision && staticPitch == note.event.pitch && staticVelocity == note.event.velocity)
+            return;
+        const float keyNorm = static_cast<float>(note.event.pitch) / 127.f;
+        const float vel = note.event.velocity;
+        const float uniNorm = .5f * (unison + 1.f);
+        const float rnd = note.random;
+        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+        {
+            const int i = patch.activeOps[oi];
+            forActive(patch.oscStaticArtMask[i], [&](int j)
+            {
+                staticMod.osc[i][j] = evaluateStatic(patch.osc[i].articulation[j], keyNorm, vel, uniNorm, rnd);
+            });
+            for (int j = 0; j < 6; ++j)
+            {
+                if (!(patch.oscStaticArtMask[i] & (1u << j)))
+                    staticMod.osc[i][j] = 0.f;
+                oscEnv[i][j].relCached = false;
+            }
+        }
+        for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+        {
+            const int i = patch.activeFilters[fi];
+            forActive(patch.filterStaticArtMask[i], [&](int j)
+            {
+                staticMod.filt[i][j] = evaluateStatic(patch.filter[i].articulation[j], keyNorm, vel, uniNorm, rnd);
+            });
+            for (int j = 0; j < 4; ++j)
+            {
+                if (!(patch.filterStaticArtMask[i] & (1u << j)))
+                    staticMod.filt[i][j] = 0.f;
+                filtEnv[i][j].relCached = false;
+            }
+        }
+        staticRevision = patch.revision;
+        staticPitch = note.event.pitch;
+        staticVelocity = note.event.velocity;
     }
 };
-}
+} // namespace
 
 struct Engine::State
 {
@@ -411,13 +775,13 @@ struct Engine::State
     std::array<SubVoice, subvoices> subs {};
     std::array<NoteEvent, maxHeld> held {};
     int heldCount {};
-    std::array<HalfBand, 6> decimators {};
-    const std::array<float, HalfBand::length> taps = halfBandTaps();
+    std::array<std::array<std::array<float, halfBandHist>, 4>, 6> decimatorHist {};
+    const std::array<float, 23> taps = halfBandTaps();
     std::uint32_t seed { 0xe9c4d631u };
     unsigned order {};
     int logFactor {}, factor { 1 };
-    int decimatorTail {};
-    float hostRate { 48000 }, internalRate { 48000 }, x {}, y {};
+    int decimatorOutTail {}, decimatorFxTail {};
+    float hostRate { 48000.f }, internalRate { 48000.f }, x {}, y {};
     double elapsed {}, elapsedBeats {}, pitchClock {}, pitchBeats {};
     float master {}, masterGoal {};
     float beatIncrement {};
@@ -425,10 +789,23 @@ struct Engine::State
     bool inMono {}, anyVoice {}, hq {}, prepared {};
     uint64_t lastRevision {};
     double lastBpm {};
+    std::array<float, 6> lastUnison {};
+    Stereo stealClick {};
+
+    // Pre-allocated L1-friendly scratch buffers (zero allocations in render)
+    alignas(32) std::array<float, maxInternalBlock> busOutL {}, busOutR {}, busFxL {}, busFxR {};
+    alignas(32) std::array<float, maxInternalBlock> masterBlock {}, xBlock {}, yBlock {};
+    alignas(32) std::array<float, maxInternalBlock> notePitchHz {}, filtBuf {}, serialBuf {};
+    alignas(32) std::array<float, maxInternalBlock + halfBandHist> halfBandScratch {};
+    alignas(32) std::array<std::array<float, maxInternalBlock>, operators> opAudio {};
+    alignas(32) std::array<std::array<std::array<float, maxInternalBlock>, 6>, operators> oscMod {}, sharedOscMod {};
+    alignas(32) std::array<std::array<std::array<float, maxInternalBlock>, 4>, filters> filtMod {}, sharedFiltMod {};
+    std::array<std::array<bool, 6>, operators> oscDynActive {}, sharedOscDynActive {};
+    std::array<std::array<bool, 4>, filters> filtDynActive {}, sharedFiltDynActive {};
 
     static float spread(int index, int count) noexcept
     {
-        return count == 1 ? 0 : 2.f * static_cast<float>(index) / static_cast<float>(count - 1) - 1;
+        return count == 1 ? 0.f : 2.f * static_cast<float>(index) / static_cast<float>(count - 1) - 1.f;
     }
 
     void clear() noexcept
@@ -436,8 +813,9 @@ struct Engine::State
         for (auto& sub : subs) sub.active = false;
         voices = {};
         heldCount = 0;
-        decimators = {};
-        decimatorTail = 0;
+        decimatorHist = {};
+        decimatorOutTail = decimatorFxTail = 0;
+        stealClick = {};
         effects.reset();
         anyVoice = false;
     }
@@ -463,6 +841,11 @@ struct Engine::State
     {
         const auto count = static_cast<int>(patch.global[main::order]);
         auto& note = victim();
+        if (note.count > 0)
+        {
+            stealClick.left += note.lastOut.left;
+            stealClick.right += note.lastOut.right;
+        }
         remove(note);
         auto available = static_cast<int>(std::count_if(subs.begin(), subs.end(), [](const SubVoice& v) { return !v.active; }));
         while (available < count)
@@ -474,17 +857,21 @@ struct Engine::State
                     oldest = &candidate;
             if (oldest == nullptr) return;
             available += oldest->count;
+            stealClick.left += oldest->lastOut.left;
+            stealClick.right += oldest->lastOut.right;
             remove(*oldest);
         }
-        if (!anyVoice) pitchClock = pitchBeats = 0;
+        if (!anyVoice) pitchClock = pitchBeats = 0.0;
         anyVoice = true;
         note.event = event;
         note.count = count;
         note.ageOrder = ++order;
         note.beats = event.elapsedBeats;
-        note.age = beatIncrement > 0 ? note.beats / (beatIncrement * internalRate) : 0;
+        note.age = beatIncrement > 0.f ? note.beats / (beatIncrement * internalRate) : 0.0;
         note.currentPitch = static_cast<float>(event.pitch);
-        note.random = .5f * (random(seed) + 1);
+        note.random = .5f * (random(seed) + 1.f);
+        note.silentHostFrames = 0;
+        note.lastOut = {};
         for (int i = 0, taken = 0; taken < count; ++i)
         {
             auto& sub = subs[static_cast<std::size_t>(i)];
@@ -507,7 +894,7 @@ struct Engine::State
             std::move(found + 1, end, found);
             --heldCount;
         }
-        if (event.velocity > 0)
+        if (event.velocity > 0.f)
         {
             if (heldCount == maxHeld)
             {
@@ -532,55 +919,68 @@ struct Engine::State
         for (auto& voice : voices)
             if (voice.count > 0 && voice.event.id == event.id)
                 voice.releasing = true;
-        if (event.velocity > 0) start(event, patch);
+        if (event.velocity > 0.f) start(event, patch);
     }
 
     void configure(const Patch& patch, bool offline, double bpm) noexcept
     {
         const auto quality = static_cast<int>(patch.global[offline ? main::render : main::draft]);
-        const auto highQuality = patch.global[offline ? main::hqRender : main::hqDraft] != 0;
+        const auto highQuality = patch.global[offline ? main::hqRender : main::hqDraft] != 0.f;
         if (lastRevision == patch.revision && lastBpm == bpm && logFactor == quality && hq == highQuality)
             return;
         if (quality != logFactor)
         {
-            decimators = {};
-            decimatorTail = 0;
+            decimatorHist = {};
+            decimatorOutTail = decimatorFxTail = 0;
         }
         logFactor = quality;
         factor = factors[static_cast<std::size_t>(quality)];
         internalRate = hostRate * static_cast<float>(factor);
-        const auto switchedMode = inMono != (patch.global[main::mono] != 0);
-        inMono = patch.global[main::mono] != 0;
-        beatIncrement = static_cast<float>(bpm / 60) / internalRate;
+        const auto switchedMode = inMono != (patch.global[main::mono] != 0.f);
+        inMono = patch.global[main::mono] != 0.f;
+        beatIncrement = static_cast<float>(bpm / 60.0) / internalRate;
         hq = highQuality;
-        masterGoal = std::pow(10.f, patch.global[main::level] / 20);
+        masterGoal = std::pow(10.f, patch.global[main::level] / 20.f);
         if (lastRevision == 0)
         {
             master = masterGoal;
-            x = patch.global[main::x]; y = patch.global[main::y];
+            x = patch.global[main::x];
+            y = patch.global[main::y];
         }
-        softenPole = 1 - std::exp(-tau * 950.f / internalRate);
+        softenPole = 1.f - std::exp(-tau * 950.f / internalRate);
         const auto glide = patch.global[main::glide];
-        glidePole = glide > 0 && inMono ? 1 - std::exp(-3000.f / (glide * internalRate)) : 1;
-        macroPole = 1 - std::exp(-1.f / (.015f * hostRate));
-        levelPole = 1 - std::exp(-1.f / (.008f * hostRate));
+        glidePole = glide > 0.f && inMono ? 1.f - std::exp(-3000.f / (glide * internalRate)) : 1.f;
+        macroPole = 1.f - std::exp(-1.f / (.015f * hostRate));
+        levelPole = 1.f - std::exp(-1.f / (.008f * hostRate));
+
         releaseLimit = .16f;
         const auto addRelease = [&](const auto& articulations)
         {
             for (const auto& a : articulations)
             {
                 const auto& env = a.curves[art::env];
-                if (env.depth == 0 || env.sustain < 0) continue;
+                if (env.depth == 0.f || env.sustain < 0) continue;
                 const auto length = env.points.back().time - env.points[static_cast<std::size_t>(env.sustain)].time;
-                const auto seconds = env.sync ? length * static_cast<float>(60 / bpm) : length;
+                const auto seconds = env.sync ? length * static_cast<float>(60.0 / bpm) : length;
                 releaseLimit = std::max(releaseLimit, seconds + .008f);
             }
         };
-        for (const auto& osc : patch.osc) addRelease(osc.articulation);
-        for (const auto& filter : patch.filter) addRelease(filter.articulation);
-        for (const auto& voice : voices)
-            for (int i = 0; i < voice.count; ++i)
-                subs[static_cast<std::size_t>(voice.sub[i])].configure(patch, spread(i, voice.count), i, voice.count);
+        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+            addRelease(patch.osc[patch.activeOps[oi]].articulation);
+        for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+            addRelease(patch.filter[patch.activeFilters[fi]].articulation);
+
+        const std::array curUnison {
+            patch.global[main::order], patch.global[main::pan], patch.global[main::volume],
+            patch.global[main::detune], patch.global[main::sub], patch.global[main::env]
+        };
+        if (lastRevision == 0 || curUnison != lastUnison)
+        {
+            for (const auto& voice : voices)
+                for (int i = 0; i < voice.count; ++i)
+                    subs[static_cast<std::size_t>(voice.sub[i])].configure(patch, spread(i, voice.count), i, voice.count);
+            lastUnison = curUnison;
+        }
         if (switchedMode && heldCount > 0)
         {
             for (auto& voice : voices) remove(voice);
@@ -591,181 +991,1125 @@ struct Engine::State
         lastBpm = bpm;
     }
 
-    void controls(Modulation& result, const Patch& patch, ArtTime time) const noexcept
+    // Fill strided modulation trajectory into outBuf[0..activeSlices-1] using a single evaluation per stride.
+    // Returns true if all evaluated envelope curves have finished (for silent-voice auto-cull).
+    bool fillModTrajectory(float* outBuf, const Articulation& a, EnvState& es,
+                           float staticVal, bool hasDyn, bool hasXy, bool xyStationary, float xyConst,
+                           const Note& note, float rateScale, int activeSlices,
+                           bool sharedPitch, bool pitch, bool clampOutput = true) const noexcept
     {
-        forActive(patch.operatorMask, [&](int i)
+        if (!hasDyn && !(hasXy && !xyStationary))
         {
-            forActive(patch.oscArtMask[i], [&](int j)
-            {
-                const bool pitch = j == target::pitch;
-                const bool shared = pitch && patch.global[main::globalPitch] != 0;
-                if (shared) { time.global = pitchClock; time.globalBeats = pitchBeats; }
-                else { time.global = elapsed; time.globalBeats = elapsedBeats; }
-                result.osc[i][j] = evaluate(patch.osc[i].articulation[j], time, shared, pitch);
-            });
-        });
-        time.global = elapsed; time.globalBeats = elapsedBeats;
-        forActive(patch.filterMask, [&](int i)
-        {
-            forActive(patch.filterArtMask[i], [&](int j)
-            {
-                result.filt[i][j] = evaluate(patch.filter[i].articulation[j], time);
-            });
-        });
-    }
+            // Constant across the chunk; callers only read outBuf when dynActive[target] is true.
+            es.finished = note.releasing;
+            return es.finished;
+        }
 
-    void renderSub(Buses& result, SubVoice& sub, const Note& note, int slice, const Patch& patch) noexcept
-    {
-        const auto& g = patch.global;
-        const auto rateScale = sub.rateScale;
-        const ArtTime time { note.age * rateScale, note.beats * rateScale,
-            note.release * rateScale, note.releaseBeats * rateScale, elapsed, elapsedBeats,
-            static_cast<float>(note.event.pitch) / 127, note.event.velocity, .5f * (sub.unison + 1),
-            x, y, note.random, note.releasing };
-        if (hq)
-            controls(sub.modulation, patch, time);
-        else
+        const int stride = hq
+            ? (hasDyn ? std::max(factor, 1) : factor)
+            : (hasDyn ? std::min(activeSlices, 16 * factor) : factor);
+
+        const double dtSlice = 1.0 / static_cast<double>(internalRate);
+        const double dAge = static_cast<double>(rateScale) * dtSlice;
+        const double dBeat = static_cast<double>(rateScale) * static_cast<double>(beatIncrement);
+        const double invHost = 1.0 / static_cast<double>(hostRate);
+        const double hostBeatStep = static_cast<double>(factor) * static_cast<double>(beatIncrement);
+
+        auto evalAt = [&](int s) noexcept -> float
         {
-            if (sub.untilControl == 0)
+            const int hf = s / factor;
+            const double gSec = sharedPitch ? (pitchClock + static_cast<double>(s) * dtSlice)
+                                            : (elapsed + static_cast<double>(hf) * invHost);
+            const double gBeat = sharedPitch ? (pitchBeats + static_cast<double>(s) * static_cast<double>(beatIncrement))
+                                             : (elapsedBeats + static_cast<double>(hf) * hostBeatStep);
+            float dyn = 0.f;
+            if (hasDyn)
             {
-                auto future = time;
-                future.age += rateScale * controlPeriod / internalRate;
-                future.beats += rateScale * controlPeriod * beatIncrement;
-                future.global += controlPeriod / internalRate;
-                future.globalBeats += controlPeriod * beatIncrement;
-                if (future.released)
-                {
-                    future.releaseAge += rateScale * controlPeriod / internalRate;
-                    future.releaseBeats += rateScale * controlPeriod * beatIncrement;
-                }
-                controls(sub.modulation, patch, time);
-                controls(sub.goal, patch, future);
-                sub.untilControl = controlPeriod;
+                dyn = evaluateDynamic(a, es,
+                                      note.age + static_cast<double>(s) * dAge,
+                                      note.beats + static_cast<double>(s) * dBeat,
+                                      note.release + static_cast<double>(s) * dAge,
+                                      note.releaseBeats + static_cast<double>(s) * dBeat,
+                                      gSec, gBeat, note.releasing, sharedPitch, pitch);
             }
-            sub.modulation.approach(sub.goal, 1.f / static_cast<float>(sub.untilControl--), patch);
-        }
-
-        const auto& m = sub.modulation;
-        if (note.currentPitch != sub.cachedPitch)
-        {
-            sub.cachedPitch = note.currentPitch;
-            sub.baseHz = 440.f * std::exp2((note.currentPitch + sub.detune - 69.f) / 12);
-        }
-        const auto pan = note.event.pan + sub.pan;
-        const auto releaseGate = note.releasing
-            ? std::clamp((releaseLimit - static_cast<float>(note.release)) / .02f, 0.f, 1.f) : 1.f;
-        const auto onset = g[main::soften] * std::max(0.f, 1.f - static_cast<float>(note.age) * 38.f);
-        std::array<float, operators> base {}, audio {};
-
-        forActive(patch.operatorMask, [&](int i)
-        {
-            const auto& p = patch.osc[i].values;
-            const auto& a = m.osc[i];
-            const auto pitch = a[target::pitch] == 0 ? 1.f : std::exp2(a[target::pitch]);
-            const auto f = std::clamp(sub.baseHz * pitch * p[op::ratio] + p[op::offset],
-                                      -.49f * internalRate, .49f * internalRate);
-            if (p[op::mode] == 2)
-                base[i] = sub.string[i].render(f, std::clamp(p[op::damp] + a[target::damp], 0.f, 1.f),
-                                               hostRate, slice, factor, sub.seed);
             else
             {
-                auto phase = sub.phase[i] + a[target::phase] * .5f;
-                forActive(patch.fmMask[i], [&](int j)
-                {
-                    phase += patch.fm[i][j] * std::clamp(1 + m.osc[j][target::mod], 0.f, 2.f) * sub.previous[j];
-                });
-                sub.phase[i] = wrap(sub.phase[i] + f / internalRate);
-                base[i] = patch.tables[i]->sample(phase, .48f * internalRate / std::max(1.f, std::abs(f)),
-                                                  p[op::bandLimit] != 0);
+                es.finished = note.releasing;
             }
-            if (p[op::noise] != 0)
-                base[i] = std::lerp(base[i], random(sub.seed), p[op::noise]);
-        });
+            const float xyV = hasXy ? (xyStationary ? xyConst : evaluateXy(a, xBlock[hf], yBlock[hf])) : 0.f;
+            const float sum = staticVal + xyV + dyn;
+            return clampOutput ? fastClamp(sum, -4.f, 4.f) : sum;
+        };
 
-        forActive(patch.operatorMask, [&](int i)
+        if (stride <= 1)
         {
-            auto signal = base[i];
-            forActive(patch.rmMask[i], [&](int j)
-            {
-                signal *= 1 + patch.rm[i][j] * std::clamp(1 + m.osc[j][target::mod], 0.f, 2.f) * (base[j] - 1);
-            });
-            const auto declick = patch.osc[i].values[op::declick] != 0 ? std::min(1.f, static_cast<float>(note.age) * 500.f) : 1.f;
-            const auto volume = std::clamp(1 + m.osc[i][target::volume], 0.f, 2.f);
-            sub.previous[i] = std::clamp(signal, -4.f, 4.f);
-            signal = sub.previous[i] * volume * declick * releaseGate * note.event.velocity * sub.weight;
-            if (onset > 0)
-            {
-                sub.soften[i] += softenPole * (signal - sub.soften[i]);
-                signal = std::lerp(signal, sub.soften[i], onset);
-            }
-            audio[i] = signal;
-            result.add(signal, pan + m.osc[i][target::pan], patch.route[i]);
-        });
+            for (int s = 0; s < activeSlices; ++s)
+                outBuf[s] = evalAt(s);
+            return es.finished;
+        }
 
-        float serial = 0;
-        forActive(patch.filterMask, [&](int i)
+        float cur = evalAt(0);
+        int pos = 0;
+        while (pos < activeSlices)
         {
-            auto signal = serial;
-            const auto& filter = patch.filter[i];
-            const auto& p = filter.values;
-            const auto& a = m.filt[i];
-            forActive(patch.filterInputMask[i], [&](int j) { signal += patch.filterInput[i][j] * audio[j]; });
-            const auto rawCutoff = a[filterTarget::cut] == 0 ? p[filt::cut] : p[filt::cut] * std::exp2(6 * a[filterTarget::cut]);
-            const auto cutoff = std::clamp(rawCutoff, 5.f, .45f * internalRate);
-            const auto res = std::clamp(p[filt::res] + a[filterTarget::res], 0.f, 1.f);
-            const auto stages = sections(p[filt::slope]);
-            auto& state = sub.filter[i];
-            state.update(static_cast<int>(p[filt::type]), cutoff, resonance(res, p[filt::slope]),
-                         p[filt::gain] / static_cast<float>(stages), internalRate);
-            signal = state.process(signal, stages, feedbackResonance(res, p[filt::slope]));
-            if (p[filt::drive] > 0)
+            const int step = std::min(stride, activeSlices - pos);
+            if (step == 1)
             {
-                const auto drive = 1 + 7 * p[filt::drive];
-                const auto shaped = splineValue(filter.transfer, std::clamp(.5f * (1 + signal * drive), 0.f, 1.f));
-                signal = std::lerp(signal, shaped, p[filt::drive]);
+                outBuf[pos] = cur;
+                break;
             }
-            signal *= p[filt::volume] * std::clamp(1 + a[filterTarget::volume], 0.f, 2.f);
-            serial = i + 1 < filters ? signal * p[filt::next] : 0.f;
-            result.add(signal, pan + a[filterTarget::pan], patch.route[i + operators]);
-        });
+            const float next = evalAt(pos + step);
+            const float delta = (next - cur) / static_cast<float>(step);
+            float v = cur;
+            for (int k = 0; k < step; ++k)
+            {
+                outBuf[pos + k] = v;
+                v += delta;
+            }
+            cur = next;
+            pos += step;
+        }
+        return es.finished;
     }
 
-    std::array<float, 4> frame(const Patch& patch) noexcept
+    void renderChunk(float* outLeft, float* outRight, int chunkFrames, const Patch& patch) noexcept
     {
-        std::array<float, 4> buses {};
-        if (anyVoice)
-            decimatorTail = logFactor != 0 ? HalfBand::length : 0;
-        else if (decimatorTail > 0)
-            --decimatorTail;
-        const int slices = anyVoice || decimatorTail > 0 ? factor : 0;
-        for (int slice = 0; slice < slices; ++slice)
+        const int chunkSlices = chunkFrames * factor;
+
+        // Precompute host-rate master, X, Y trajectories
+        const float targetX = patch.global[main::x];
+        const float targetY = patch.global[main::y];
+        const bool xyStationary = std::abs(targetX - x) < 1e-6f && std::abs(targetY - y) < 1e-6f;
+        if (xyStationary)
         {
-            Buses summed;
-            anyVoice = false;
+            x = targetX;
+            y = targetY;
+        }
+        const bool masterStationary = std::abs(masterGoal - master) < 1e-6f;
+        if (masterStationary)
+            master = masterGoal;
+
+        for (int f = 0; f < chunkFrames; ++f)
+        {
+            if (!xyStationary)
+            {
+                x += macroPole * (targetX - x);
+                y += macroPole * (targetY - y);
+            }
+            xBlock[f] = x;
+            yBlock[f] = y;
+            if (!masterStationary)
+                master += levelPole * (masterGoal - master);
+            masterBlock[f] = master;
+        }
+
+        // Check active voices
+        anyVoice = false;
+        for (const auto& v : voices)
+        {
+            if (v.count > 0)
+            {
+                anyVoice = true;
+                break;
+            }
+        }
+
+        const bool fxNeededByEffects = effects.needsFxBus();
+        const bool needFxSlices = (patch.hasFxSend && fxNeededByEffects) || decimatorFxTail > 0;
+        const bool needOutSlices = patch.hasDirectOut || decimatorOutTail > 0;
+
+        if (!anyVoice && decimatorOutTail == 0 && decimatorFxTail == 0)
+        {
+            std::fill_n(busOutL.data(), chunkFrames, 0.f);
+            std::fill_n(busOutR.data(), chunkFrames, 0.f);
+            std::fill_n(busFxL.data(), chunkFrames, 0.f);
+            std::fill_n(busFxR.data(), chunkFrames, 0.f);
+            for (int f = 0; f < chunkFrames; ++f)
+            {
+                if (std::abs(stealClick.left) <= 1e-6f && std::abs(stealClick.right) <= 1e-6f)
+                {
+                    stealClick = {};
+                    break;
+                }
+                stealClick.left *= .92f;
+                stealClick.right *= .92f;
+                busOutL[f] += stealClick.left;
+                busOutR[f] += stealClick.right;
+            }
+            effects.processBlock(outLeft, outRight, busOutL.data(), busOutR.data(),
+                                 busFxL.data(), busFxR.data(), masterBlock.data(), chunkFrames, patch);
+            elapsed += static_cast<double>(chunkFrames) / static_cast<double>(hostRate);
+            elapsedBeats += static_cast<double>(chunkSlices) * static_cast<double>(beatIncrement);
+            return;
+        }
+
+        if (anyVoice)
+        {
+            decimatorOutTail = (logFactor != 0 && patch.hasDirectOut) ? 23 : 0;
+            decimatorFxTail = (logFactor != 0 && patch.hasFxSend) ? 23 : 0;
+        }
+        else
+        {
+            decimatorOutTail = std::max(0, decimatorOutTail - chunkFrames);
+            decimatorFxTail = std::max(0, decimatorFxTail - chunkFrames);
+        }
+
+        if (needOutSlices)
+        {
+            std::fill_n(busOutL.data(), chunkSlices, 0.f);
+            std::fill_n(busOutR.data(), chunkSlices, 0.f);
+        }
+        else
+        {
+            std::fill_n(busOutL.data(), chunkFrames, 0.f);
+            std::fill_n(busOutR.data(), chunkFrames, 0.f);
+        }
+
+        if (needFxSlices)
+        {
+            std::fill_n(busFxL.data(), chunkSlices, 0.f);
+            std::fill_n(busFxR.data(), chunkSlices, 0.f);
+        }
+        else
+        {
+            std::fill_n(busFxL.data(), chunkFrames, 0.f);
+            std::fill_n(busFxR.data(), chunkFrames, 0.f);
+        }
+
+        if (anyVoice)
+        {
+            const float onsetBase = patch.global[main::soften];
+            const float xCur = xBlock[0], yCur = yBlock[0];
+            const bool sharedPitchGlobal = patch.global[main::globalPitch] != 0.f;
+            const bool canShareUnison = (patch.global[main::env] == 0.f);
+
             for (auto& note : voices)
             {
                 if (note.count == 0) continue;
-                anyVoice = true;
-                note.currentPitch += glidePole * (static_cast<float>(note.event.pitch) - note.currentPitch);
-                for (int i = 0; i < note.count; ++i)
-                    renderSub(summed, subs[static_cast<std::size_t>(note.sub[i])], note, slice, patch);
-                note.age += 1.f / internalRate;
-                note.beats += beatIncrement;
-                if (!note.releasing) continue;
-                note.release += 1.f / internalRate;
-                note.releaseBeats += beatIncrement;
-                if (note.release >= releaseLimit) remove(note);
+
+                int activeSlices = chunkSlices;
+                bool willExpire = false;
+                if (note.releasing)
+                {
+                    const double remSec = static_cast<double>(releaseLimit) - note.release;
+                    if (remSec <= 0.0)
+                    {
+                        remove(note);
+                        continue;
+                    }
+                    const int maxSlices = static_cast<int>(std::ceil(remSec * static_cast<double>(internalRate)));
+                    if (maxSlices <= chunkSlices)
+                    {
+                        activeSlices = std::max(1, maxSlices);
+                        willExpire = true;
+                    }
+                }
+
+                // Note-level glide pitch precomputation
+                const float targetPitch = static_cast<float>(note.event.pitch);
+                const bool gliding = (glidePole < 1.f) && (std::abs(targetPitch - note.currentPitch) > 1e-6f);
+                if (!gliding)
+                {
+                    note.currentPitch = targetPitch;
+                }
+                else
+                {
+                    float p = note.currentPitch;
+                    for (int s = 0; s < activeSlices; ++s)
+                    {
+                        p += glidePole * (targetPitch - p);
+                        notePitchHz[s] = 440.f * std::exp2((p - 69.f) / 12.f);
+                    }
+                    note.currentPitch = p;
+                }
+
+                // If unison envelope spread == 0 and note has > 1 subvoices, precompute shared dynamic mod once
+                bool sharedComputed = false;
+                bool sharedAllVolDone = true;
+                if (canShareUnison && note.count > 1)
+                {
+                    auto& repSub = subs[static_cast<std::size_t>(note.sub[0])];
+                    repSub.refreshStatic(patch, note);
+                    for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                    {
+                        const int i = patch.activeOps[oi];
+                        const unsigned dynMask = patch.oscDynamicArtMask[i];
+                        const unsigned xyMask = patch.oscXyArtMask[i];
+                        for (int j = 0; j < 6; ++j)
+                        {
+                            const bool isDyn = (dynMask & (1u << j)) != 0;
+                            const bool isXyMoving = !xyStationary && ((xyMask & (1u << j)) != 0);
+                            sharedOscDynActive[i][j] = isDyn || isXyMoving;
+                            if (sharedOscDynActive[i][j])
+                            {
+                                const bool isPitch = (j == target::pitch);
+                                const bool done = fillModTrajectory(
+                                    sharedOscMod[i][j].data(), patch.osc[i].articulation[j], repSub.oscEnv[i][j],
+                                    0.f, isDyn, (xyMask & (1u << j)) != 0, xyStationary, 0.f,
+                                    note, 1.f, activeSlices, isPitch && sharedPitchGlobal, isPitch, false);
+                                if (j == target::volume && !done) sharedAllVolDone = false;
+                            }
+                        }
+                    }
+                    for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                    {
+                        const int i = patch.activeFilters[fi];
+                        const unsigned dynMask = patch.filterDynamicArtMask[i];
+                        const unsigned xyMask = patch.filterXyArtMask[i];
+                        for (int j = 0; j < 4; ++j)
+                        {
+                            const bool isDyn = (dynMask & (1u << j)) != 0;
+                            const bool isXyMoving = !xyStationary && ((xyMask & (1u << j)) != 0);
+                            sharedFiltDynActive[i][j] = isDyn || isXyMoving;
+                            if (sharedFiltDynActive[i][j])
+                            {
+                                const bool done = fillModTrajectory(
+                                    sharedFiltMod[i][j].data(), patch.filter[i].articulation[j], repSub.filtEnv[i][j],
+                                    0.f, isDyn, (xyMask & (1u << j)) != 0, xyStationary, 0.f,
+                                    note, 1.f, activeSlices, false, false, false);
+                                if (j == filterTarget::volume && !done) sharedAllVolDone = false;
+                            }
+                        }
+                    }
+                    sharedComputed = true;
+                }
+
+                float notePeak = 0.f;
+                Stereo noteEndOut {};
+                bool allVolEnvsDone = true;
+
+                for (int svIdx = 0; svIdx < note.count; ++svIdx)
+                {
+                    auto& sub = subs[static_cast<std::size_t>(note.sub[svIdx])];
+                    sub.refreshStatic(patch, note);
+
+                    if (note.currentPitch != sub.cachedPitch)
+                    {
+                        sub.cachedPitch = note.currentPitch;
+                        sub.baseHz = 440.f * std::exp2((note.currentPitch + sub.detune - 69.f) / 12.f);
+                    }
+                    const float subBaseHz = sub.baseHz;
+                    const float subPan = note.event.pan + sub.pan;
+
+                    // Compute XY constant modulation and dynamic modulation trajectories for this subvoice
+                    std::array<std::array<float, 6>, operators> constOscMod {};
+                    std::array<std::array<float, 4>, filters> constFiltMod {};
+
+                    if (sharedComputed)
+                    {
+                        if (!sharedAllVolDone) allVolEnvsDone = false;
+                        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                        {
+                            const int i = patch.activeOps[oi];
+                            for (int j = 0; j < 6; ++j)
+                            {
+                                const float stVal = sub.staticMod.osc[i][j];
+                                const float xyVal = (xyStationary && (patch.oscXyArtMask[i] & (1u << j)))
+                                    ? evaluateXy(patch.osc[i].articulation[j], xCur, yCur) : 0.f;
+                                if (sharedOscDynActive[i][j])
+                                {
+                                    oscDynActive[i][j] = true;
+                                    const float offset = stVal + xyVal;
+                                    const float* src = sharedOscMod[i][j].data();
+                                    float* dst = oscMod[i][j].data();
+                                    if (offset == 0.f)
+                                        std::memcpy(dst, src, static_cast<std::size_t>(activeSlices) * sizeof(float));
+                                    else
+                                        for (int s = 0; s < activeSlices; ++s)
+                                            dst[s] = fastClamp(src[s] + offset, -4.f, 4.f);
+                                }
+                                else
+                                {
+                                    oscDynActive[i][j] = false;
+                                    constOscMod[i][j] = fastClamp(stVal + xyVal, -4.f, 4.f);
+                                }
+                            }
+                        }
+                        for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                        {
+                            const int i = patch.activeFilters[fi];
+                            for (int j = 0; j < 4; ++j)
+                            {
+                                const float stVal = sub.staticMod.filt[i][j];
+                                const float xyVal = (xyStationary && (patch.filterXyArtMask[i] & (1u << j)))
+                                    ? evaluateXy(patch.filter[i].articulation[j], xCur, yCur) : 0.f;
+                                if (sharedFiltDynActive[i][j])
+                                {
+                                    filtDynActive[i][j] = true;
+                                    const float offset = stVal + xyVal;
+                                    const float* src = sharedFiltMod[i][j].data();
+                                    float* dst = filtMod[i][j].data();
+                                    if (offset == 0.f)
+                                        std::memcpy(dst, src, static_cast<std::size_t>(activeSlices) * sizeof(float));
+                                    else
+                                        for (int s = 0; s < activeSlices; ++s)
+                                            dst[s] = fastClamp(src[s] + offset, -4.f, 4.f);
+                                }
+                                else
+                                {
+                                    filtDynActive[i][j] = false;
+                                    constFiltMod[i][j] = fastClamp(stVal + xyVal, -4.f, 4.f);
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                        {
+                            const int i = patch.activeOps[oi];
+                            const unsigned dynMask = patch.oscDynamicArtMask[i];
+                            const unsigned xyMask = patch.oscXyArtMask[i];
+                            for (int j = 0; j < 6; ++j)
+                            {
+                                const float stVal = sub.staticMod.osc[i][j];
+                                const float xyVal = (xyStationary && (xyMask & (1u << j)))
+                                    ? evaluateXy(patch.osc[i].articulation[j], xCur, yCur) : 0.f;
+                                const bool isDyn = (dynMask & (1u << j)) != 0;
+                                const bool isXyMoving = !xyStationary && ((xyMask & (1u << j)) != 0);
+                                oscDynActive[i][j] = isDyn || isXyMoving;
+                                if (oscDynActive[i][j])
+                                {
+                                    const bool isPitch = (j == target::pitch);
+                                    const bool done = fillModTrajectory(
+                                        oscMod[i][j].data(), patch.osc[i].articulation[j], sub.oscEnv[i][j],
+                                        stVal, isDyn, (xyMask & (1u << j)) != 0, xyStationary, xyVal,
+                                        note, sub.rateScale, activeSlices, isPitch && sharedPitchGlobal, isPitch);
+                                    if (j == target::volume && !done) allVolEnvsDone = false;
+                                }
+                                else
+                                {
+                                    constOscMod[i][j] = fastClamp(stVal + xyVal, -4.f, 4.f);
+                                }
+                            }
+                        }
+                        for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                        {
+                            const int i = patch.activeFilters[fi];
+                            const unsigned dynMask = patch.filterDynamicArtMask[i];
+                            const unsigned xyMask = patch.filterXyArtMask[i];
+                            for (int j = 0; j < 4; ++j)
+                            {
+                                const float stVal = sub.staticMod.filt[i][j];
+                                const float xyVal = (xyStationary && (xyMask & (1u << j)))
+                                    ? evaluateXy(patch.filter[i].articulation[j], xCur, yCur) : 0.f;
+                                const bool isDyn = (dynMask & (1u << j)) != 0;
+                                const bool isXyMoving = !xyStationary && ((xyMask & (1u << j)) != 0);
+                                filtDynActive[i][j] = isDyn || isXyMoving;
+                                if (filtDynActive[i][j])
+                                {
+                                    const bool done = fillModTrajectory(
+                                        filtMod[i][j].data(), patch.filter[i].articulation[j], sub.filtEnv[i][j],
+                                        stVal, isDyn, (xyMask & (1u << j)) != 0, xyStationary, xyVal,
+                                        note, sub.rateScale, activeSlices, false, false);
+                                    if (j == filterTarget::volume && !done) allVolEnvsDone = false;
+                                }
+                                else
+                                {
+                                    constFiltMod[i][j] = fastClamp(stVal + xyVal, -4.f, 4.f);
+                                }
+                            }
+                        }
+                    }
+
+                    // Common note gain envelopes across the chunk (declick, releaseGate, onset)
+                    const double dtSlice = 1.0 / static_cast<double>(internalRate);
+                    const bool needDeclickAny = note.age < 0.0021;
+                    const bool needReleaseGate = note.releasing && (note.release + static_cast<double>(activeSlices) * dtSlice >= static_cast<double>(releaseLimit) - 0.02);
+                    const bool needOnset = onsetBase > 0.f && (note.age * 38.0 < 1.0);
+                    const float baseGain = note.event.velocity * sub.weight;
+
+                    // Precompute operators
+                    if (!patch.anyFmOrRm)
+                    {
+                        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                        {
+                            const int i = patch.activeOps[oi];
+                            const auto& p = patch.osc[i].values;
+                            const float ratio = p[op::ratio];
+                            const float offset = p[op::offset];
+                            const bool bandLimited = p[op::bandLimit] != 0.f;
+                            const float noiseAmt = p[op::noise];
+                            const bool declickOp = (p[op::declick] != 0.f) && needDeclickAny;
+                            const auto* table = patch.tables[i].get();
+                            float* audio = opAudio[i].data();
+
+                            const bool pitchDyn = gliding || oscDynActive[i][target::pitch];
+                            const bool phaseDyn = oscDynActive[i][target::phase];
+                            const bool volDyn = oscDynActive[i][target::volume];
+                            const bool panDyn = oscDynActive[i][target::pan];
+
+                            if (p[op::mode] == 2)
+                            {
+                                // Pluck string mode: evaluate once per host frame + linear slice ramp
+                                const int fullHosts = activeSlices / factor;
+                                const int remSlices = activeSlices % factor;
+                                const int hostSteps = fullHosts + (remSlices > 0 ? 1 : 0);
+                                const float baseDamp = p[op::damp];
+                                const bool dampDyn = oscDynActive[i][target::damp];
+                                const float constPitchMul = constOscMod[i][target::pitch] == 0.f ? 1.f : std::exp2(constOscMod[i][target::pitch]);
+                                const float maxFreq = .49f * internalRate;
+                                float* dst = audio;
+                                int sIdx = 0;
+                                for (int h = 0; h < hostSteps; ++h)
+                                {
+                                    const float bHz = gliding ? (notePitchHz[sIdx] * sub.detuneRatio) : subBaseHz;
+                                    const float pitchMul = oscDynActive[i][target::pitch]
+                                        ? (oscMod[i][target::pitch][sIdx] == 0.f ? 1.f : std::exp2(oscMod[i][target::pitch][sIdx]))
+                                        : constPitchMul;
+                                    const float f = fastClamp(bHz * pitchMul * ratio + offset, -maxFreq, maxFreq);
+                                    const float dampVal = fastClamp(baseDamp + (dampDyn ? oscMod[i][target::damp][sIdx] : constOscMod[i][target::damp]), 0.f, 1.f);
+                                    float sLast = 0.f, sNext = 0.f;
+                                    sub.string[i].stepHostFrame(f, dampVal, hostRate, sub.seed, sLast, sNext);
+                                    const float stepVal = (sNext - sLast) / static_cast<float>(factor);
+                                    float v = sLast + stepVal;
+                                    const int nSl = (h == fullHosts) ? remSlices : factor;
+                                    for (int sl = 0; sl < nSl; ++sl)
+                                    {
+                                        float sample = v;
+                                        v += stepVal;
+                                        if (noiseAmt != 0.f)
+                                            sample += noiseAmt * (random(sub.seed) - sample);
+                                        dst[sl] = sample;
+                                    }
+                                    dst += nSl;
+                                    sIdx += nSl;
+                                }
+                            }
+                            else if (!pitchDyn && !phaseDyn)
+                            {
+                                const float pitchMul = constOscMod[i][target::pitch] == 0.f ? 1.f : std::exp2(constOscMod[i][target::pitch]);
+                                const float maxFreq = .49f * internalRate;
+                                const float f = fastClamp(subBaseHz * pitchMul * ratio + offset, -maxFreq, maxFreq);
+                                const float harmLimit = .48f * internalRate / std::max(1.f, std::abs(f));
+                                const auto band = table->resolveBand(harmLimit, bandLimited);
+                                const std::uint32_t inc = hzToPhaseInc(f, internalRate);
+                                const std::uint32_t phOff = static_cast<std::uint32_t>(static_cast<std::int64_t>(
+                                    static_cast<double>(constOscMod[i][target::phase] * .5f) * twoPow32));
+                                std::uint32_t ph = sub.phaseU32[i] + phOff;
+                                if (noiseAmt == 0.f)
+                                {
+                                    for (int s = 0; s < activeSlices; ++s)
+                                    {
+                                        audio[s] = Wavetable::sampleBand(band, ph);
+                                        ph += inc;
+                                    }
+                                }
+                                else
+                                {
+                                    for (int s = 0; s < activeSlices; ++s)
+                                    {
+                                        const float w = Wavetable::sampleBand(band, ph);
+                                        audio[s] = w + noiseAmt * (random(sub.seed) - w);
+                                        ph += inc;
+                                    }
+                                }
+                                sub.phaseU32[i] = ph - phOff;
+                            }
+                            else
+                            {
+                                const float maxFreq = .49f * internalRate;
+                                const float constPitchMul = constOscMod[i][target::pitch] == 0.f ? 1.f : std::exp2(constOscMod[i][target::pitch]);
+                                const float constPhOff = constOscMod[i][target::phase] * .5f;
+                                std::uint32_t ph = sub.phaseU32[i];
+                                for (int s = 0; s < activeSlices; ++s)
+                                {
+                                    const float bHz = gliding ? (notePitchHz[s] * sub.detuneRatio) : subBaseHz;
+                                    const float pitchMul = oscDynActive[i][target::pitch]
+                                        ? (oscMod[i][target::pitch][s] == 0.f ? 1.f : std::exp2(oscMod[i][target::pitch][s]))
+                                        : constPitchMul;
+                                    const float f = fastClamp(bHz * pitchMul * ratio + offset, -maxFreq, maxFreq);
+                                    const float phOff = (phaseDyn ? oscMod[i][target::phase][s] * .5f : constPhOff);
+                                    const std::uint32_t phSample = ph + static_cast<std::uint32_t>(static_cast<std::int64_t>(static_cast<double>(phOff) * twoPow32));
+                                    ph += hzToPhaseInc(f, internalRate);
+                                    const auto band = table->resolveBand(.48f * internalRate / std::max(1.f, std::abs(f)), bandLimited);
+                                    float w = Wavetable::sampleBand(band, phSample);
+                                    if (noiseAmt != 0.f)
+                                        w += noiseAmt * (random(sub.seed) - w);
+                                    audio[s] = w;
+                                }
+                                sub.phaseU32[i] = ph;
+                            }
+
+                            // Clamp, gain, declick, releaseGate, soften, and route
+                            const float constVol = fastClamp(1.f + constOscMod[i][target::volume], 0.f, 2.f);
+                            const auto& route = patch.route[i];
+                            const bool hasOut = route.out != 0.f;
+                            const bool hasFx = (route.fx != 0.f) && needFxSlices;
+                            const float* volArr = oscMod[i][target::volume].data();
+                            const float* panArr = oscMod[i][target::pan].data();
+                            const float constPan = fastClamp(subPan + route.pan + constOscMod[i][target::pan], -1.f, 1.f);
+                            const float constGainL = 1.f - std::max(constPan, 0.f);
+                            const float constGainR = 1.f + std::min(constPan, 0.f);
+                            float soft = sub.soften[i];
+
+                            if (!volDyn && !declickOp && !needReleaseGate && !needOnset)
+                            {
+                                const float gain = constVol * baseGain;
+                                sub.previous[i] = activeSlices > 0 ? fastClamp(audio[activeSlices - 1], -4.f, 4.f) : 0.f;
+                                for (int s = 0; s < activeSlices; ++s)
+                                {
+                                    const float prev = fastClamp(audio[s], -4.f, 4.f);
+                                    audio[s] = prev * gain;
+                                }
+                            }
+                            else
+                            {
+                                const float age0 = static_cast<float>(note.age);
+                                const float rel0 = static_cast<float>(note.release);
+                                const float dtF = static_cast<float>(dtSlice);
+                                float prevClamped = sub.previous[i];
+                                for (int s = 0; s < activeSlices; ++s)
+                                {
+                                    const float prev = fastClamp(audio[s], -4.f, 4.f);
+                                    prevClamped = prev;
+                                    const float vol = volDyn ? fastClamp(1.f + volArr[s], 0.f, 2.f) : constVol;
+                                    const float ageS = age0 + static_cast<float>(s) * dtF;
+                                    const float declick = declickOp ? std::min(1.f, ageS * 500.f) : 1.f;
+                                    const float relGate = needReleaseGate
+                                        ? fastClamp((releaseLimit - (rel0 + static_cast<float>(s) * dtF)) / .02f, 0.f, 1.f)
+                                        : 1.f;
+                                    float sig = prev * vol * declick * relGate * baseGain;
+                                    if (needOnset)
+                                    {
+                                        const float onset = onsetBase * std::max(0.f, 1.f - ageS * 38.f);
+                                        if (onset > 0.f)
+                                        {
+                                            soft += softenPole * (sig - soft);
+                                            sig = soft + (sig - soft) * (1.f - onset);
+                                        }
+                                    }
+                                    audio[s] = sig;
+                                }
+                                sub.previous[i] = prevClamped;
+                                sub.soften[i] = soft;
+                            }
+
+                            if (hasOut || hasFx)
+                            {
+                                float* outL = busOutL.data();
+                                float* outR = busOutR.data();
+                                float* fxL = busFxL.data();
+                                float* fxR = busFxR.data();
+                                const float rOut = route.out, rFx = route.fx;
+                                if (!panDyn)
+                                {
+                                    if (hasOut)
+                                    {
+                                        const float gL = constGainL * rOut, gR = constGainR * rOut;
+                                        for (int s = 0; s < activeSlices; ++s)
+                                        {
+                                            const float sig = audio[s];
+                                            outL[s] += sig * gL;
+                                            outR[s] += sig * gR;
+                                        }
+                                        const float lastSig = audio[activeSlices - 1];
+                                        noteEndOut.left += lastSig * gL;
+                                        noteEndOut.right += lastSig * gR;
+                                    }
+                                    if (hasFx)
+                                    {
+                                        const float gL = constGainL * rFx, gR = constGainR * rFx;
+                                        for (int s = 0; s < activeSlices; ++s)
+                                        {
+                                            const float sig = audio[s];
+                                            fxL[s] += sig * gL;
+                                            fxR[s] += sig * gR;
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    for (int s = 0; s < activeSlices; ++s)
+                                    {
+                                        const float sig = audio[s];
+                                        const float pVal = fastClamp(subPan + route.pan + panArr[s], -1.f, 1.f);
+                                        const float l = sig * (1.f - std::max(pVal, 0.f));
+                                        const float r = sig * (1.f + std::min(pVal, 0.f));
+                                        if (hasOut)
+                                        {
+                                            outL[s] += l * rOut;
+                                            outR[s] += r * rOut;
+                                        }
+                                        if (hasFx)
+                                        {
+                                            fxL[s] += l * rFx;
+                                            fxR[s] += r * rFx;
+                                        }
+                                    }
+                                    if (hasOut)
+                                    {
+                                        const float lastSig = audio[activeSlices - 1];
+                                        const float pVal = fastClamp(subPan + route.pan + panArr[activeSlices - 1], -1.f, 1.f);
+                                        noteEndOut.left += lastSig * (1.f - std::max(pVal, 0.f)) * rOut;
+                                        noteEndOut.right += lastSig * (1.f + std::min(pVal, 0.f)) * rOut;
+                                    }
+                                }
+                            }
+                            for (int s = 0; s < activeSlices; ++s)
+                                notePeak = std::max(notePeak, std::abs(audio[s]));
+                        }
+                    }
+                    else
+                    {
+                        // Coupled FM/RM path: subvoice-outer, slice-inner!
+                        std::array<Wavetable::BandSlice, operators> constBands {};
+                        std::array<std::uint32_t, operators> constPhaseInc {}, ph {};
+                        std::array<float, operators> prev {}, soft {}, constPitchMul {}, constVol {}, constModGain {}, constPhOff {};
+                        std::array<bool, operators> opConstFreq {};
+
+                        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                        {
+                            const int i = patch.activeOps[oi];
+                            ph[i] = sub.phaseU32[i];
+                            prev[i] = sub.previous[i];
+                            soft[i] = sub.soften[i];
+                            constPitchMul[i] = constOscMod[i][target::pitch] == 0.f ? 1.f : std::exp2(constOscMod[i][target::pitch]);
+                            constVol[i] = fastClamp(1.f + constOscMod[i][target::volume], 0.f, 2.f);
+                            constModGain[i] = fastClamp(1.f + constOscMod[i][target::mod], 0.f, 2.f);
+                            constPhOff[i] = constOscMod[i][target::phase] * .5f;
+                            opConstFreq[i] = (patch.osc[i].values[op::mode] != 2) && !gliding && !oscDynActive[i][target::pitch];
+                            if (opConstFreq[i])
+                            {
+                                const auto& p = patch.osc[i].values;
+                                const float f = fastClamp(subBaseHz * constPitchMul[i] * p[op::ratio] + p[op::offset],
+                                                          -.49f * internalRate, .49f * internalRate);
+                                constBands[i] = patch.tables[i]->resolveBand(.48f * internalRate / std::max(1.f, std::abs(f)), p[op::bandLimit] != 0.f);
+                                constPhaseInc[i] = hzToPhaseInc(f, internalRate);
+                            }
+                        }
+
+                        const float age0 = static_cast<float>(note.age);
+                        const float rel0 = static_cast<float>(note.release);
+                        const float dtF = static_cast<float>(dtSlice);
+                        const float maxFreq = .49f * internalRate;
+
+                        // Cache pluck host-frame renders if any active op is pluck
+                        std::array<std::array<float, maxInternalBlock>, operators> pluckBuf {};
+                        if (patch.anyPluck)
+                        {
+                            const int fullHosts = activeSlices / factor;
+                            const int remSlices = activeSlices % factor;
+                            const int hostSteps = fullHosts + (remSlices > 0 ? 1 : 0);
+                            for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                            {
+                                const int i = patch.activeOps[oi];
+                                const auto& p = patch.osc[i].values;
+                                if (p[op::mode] != 2) continue;
+                                const float ratio = p[op::ratio], offset = p[op::offset], baseDamp = p[op::damp];
+                                const bool dampDyn = oscDynActive[i][target::damp];
+                                int sIdx = 0;
+                                for (int h = 0; h < hostSteps; ++h)
+                                {
+                                    const float bHz = gliding ? (notePitchHz[sIdx] * sub.detuneRatio) : subBaseHz;
+                                    const float pm = oscDynActive[i][target::pitch]
+                                        ? (oscMod[i][target::pitch][sIdx] == 0.f ? 1.f : std::exp2(oscMod[i][target::pitch][sIdx]))
+                                        : constPitchMul[i];
+                                    const float f = fastClamp(bHz * pm * ratio + offset, -maxFreq, maxFreq);
+                                    const float dampVal = fastClamp(baseDamp + (dampDyn ? oscMod[i][target::damp][sIdx] : constOscMod[i][target::damp]), 0.f, 1.f);
+                                    float sLast = 0.f, sNext = 0.f;
+                                    sub.string[i].stepHostFrame(f, dampVal, hostRate, sub.seed, sLast, sNext);
+                                    const float stepVal = (sNext - sLast) / static_cast<float>(factor);
+                                    float v = sLast + stepVal;
+                                    const int nSl = (h == fullHosts) ? remSlices : factor;
+                                    for (int sl = 0; sl < nSl; ++sl)
+                                    {
+                                        pluckBuf[i][sIdx + sl] = v;
+                                        v += stepVal;
+                                    }
+                                    sIdx += nSl;
+                                }
+                            }
+                        }
+
+                        for (int s = 0; s < activeSlices; ++s)
+                        {
+                            std::array<float, operators> base {};
+                            for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                            {
+                                const int i = patch.activeOps[oi];
+                                const auto& p = patch.osc[i].values;
+                                if (p[op::mode] == 2)
+                                {
+                                    base[i] = pluckBuf[i][s];
+                                }
+                                else
+                                {
+                                    float phaseOffset = oscDynActive[i][target::phase] ? oscMod[i][target::phase][s] * .5f : constPhOff[i];
+                                    const int fmCount = patch.activeFmCount[i];
+                                    for (int fi = 0; fi < fmCount; ++fi)
+                                    {
+                                        const int j = patch.activeFm[i][fi];
+                                        const float modGain = oscDynActive[j][target::mod]
+                                            ? fastClamp(1.f + oscMod[j][target::mod][s], 0.f, 2.f) : constModGain[j];
+                                        phaseOffset += patch.fm[i][j] * modGain * prev[j];
+                                    }
+                                    const std::uint32_t phSample = ph[i] + static_cast<std::uint32_t>(static_cast<std::int64_t>(
+                                        static_cast<double>(phaseOffset) * twoPow32));
+                                    if (opConstFreq[i])
+                                    {
+                                        ph[i] += constPhaseInc[i];
+                                        base[i] = Wavetable::sampleBand(constBands[i], phSample);
+                                    }
+                                    else
+                                    {
+                                        const float bHz = gliding ? (notePitchHz[s] * sub.detuneRatio) : subBaseHz;
+                                        const float pm = oscDynActive[i][target::pitch]
+                                            ? (oscMod[i][target::pitch][s] == 0.f ? 1.f : std::exp2(oscMod[i][target::pitch][s]))
+                                            : constPitchMul[i];
+                                        const float f = fastClamp(bHz * pm * p[op::ratio] + p[op::offset], -maxFreq, maxFreq);
+                                        ph[i] += hzToPhaseInc(f, internalRate);
+                                        const auto band = patch.tables[i]->resolveBand(.48f * internalRate / std::max(1.f, std::abs(f)),
+                                                                                       p[op::bandLimit] != 0.f);
+                                        base[i] = Wavetable::sampleBand(band, phSample);
+                                    }
+                                }
+                                if (p[op::noise] != 0.f)
+                                    base[i] += p[op::noise] * (random(sub.seed) - base[i]);
+                            }
+
+                            const float ageS = age0 + static_cast<float>(s) * dtF;
+                            const float relGate = needReleaseGate
+                                ? fastClamp((releaseLimit - (rel0 + static_cast<float>(s) * dtF)) / .02f, 0.f, 1.f)
+                                : 1.f;
+                            const float onset = needOnset ? onsetBase * std::max(0.f, 1.f - ageS * 38.f) : 0.f;
+
+                            for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                            {
+                                const int i = patch.activeOps[oi];
+                                float sig = base[i];
+                                const int rmCount = patch.activeRmCount[i];
+                                for (int ri = 0; ri < rmCount; ++ri)
+                                {
+                                    const int j = patch.activeRm[i][ri];
+                                    const float modGain = oscDynActive[j][target::mod]
+                                        ? fastClamp(1.f + oscMod[j][target::mod][s], 0.f, 2.f) : constModGain[j];
+                                    sig *= 1.f + patch.rm[i][j] * modGain * (base[j] - 1.f);
+                                }
+                                const float clamped = fastClamp(sig, -4.f, 4.f);
+                                prev[i] = clamped;
+                                const float vol = oscDynActive[i][target::volume]
+                                    ? fastClamp(1.f + oscMod[i][target::volume][s], 0.f, 2.f) : constVol[i];
+                                const float declick = (patch.osc[i].values[op::declick] != 0.f && needDeclickAny)
+                                    ? std::min(1.f, ageS * 500.f) : 1.f;
+                                sig = clamped * vol * declick * relGate * baseGain;
+                                if (onset > 0.f)
+                                {
+                                    soft[i] += softenPole * (sig - soft[i]);
+                                    sig = soft[i] + (sig - soft[i]) * (1.f - onset);
+                                }
+                                opAudio[i][s] = sig;
+                                notePeak = std::max(notePeak, std::abs(sig));
+
+                                const auto& route = patch.route[i];
+                                if (route.out != 0.f || (route.fx != 0.f && needFxSlices))
+                                {
+                                    const float pMod = oscDynActive[i][target::pan] ? oscMod[i][target::pan][s] : constOscMod[i][target::pan];
+                                    const float pVal = fastClamp(subPan + route.pan + pMod, -1.f, 1.f);
+                                    const float l = sig * (1.f - std::max(pVal, 0.f));
+                                    const float r = sig * (1.f + std::min(pVal, 0.f));
+                                    if (route.out != 0.f)
+                                    {
+                                        busOutL[s] += l * route.out;
+                                        busOutR[s] += r * route.out;
+                                        if (s == activeSlices - 1)
+                                        {
+                                            noteEndOut.left += l * route.out;
+                                            noteEndOut.right += r * route.out;
+                                        }
+                                    }
+                                    if (route.fx != 0.f && needFxSlices)
+                                    {
+                                        busFxL[s] += l * route.fx;
+                                        busFxR[s] += r * route.fx;
+                                    }
+                                }
+                            }
+                        }
+
+                        for (int oi = 0; oi < patch.activeOpCount; ++oi)
+                        {
+                            const int i = patch.activeOps[oi];
+                            sub.phaseU32[i] = ph[i];
+                            sub.previous[i] = prev[i];
+                            sub.soften[i] = soft[i];
+                        }
+                    }
+
+                    // Block-based filters
+                    if (patch.activeFilterCount > 0)
+                    {
+                        float prevNext = 0.f;
+                        int prevFiltIdx = -1;
+                        for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                        {
+                            const int i = patch.activeFilters[fi];
+                            const auto& filter = patch.filter[i];
+                            const auto& p = filter.values;
+                            const int inCount = patch.activeFiltInCount[i];
+                            float* buf = filtBuf.data();
+
+                            if (prevFiltIdx >= 0 && prevFiltIdx + 1 == i && prevNext != 0.f)
+                            {
+                                for (int s = 0; s < activeSlices; ++s)
+                                    buf[s] = serialBuf[s];
+                            }
+                            else
+                            {
+                                std::fill_n(buf, activeSlices, 0.f);
+                            }
+
+                            for (int ii = 0; ii < inCount; ++ii)
+                            {
+                                const int j = patch.activeFiltIn[i][ii];
+                                const float weight = patch.filterInput[i][j];
+                                const float* src = opAudio[j].data();
+                                for (int s = 0; s < activeSlices; ++s)
+                                    buf[s] += weight * src[s];
+                            }
+
+                            const int type = static_cast<int>(p[filt::type]);
+                            const float slope = p[filt::slope];
+                            const int stageCount = sections(slope);
+                            const float dbPerStage = p[filt::gain] / static_cast<float>(stageCount);
+                            auto& fState = sub.filter[i];
+
+                            const bool cutDyn = filtDynActive[i][filterTarget::cut];
+                            const bool resDyn = filtDynActive[i][filterTarget::res];
+                            const float maxCut = .45f * internalRate;
+
+                            if (!cutDyn && !resDyn)
+                            {
+                                const float cMod = constFiltMod[i][filterTarget::cut];
+                                const float rawCut = cMod == 0.f ? p[filt::cut] : p[filt::cut] * std::exp2(6.f * cMod);
+                                const float cutoff = fastClamp(rawCut, 5.f, maxCut);
+                                const float res = fastClamp(p[filt::res] + constFiltMod[i][filterTarget::res], 0.f, 1.f);
+                                fState.update(type, cutoff, resonance(res, slope), dbPerStage, internalRate);
+                                fState.processBlockConst(buf, activeSlices, stageCount, feedbackResonance(res, slope));
+                            }
+                            else
+                            {
+                                const float baseCut = p[filt::cut], baseRes = p[filt::res];
+                                const float constCut = constFiltMod[i][filterTarget::cut];
+                                const float constRes = constFiltMod[i][filterTarget::res];
+                                auto evalCut = [&](int s) noexcept
+                                {
+                                    const float m = cutDyn ? filtMod[i][filterTarget::cut][s] : constCut;
+                                    const float raw = m == 0.f ? baseCut : baseCut * std::exp2(6.f * m);
+                                    return fastClamp(raw, 5.f, maxCut);
+                                };
+                                auto evalRes = [&](int s) noexcept
+                                {
+                                    const float m = resDyn ? filtMod[i][filterTarget::res][s] : constRes;
+                                    return fastClamp(baseRes + m, 0.f, 1.f);
+                                };
+
+                                const float initRes = evalRes(0);
+                                fState.update(type, evalCut(0), resonance(initRes, slope), dbPerStage, internalRate);
+                                float prevFb = feedbackResonance(initRes, slope);
+
+                                const int stepSize = hq ? std::max(factor, 4) : 16 * factor;
+                                int pos = 0;
+                                while (pos < activeSlices)
+                                {
+                                    const int len = std::min(stepSize, activeSlices - pos);
+                                    const int endIdx = pos + len - 1;
+                                    const float endCut = evalCut(endIdx);
+                                    const float endRes = evalRes(endIdx);
+                                    const float endFb = feedbackResonance(endRes, slope);
+                                    fState.processBlockMod(buf, pos, len, type, endCut, resonance(endRes, slope),
+                                                           dbPerStage, endFb, prevFb, stageCount, internalRate);
+                                    prevFb = endFb;
+                                    pos += len;
+                                }
+                            }
+
+                            // Waveshaper drive
+                            const float driveAmt = p[filt::drive];
+                            if (driveAmt > 0.f && patch.transferLut[i])
+                            {
+                                const float driveGain = 1.f + 7.f * driveAmt;
+                                const float* lut = patch.transferLut[i]->data();
+                                for (int s = 0; s < activeSlices; ++s)
+                                {
+                                    const float x = buf[s];
+                                    const float shaped = sampleTransfer(lut, .5f * (1.f + x * driveGain));
+                                    buf[s] = x + driveAmt * (shaped - x);
+                                }
+                            }
+
+                            // Filter output volume & NEXT routing
+                            const bool fVolDyn = filtDynActive[i][filterTarget::volume];
+                            const float fBaseVol = p[filt::volume];
+                            if (!fVolDyn)
+                            {
+                                const float g = fBaseVol * fastClamp(1.f + constFiltMod[i][filterTarget::volume], 0.f, 2.f);
+                                for (int s = 0; s < activeSlices; ++s)
+                                    buf[s] *= g;
+                            }
+                            else
+                            {
+                                const float* fVolArr = filtMod[i][filterTarget::volume].data();
+                                for (int s = 0; s < activeSlices; ++s)
+                                    buf[s] *= fBaseVol * fastClamp(1.f + fVolArr[s], 0.f, 2.f);
+                            }
+
+                            prevNext = (i + 1 < filters) ? p[filt::next] : 0.f;
+                            prevFiltIdx = i;
+                            if (prevNext != 0.f && fi + 1 < patch.activeFilterCount && patch.activeFilters[fi + 1] == i + 1)
+                            {
+                                for (int s = 0; s < activeSlices; ++s)
+                                    serialBuf[s] = buf[s] * prevNext;
+                            }
+
+                            const auto& route = patch.route[operators + i];
+                            const bool hasOut = route.out != 0.f;
+                            const bool hasFx = (route.fx != 0.f) && needFxSlices;
+                            if (hasOut || hasFx)
+                            {
+                                const bool fPanDyn = filtDynActive[i][filterTarget::pan];
+                                if (!fPanDyn)
+                                {
+                                    const float pVal = fastClamp(subPan + route.pan + constFiltMod[i][filterTarget::pan], -1.f, 1.f);
+                                    const float gLBase = 1.f - std::max(pVal, 0.f);
+                                    const float gRBase = 1.f + std::min(pVal, 0.f);
+                                    if (hasOut)
+                                    {
+                                        const float gL = gLBase * route.out, gR = gRBase * route.out;
+                                        for (int s = 0; s < activeSlices; ++s)
+                                        {
+                                            const float sig = buf[s];
+                                            busOutL[s] += sig * gL;
+                                            busOutR[s] += sig * gR;
+                                        }
+                                        noteEndOut.left += buf[activeSlices - 1] * gL;
+                                        noteEndOut.right += buf[activeSlices - 1] * gR;
+                                    }
+                                    if (hasFx)
+                                    {
+                                        const float gL = gLBase * route.fx, gR = gRBase * route.fx;
+                                        for (int s = 0; s < activeSlices; ++s)
+                                        {
+                                            const float sig = buf[s];
+                                            busFxL[s] += sig * gL;
+                                            busFxR[s] += sig * gR;
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    const float* fPanArr = filtMod[i][filterTarget::pan].data();
+                                    for (int s = 0; s < activeSlices; ++s)
+                                    {
+                                        const float sig = buf[s];
+                                        const float pVal = fastClamp(subPan + route.pan + fPanArr[s], -1.f, 1.f);
+                                        const float l = sig * (1.f - std::max(pVal, 0.f));
+                                        const float r = sig * (1.f + std::min(pVal, 0.f));
+                                        if (hasOut)
+                                        {
+                                            busOutL[s] += l * route.out;
+                                            busOutR[s] += r * route.out;
+                                        }
+                                        if (hasFx)
+                                        {
+                                            busFxL[s] += l * route.fx;
+                                            busFxR[s] += r * route.fx;
+                                        }
+                                    }
+                                    if (hasOut)
+                                    {
+                                        const float lastSig = buf[activeSlices - 1];
+                                        const float pVal = fastClamp(subPan + route.pan + fPanArr[activeSlices - 1], -1.f, 1.f);
+                                        noteEndOut.left += lastSig * (1.f - std::max(pVal, 0.f)) * route.out;
+                                        noteEndOut.right += lastSig * (1.f + std::min(pVal, 0.f)) * route.out;
+                                    }
+                                }
+                            }
+                            for (int s = 0; s < activeSlices; ++s)
+                                notePeak = std::max(notePeak, std::abs(buf[s]));
+                        }
+                    }
+                }
+
+                note.lastOut = noteEndOut;
+                note.age += static_cast<double>(activeSlices) / static_cast<double>(internalRate);
+                note.beats += static_cast<double>(activeSlices) * static_cast<double>(beatIncrement);
+                if (note.releasing)
+                {
+                    note.release += static_cast<double>(activeSlices) / static_cast<double>(internalRate);
+                    note.releaseBeats += static_cast<double>(activeSlices) * static_cast<double>(beatIncrement);
+                    if (willExpire || note.release >= static_cast<double>(releaseLimit))
+                    {
+                        remove(note);
+                        continue;
+                    }
+                    if (allVolEnvsDone && notePeak < 1e-6f)
+                    {
+                        note.silentHostFrames += chunkFrames;
+                        if (note.silentHostFrames >= 256)
+                        {
+                            remove(note);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        note.silentHostFrames = 0;
+                    }
+                }
             }
-            pitchClock += 1.f / internalRate; pitchBeats += beatIncrement;
-            std::array values { summed.out.left, summed.out.right, summed.fx.left, summed.fx.right };
-            bool emitted = true;
-            for (int s = 0; s < logFactor && emitted; ++s)
-                emitted = decimators[static_cast<std::size_t>(s)].push(values, taps);
-            if (emitted) buses = values;
+
+            pitchClock += static_cast<double>(chunkSlices) / static_cast<double>(internalRate);
+            pitchBeats += static_cast<double>(chunkSlices) * static_cast<double>(beatIncrement);
         }
-        elapsed += 1.f / hostRate;
-        elapsedBeats += beatIncrement * static_cast<float>(factor);
-        return buses;
+
+        // Half-band decimation
+        if (logFactor > 0)
+        {
+            if (needOutSlices)
+            {
+                int count = chunkSlices;
+                for (int s = 0; s < logFactor; ++s)
+                {
+                    decimateChannel(busOutL.data(), count, decimatorHist[static_cast<std::size_t>(s)][0], taps, halfBandScratch.data());
+                    decimateChannel(busOutR.data(), count, decimatorHist[static_cast<std::size_t>(s)][1], taps, halfBandScratch.data());
+                    count >>= 1;
+                }
+            }
+            if (needFxSlices)
+            {
+                int count = chunkSlices;
+                for (int s = 0; s < logFactor; ++s)
+                {
+                    decimateChannel(busFxL.data(), count, decimatorHist[static_cast<std::size_t>(s)][2], taps, halfBandScratch.data());
+                    decimateChannel(busFxR.data(), count, decimatorHist[static_cast<std::size_t>(s)][3], taps, halfBandScratch.data());
+                    count >>= 1;
+                }
+            }
+        }
+
+        // Voice-steal micro-declick decay
+        if (std::abs(stealClick.left) > 1e-6f || std::abs(stealClick.right) > 1e-6f)
+        {
+            for (int f = 0; f < chunkFrames; ++f)
+            {
+                stealClick.left *= .92f;
+                stealClick.right *= .92f;
+                busOutL[f] += stealClick.left;
+                busOutR[f] += stealClick.right;
+            }
+        }
+        else
+        {
+            stealClick = {};
+        }
+
+        // Block-based post-voice effects & master output
+        effects.processBlock(outLeft, outRight, busOutL.data(), busOutR.data(),
+                             busFxL.data(), busFxR.data(), masterBlock.data(), chunkFrames, patch);
+
+        elapsed += static_cast<double>(chunkFrames) / static_cast<double>(hostRate);
+        elapsedBeats += static_cast<double>(chunkSlices) * static_cast<double>(beatIncrement);
     }
 };
 
@@ -788,38 +2132,37 @@ void Engine::prepare(double sampleRate)
 
 bool Engine::sounding() const noexcept
 {
-    return state->anyVoice || state->decimatorTail > 0 || state->effects.sounding();
+    return state->anyVoice || state->decimatorOutTail > 0 || state->decimatorFxTail > 0 || state->effects.sounding();
 }
 
 void Engine::render(float* left, float* right, int frames, double bpm, const Patch& patch, bool offline,
                     std::span<const NoteEvent> notes, bool panic) noexcept
 {
+    const juce::ScopedNoDenormals noDenormals;
     auto& s = *state;
-    if (!s.prepared) return;
+    if (!s.prepared || frames <= 0) return;
     if (panic) s.clear();
     s.configure(patch, offline, bpm);
     if (notes.empty() && !sounding())
     {
-        s.elapsed += static_cast<float>(frames) / s.hostRate;
-        s.elapsedBeats += static_cast<float>(frames * bpm / (60 * s.hostRate));
+        s.elapsed += static_cast<double>(frames) / static_cast<double>(s.hostRate);
+        s.elapsedBeats += static_cast<double>(frames) * bpm / (60.0 * static_cast<double>(s.hostRate));
         return;
     }
     s.effects.configure(patch, bpm);
-    std::size_t index = 0;
-    for (int i = 0; i < frames; ++i)
+
+    const int maxHostChunk = std::max(1, maxInternalBlock / s.factor);
+    std::size_t noteIdx = 0;
+    int pos = 0;
+    while (pos < frames)
     {
-        while (index < notes.size() && notes[index].frame <= i)
-            s.note(notes[index++], patch);
-        s.x += s.macroPole * (patch.global[main::x] - s.x);
-        s.y += s.macroPole * (patch.global[main::y] - s.y);
-        s.master += s.levelPole * (s.masterGoal - s.master);
-        const auto buses = s.frame(patch);
-        const auto output = s.effects.process({ buses[0], buses[1] }, { buses[2], buses[3] }, patch) * s.master;
-        if (std::isfinite(output.left) && std::isfinite(output.right))
-        {
-            left[i] += output.left;
-            right[i] += output.right;
-        }
+        while (noteIdx < notes.size() && notes[noteIdx].frame <= pos)
+            s.note(notes[noteIdx++], patch);
+
+        const int nextEventFrame = noteIdx < notes.size() ? std::min(frames, notes[noteIdx].frame) : frames;
+        const int chunkFrames = std::min(nextEventFrame - pos, maxHostChunk);
+        s.renderChunk(left + pos, right + pos, chunkFrames, patch);
+        pos += chunkFrames;
     }
 }
 
