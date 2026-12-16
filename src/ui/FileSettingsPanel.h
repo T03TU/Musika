@@ -84,7 +84,6 @@ private:
     std::array<SearchSlot, storage::FileSettings::maxSearchFolders> searchSlots {};
     std::function<juce::File()> getCurrentProjectFile;
 
-    WorkspaceTheme theme;
     juce::Viewport viewport;
     juce::Component content;
 

@@ -116,14 +116,26 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     playlistView.onScroll = [this] { playlist.repaint(); };
     setWantsKeyboardFocus(true);
     for (auto* component : std::initializer_list<juce::Component*> {
-        &browser, &librarySplitter, &editorsWorkspace, &fileButton, &playButton, &stopButton, &recordAudio, &modeButton,
-        &metronomeButton, &precountButton, &tapTempoButton,
-        &audioButton, &bpm, &position, &projectTitle, &patternPicker, &newPattern, &duplicate, &rename,
-        &typingPiano, &typingOptions, &midiActivity, &recordNotes, &midiMappings,
+        &topRibbon, &browser, &librarySplitter, &editorsWorkspace,
+        &midiActivity,
         &channelPicker, &routing, &mute, &gain, &pan, &relink, &openSamplerButton, &sampleStatus, &status,
-        &bars, &cancelExport, &workspaceButton, &inspectorTitle, &outputStatus, &settingsButton, &libraryPanel,
-        &channelPanel, &routingTitle, &outputVolume, &maximiseEditor })
+        &cancelExport, &inspectorTitle, &outputStatus, &routingTitle })
         addAndMakeVisible(*component);
+
+    audioMonitor.onModeChanged = [this](AudioMonitorComponent::Mode mode)
+    {
+        ribbonPrefs.monitorMode = mode;
+        topRibbon.setPreferences(ribbonPrefs);
+        saveWorkspaceSettings();
+    };
+    topRibbon.onPreferencesChanged = [this](const RibbonPreferences& updated)
+    {
+        ribbonPrefs = updated;
+        audioMonitor.setMode(ribbonPrefs.monitorMode);
+        resized();
+        saveWorkspaceSettings();
+    };
+    topRibbon.onLayoutHeightChanged = [this] { resized(); };
 
     librarySplitter.onDrag = [this](int dx)
     {
@@ -137,7 +149,6 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         auto& button = editors[static_cast<std::size_t>(pane)];
         button.setButtonText(Workspace::name(pane));
         button.setComponentID("navigation");
-        addAndMakeVisible(button);
         button.onClick = [this, pane] { showEditor(pane); };
     }
 
@@ -870,16 +881,28 @@ void MainContentComponent::updateHeaderLogo()
         return;
 
     const auto& palette = theme.colours();
-    const auto badge = palette.panel.interpolatedWith(palette.raised, 0.65f);
+    const bool lightTheme = palette.background.getPerceivedBrightness() > 0.5f;
+    const auto badge = lightTheme
+        ? palette.panel.interpolatedWith(palette.canvas, 0.55f)
+        : palette.panel.interpolatedWith(palette.raised, 0.65f);
     auto accent = palette.accent;
-    const auto brightness = accent.getPerceivedBrightness();
-    const auto minimumBrightness = badge.getPerceivedBrightness() + 0.35f;
-    if (brightness < minimumBrightness)
-        accent = accent.interpolatedWith(juce::Colours::white, (minimumBrightness - brightness) / (1.0f - brightness));
+    const auto badgeBrightness = badge.getPerceivedBrightness();
+    const auto accentBrightness = accent.getPerceivedBrightness();
+    if (lightTheme)
+    {
+        const auto maxBrightness = std::max(0.05f, badgeBrightness - 0.30f);
+        if (accentBrightness > maxBrightness && accentBrightness > 0.001f)
+            accent = accent.interpolatedWith(juce::Colours::black, (accentBrightness - maxBrightness) / accentBrightness);
+    }
+    else
+    {
+        const auto minBrightness = std::min(0.95f, badgeBrightness + 0.35f);
+        if (accentBrightness < minBrightness && accentBrightness < 0.999f)
+            accent = accent.interpolatedWith(juce::Colours::white, (minBrightness - accentBrightness) / (1.0f - accentBrightness));
+    }
 
-    const auto highlight = accent.interpolatedWith(palette.text, 0.55f);
+    const auto highlight = accent.interpolatedWith(palette.text, lightTheme ? 0.35f : 0.55f);
     juce::ColourGradient shades(palette.panel, 0.0f, 0.0f, highlight, 1.0f, 0.0f, false);
-    // The source artwork's green channel carries the separation between the dark badge and the mark.
     shades.addColour(8.0 / 255.0, palette.panel);
     shades.addColour(32.0 / 255.0, badge);
     shades.addColour(225.0 / 255.0, accent);
@@ -892,31 +915,97 @@ void MainContentComponent::updateHeaderLogo()
             output.setPixelColour(x, y, shades.getColourAtPosition(input.getPixelColour(x, y).getGreen() / 255.0));
 }
 
+void MainContentComponent::updateAutoHideRibbonState()
+{
+    if (ribbonPrefs.displayMode != RibbonDisplayMode::AutoHide)
+        return;
+
+    const auto mouseScreen = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+    const auto localPos = getLocalPoint(nullptr, mouseScreen);
+    const bool overHotZone = getLocalBounds().removeFromTop(
+        topRibbon.isAutoHideExpanded() ? topRibbon.preferredHeight() + 8
+                                       : TopRibbonComponent::autoHideStripHeight + 6).contains(localPos);
+    const bool interacting = topRibbon.isMouseOver(true) || topRibbon.isDragActive()
+        || (juce::Component::getCurrentlyModalComponent() != nullptr);
+
+    if (overHotZone || interacting)
+    {
+        autoHideCollapseTicks = 0;
+        if (!topRibbon.isAutoHideExpanded())
+        {
+            topRibbon.setAutoHideExpanded(true);
+            resized();
+        }
+    }
+    else if (topRibbon.isAutoHideExpanded())
+    {
+        if (++autoHideCollapseTicks >= 8)
+        {
+            autoHideCollapseTicks = 0;
+            topRibbon.setAutoHideExpanded(false);
+            resized();
+        }
+    }
+}
+
+void MainContentComponent::showRibbonModeMenu(juce::Component* anchor)
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Ribbon Display Mode");
+    menu.addItem(1, "Ribbon always visible", true, ribbonPrefs.displayMode == RibbonDisplayMode::AlwaysVisible);
+    menu.addItem(2, "Auto-hide ribbon", true, ribbonPrefs.displayMode == RibbonDisplayMode::AutoHide);
+    menu.addItem(3, "Floating ribbon", true, ribbonPrefs.displayMode == RibbonDisplayMode::Floating);
+    menu.addItem(4, "Hide ribbon", true, ribbonPrefs.displayMode == RibbonDisplayMode::Hidden);
+    menu.addSeparator();
+    menu.addSectionHeader("Icon & UI Density");
+    menu.addItem(10, "Compact", true, ribbonPrefs.density == RibbonDensity::Compact);
+    menu.addItem(11, "Default", true, ribbonPrefs.density == RibbonDensity::Default);
+    menu.addItem(12, "Comfortable", true, ribbonPrefs.density == RibbonDensity::Comfortable);
+    menu.addSeparator();
+    menu.addItem(20, "Customize in Settings...");
+
+    auto opts = juce::PopupMenu::Options();
+    if (anchor != nullptr)
+        opts = opts.withTargetComponent(anchor);
+
+    menu.showMenuAsync(opts, [safe = SafePointer(this)](int result)
+    {
+        if (!safe || result == 0)
+            return;
+        if (result == 1)      safe->ribbonPrefs.displayMode = RibbonDisplayMode::AlwaysVisible;
+        else if (result == 2) safe->ribbonPrefs.displayMode = RibbonDisplayMode::AutoHide;
+        else if (result == 3) safe->ribbonPrefs.displayMode = RibbonDisplayMode::Floating;
+        else if (result == 4) safe->ribbonPrefs.displayMode = RibbonDisplayMode::Hidden;
+        else if (result == 10) safe->ribbonPrefs.density = RibbonDensity::Compact;
+        else if (result == 11) safe->ribbonPrefs.density = RibbonDensity::Default;
+        else if (result == 12) safe->ribbonPrefs.density = RibbonDensity::Comfortable;
+        else if (result == 20)
+        {
+            safe->showSettings(SettingsPage::workspace);
+            return;
+        }
+        safe->applyRibbonPreferences();
+    });
+}
+
 void MainContentComponent::paint(juce::Graphics& g)
 {
     const auto& palette = theme.colours();
     g.fillAll(palette.background);
     g.setColour(palette.panel);
-    g.fillRect(0, 0, getWidth(), 56);
-    g.fillRect(navigationBounds);
     g.fillRect(footerBounds);
     g.setColour(palette.line);
-    for (const int y : { 55, navigationBounds.getBottom() - 1, footerBounds.getY() })
-        g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
+    g.drawHorizontalLine(footerBounds.getY(), 0.0f, static_cast<float>(getWidth()));
 
-    g.drawImageWithin(headerLogo, 14, 12, 32, 32, juce::RectanglePlacement::centred);
-    g.setColour(palette.text);
-    g.setFont(workspace::font(21.0f, juce::Font::bold));
-    g.drawText("Musika", 51, 0, 78, 56, juce::Justification::centredLeft);
-
-    for (const auto& area : { sidebarBounds, headerBounds, inspectorBounds })
+    const float radius = juce::jmax(2.0f, theme.cornerRadius());
+    for (const auto& area : { sidebarBounds, inspectorBounds })
     {
         if (area.isEmpty())
             continue;
         g.setColour(palette.panel);
-        g.fillRoundedRectangle(area.toFloat(), 8.0f);
+        g.fillRoundedRectangle(area.toFloat(), radius);
         g.setColour(palette.line);
-        g.drawRoundedRectangle(area.toFloat().reduced(0.5f), 8.0f, 1.0f);
+        g.drawRoundedRectangle(area.toFloat().reduced(0.5f), radius, 1.0f);
     }
 }
 
@@ -947,6 +1036,8 @@ void MainContentComponent::updatePianoControls()
 
 void MainContentComponent::timerCallback()
 {
+    audioMonitor.refresh();
+    updateAutoHideRibbonState();
     drainRecording();
     if (recording && audioEngine.getDeviceManager().getCurrentAudioDevice() == nullptr)
         finishRecording();
@@ -3132,12 +3223,13 @@ void MainContentComponent::resetAllSettings()
     backupScheduler.configure(fileSettings.autosave);
     storage::UserDataLayout::provision(fileSettings.resolvedUserDataFolder());
     themePreset = 0;
-    customAccent.reset();
+    themeOverrides = {};
+    ribbonPrefs.resetAll();
     keyBindings = defaultShortcuts();
     autoInitializeControls = true;
     project.autoInitializeControls = true;
     applyWorkspaceTheme();
-    saveWorkspaceSettings();
+    applyRibbonPreferences();
     syncBrowser();
     setStatus("All preferences restored to defaults.");
     if (auto* w = settingsWindow.getComponent())
@@ -3157,18 +3249,87 @@ void MainContentComponent::resetAllSettings()
     }
 }
 
+namespace
+{
+class TitleBarRibbonButton final : public juce::Button
+{
+public:
+    TitleBarRibbonButton() : juce::Button("Ribbon Display Mode")
+    {
+        setTooltip("Ribbon display mode & icon density");
+    }
+
+    void paintButton(juce::Graphics& g, bool hovered, bool pressed) override
+    {
+        const auto& pal = workspace::colours(*this);
+        const auto area = getLocalBounds().toFloat().reduced(2.0f, 3.0f);
+        if (pressed)
+        {
+            g.setColour(pal.accent.withAlpha(0.24f));
+            g.fillRoundedRectangle(area, 4.0f);
+        }
+        else if (hovered)
+        {
+            g.setColour(pal.raised);
+            g.fillRoundedRectangle(area, 4.0f);
+        }
+        g.setColour(hovered ? pal.accent : pal.muted);
+        const float cx = area.getCentreX();
+        const float cy = area.getCentreY();
+        g.drawRoundedRectangle(cx - 7.0f, cy - 5.0f, 14.0f, 10.0f, 1.5f, 1.25f);
+        g.fillRect(cx - 5.5f, cy - 3.5f, 11.0f, 2.5f);
+        g.drawLine(cx - 5.0f, cy + 2.0f, cx + 5.0f, cy + 2.0f, 1.1f);
+    }
+};
+}
+
 MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)
     : DocumentWindow(name, workspace::palettes.front().background, allButtons, false)
 {
-    setUsingNativeTitleBar(true);
+    setUsingNativeTitleBar(false);
+    setTitleBarHeight(WorkspaceTheme::customTitleBarHeight);
+    setTitleBarButtonsRequired(allButtons, false);
     setResizable(true, false);
     setResizeLimits(920, 535, 4096, 2160);
     centreWithSize(1300, 800);
-    setContentOwned(new MainContentComponent(engine), false);
+    auto* content = new MainContentComponent(engine);
+    setContentOwned(content, false);
+    setLookAndFeel(&content->workspaceTheme());
+    setBackgroundColour(content->workspaceTheme().colours().background);
+
+    ribbonModeButton = std::make_unique<TitleBarRibbonButton>();
+    ribbonModeButton->onClick = [this]
+    {
+        if (auto* c = dynamic_cast<MainContentComponent*>(getContentComponent()))
+            c->showRibbonModeMenu(ribbonModeButton.get());
+    };
+    juce::Component::addAndMakeVisible(ribbonModeButton.get());
+
     addToDesktop();
+    const auto logo = content->getHeaderLogo().isValid() ? content->getHeaderLogo() : brandIcon();
     if (auto* peer = getPeer())
         peer->setIcon(brandIcon());
+    setIcon(logo);
     setVisible(true);
+    resized();
+}
+
+MainWindow::~MainWindow()
+{
+    ribbonModeButton.reset();
+    setLookAndFeel(nullptr);
+}
+
+void MainWindow::resized()
+{
+    DocumentWindow::resized();
+    if (ribbonModeButton != nullptr)
+    {
+        constexpr int buttonWidth = 36;
+        const int rightEdge = getWidth() - 3 * buttonWidth - 6;
+        ribbonModeButton->setBounds(rightEdge - 28, 4, 28, WorkspaceTheme::customTitleBarHeight - 8);
+        ribbonModeButton->toFront(false);
+    }
 }
 
 void MainWindow::openProjectFromShell(const juce::File& file)

@@ -25,6 +25,8 @@
 #include "AutomationUiHelper.h"
 #include "MixerComponent.h"
 #include "PlaylistComponent.h"
+#include "AudioMonitorComponent.h"
+#include "TopRibbonComponent.h"
 #include "Workspace.h"
 #include "WorkspaceTheme.h"
 #include "WorkspaceIconButton.h"
@@ -52,6 +54,10 @@ public:
     void openProjectFromShell(const juce::File&);
     bool keyPressed(const juce::KeyPress&) override;
     bool keyStateChanged(bool isKeyDown) override;
+    WorkspaceTheme& workspaceTheme() noexcept { return theme; }
+    const WorkspaceTheme& workspaceTheme() const noexcept { return theme; }
+    const juce::Image& getHeaderLogo() const noexcept { return headerLogo; }
+    void showRibbonModeMenu(juce::Component* anchor = nullptr);
 
 private:
     using Action = std::function<void()>;
@@ -102,6 +108,8 @@ private:
     bool firstMidiCommandPress(int key);
     void applyWorkspaceTheme();
     void updateHeaderLogo();
+    void applyRibbonPreferences();
+    void updateAutoHideRibbonState();
     void loadWorkspaceSettings();
     void saveWorkspaceSettings();
     void runBackup(bool manualOverwrite);
@@ -215,6 +223,9 @@ private:
     bool dirtySinceLastBackup {};
     WorkspaceTheme theme;
     juce::Image headerLogo;
+    int autoHideCollapseTicks { 0 };
+    AudioMonitorComponent audioMonitor { audioEngine };
+    TopRibbonComponent topRibbon;
     plugins::PluginManager pluginManager;
     std::shared_ptr<plugins::HostedProcessor> editingPlugin;
     std::unique_ptr<plugins::PluginWindow> pluginWindow;
@@ -302,7 +313,7 @@ private:
     juce::TextButton duplicateNotes { "Duplicate" }, deleteNotes { "Delete" },
                      velocityPanel { "Velocity" }, notePanPanel { "Note pan" };
     juce::Label inspectorTitle, routingTitle, outputStatus, noteSelection;
-    juce::Rectangle<int> sidebarBounds, headerBounds, inspectorBounds, footerBounds, navigationBounds;
+    juce::Rectangle<int> sidebarBounds, inspectorBounds, footerBounds;
     juce::ComboBox patternPicker, channelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom, chordPicker;
     juce::ToggleButton mute { "Mute" };
     juce::Slider bpm, gain, pan, outputVolume;
@@ -313,7 +324,8 @@ private:
     int activePattern {};
     int selectedChannel { -1 };
     int themePreset {};
-    std::optional<juce::Colour> customAccent;
+    workspace::ThemeOverrides themeOverrides;
+    RibbonPreferences ribbonPrefs { RibbonPreferences::defaults() };
     ShortcutKeys keyBindings { defaultShortcuts() };
     StepEntry stepEntry;
     std::optional<PatternRecording> recording;
@@ -383,7 +395,12 @@ class MainWindow : public juce::DocumentWindow
 {
 public:
     MainWindow(const juce::String& name, engine::AudioEngine& engine);
+    ~MainWindow() override;
+    void resized() override;
     void closeButtonPressed() override;
     void openProjectFromShell(const juce::File&);
+
+private:
+    std::unique_ptr<juce::Button> ribbonModeButton;
 };
 }

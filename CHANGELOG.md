@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+
+### Window Chrome, Modular Ribbon & Theme Customization
+
+- Replaced the default OS title bar on `MainWindow` with a custom `32 px` theme-matched Musika title bar (`WorkspaceTheme::customTitleBarHeight`, `drawDocumentWindowTitleBar()`, `MusikaWindowButton` minimize/maximize/restore/close controls, a `2 px` top accent hairline, and a theme-aware dynamic brand logo via `MainContentComponent::updateHeaderLogo()` supporting both light and dark palettes).
+- Added a **Ribbon Display Mode & Icon Density** switcher (`TitleBarRibbonButton` in the title bar and **Settings → Workspace**) supporting four ribbon display states (**Ribbon always visible**, **Auto-hide ribbon** with a `10 px` top reveal strip and hover expansion, **Floating ribbon** overlay, and **Hide ribbon**) and three proportional **Icon & UI Density** presets (**Compact** `0.82×`, **Default** `1.00×`, and **Comfortable** `1.22×`) backed by `WorkspaceIconButton::setIconScale()`.
+- Replaced the static top bars and `headerBounds` strip with a modular, two-row draggable `TopRibbonComponent` (`src/ui/TopRibbonComponent.h/.cpp`) organizing controls into 10 uniform, titled sections (**Project**, **Pattern**, **Transport**, **Metronome**, **Tempo**, **Input**, **Monitor**, **Settings**, **Editors**, **Workspace**) with consistent vertical dividers, hover drag-grip dots, cross-row drag-and-drop reordering, and a right-click section context menu (`Rename section...`, `Hide section`, `Move to Top/Bottom Row`, `Show Section Headers`, `Reset Ribbon Layout`).
+- Moved `midiMappings` into the **Piano Roll** toolbar (`Pane::piano`) alongside `movePianoSequence` and `noteSelection`.
+- Added a lock-free `8192`-sample `MonitorRingBuffer` in `AudioEngine` feeding a `30 Hz` **Global Audio Monitor** (`AudioMonitorComponent` in `src/ui/AudioMonitorComponent.h/.cpp`) with **Combined** (zero-crossing-stabilized oscilloscope + stereo RMS/peak/hold/clip bars), **Oscilloscope**, and **Stereo Meter** modes.
+- Expanded `WorkspaceTheme` (`src/ui/WorkspaceTheme.h`) from 3 to 9 studio presets (**Slate**, **Midnight**, **Warm Studio**, **FL Carbon**, **Obsidian**, **Nordic Frost**, **Emerald Lab**, **Crimson Dark**, and **Daylight Studio**) and added `ThemeOverrides` (interactive `ColourSelector` swatches, hex inputs, and reset controls for **Accent**, **Background**, **Panel**, and **Audio**, plus **Surface Contrast** `0.50–1.50` and **Corner Roundness** `0–14 px`).
+- Expanded **Settings → Workspace** (`WorkspaceSettingsPanel`) inside a scrollable viewport with theme override controls and per-section ribbon customization (visibility, custom naming, row assignment, and ordering) persisted under `<themeOverrides>` and `<ribbon>` in `workspace.xml` with backwards-compatible fallback, and fixed `FileSettingsPanel` to inherit the live `WorkspaceTheme` across all tabs.
+- Added [WORKSPACE_UI_SPEC.md](docs/WORKSPACE_UI_SPEC.md), updated [USER_GUIDE.md](docs/USER_GUIDE.md) and [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md), and added Catch2 unit tests in [WorkspaceTests.cpp](tests/WorkspaceTests.cpp).
+
 ## 0.7.0
 
 ### File Settings, Autosave & Backups

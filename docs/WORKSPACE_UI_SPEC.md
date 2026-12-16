@@ -1,0 +1,123 @@
+# Workspace UI, Themes & Top Ribbon Specification
+
+Musika's workspace chrome (`WorkspaceTheme`, `MainWindow`, `TopRibbonComponent`, `AudioMonitorComponent`, and `WorkspaceSettingsPanel`) provides a custom theme-synced title bar, a modular two-row draggable ribbon, a lock-free global audio monitor, 9 built-in colour themes with per-surface overrides, and persistent `workspace.xml` customization.
+
+## Custom Musika Title Bar
+
+`MainWindow` disables the OS window frame (`setUsingNativeTitleBar(false)`) and renders a custom `32 px` (`WorkspaceTheme::customTitleBarHeight`) title bar through `WorkspaceTheme`:
+
+- **Chrome & Accent Sync**: `WorkspaceTheme::drawDocumentWindowTitleBar()` fills a vertical gradient from `panel` (top) to `background` (bottom), draws a `2 px` top `accent` strip and a `1 px` bottom `line` divider, and renders the application icon (up to `18 × 18 px`), a `5 px` `accent` indicator dot, and the project/window title in bold `13 pt` `Segoe UI`.
+- **Theme-Aware Header Logo**: `MainContentComponent::updateHeaderLogo()` recolors the `128 × 128 px` brand icon from the active theme palette (`panel`, `raised`/`canvas`, `accent`, and `text`), adapting contrast for light (`background.getPerceivedBrightness() > 0.5f`) versus dark themes.
+- **Title-Bar Ribbon Mode Button**: `TitleBarRibbonButton` (`28 px` wide, placed immediately left of the window buttons in `MainWindow::resized()`) opens `MainContentComponent::showRibbonModeMenu()` to switch **Ribbon Display Mode**, **Icon & UI Density**, or open **Settings → Workspace**.
+- **Custom Vector Window Buttons**: `MusikaWindowButton` (`36 px` wide × title bar height) draws vector **Minimise**, **Maximise/Restore**, and **Close** glyphs with `1.4 px` strokes. **Close** highlights in `#E04355` (hover) and `#C9303E` (pressed) with a white cross; **Minimise** and **Maximise** highlight using `raised` and `text`/`muted` palette colours.
+- **Secondary Windows**: Floating and modal tool windows (`ChannelSamplerEditor`, `AutomationClipEditor`, `EffectEditor`, `HexionEditor`, `ChannelCustomizeDialog`, `TempoTapperDialog`) retain native OS title bars (`setUsingNativeTitleBar(true)`).
+
+## Modular Draggable Ribbon (`TopRibbonComponent`)
+
+The top ribbon organizes transport, project, monitor, editor, and workspace controls into 8 independent `SectionFrame` cards across two rows (`Row 0` base height `56 px`, `Row 1` base height `43 px`, plus `14 px` per row when `showSectionHeaders` is enabled).
+
+### Ribbon Sections (`RibbonSectionId`)
+
+| ID (`key`) | Default Name | Default Row | Default Order | Width (`min / pref`, flex) | Controls |
+| --- | --- | --- | --- | --- | --- |
+| `project` | `Project` | `0` (Top) | `0` | `130 / 190`, flexible | **File** menu, project title |
+| `transport` | `Transport` | `0` (Top) | `1` | `228 / 256`, fixed | **Play**, **Stop**, **Record audio**, **Output volume**, **Pattern/Song** mode |
+| `metronome` | `Metronome` | `0` (Top) | `2` | `76 / 86`, fixed | **Metronome**, **Precount** |
+| `tempo` | `Tempo` | `0` (Top) | `3` | `186 / 206`, fixed | **BPM**, **Tap tempo**, **Position** readout |
+| `monitor` | `Monitor` | `0` (Top) | `4` | `148 / 210`, flexible | `AudioMonitorComponent` (waveform & stereo meters) |
+| `settings` | `Settings` | `1` (Bottom) | `0` | `76 / 86`, fixed | **Audio**, **Settings** |
+| `editors` | `Editors` | `1` (Bottom) | `1` | `310 / 396`, flexible | **Playlist**, **Channel Rack**, **Piano Roll**, **Mixer** |
+| `workspace` | `Workspace` | `1` (Bottom) | `2` | `280 / 356`, flexible | **Workspace** menu, **Channel** toggle, **Library** toggle, **Maximise** |
+
+### Layout, Drag-and-Drop & Context Menu
+
+- **Uniform Section Cards**: Each `SectionFrame` draws a rounded `panel` card (`min(6 px, cornerRadius)`) with a `line` border, an uppercase `9.5 pt` header bar with a horizontal divider, and a `3 × 2` dot drag grip indicator on hover.
+- **Drag-and-Drop Reordering**: Left-dragging any section frame by at least `6 px` initiates a `DragAndDropContainer` drag (`musika.ribbon.section:<key>`). `TopRibbonComponent` computes the nearest insertion slot within or across Row 0 and Row 1 and paints a `3 px` `accent` vertical drop indicator over children. Dropping updates `RibbonPreferences`, recalculates ribbon height if a row becomes empty or occupied, and saves `workspace.xml`.
+- **Right-Click Context Menu**: Right-clicking any section frame offers:
+  - **Rename section...** — opens a modal prompt to set a custom label (leave blank to restore the default name).
+  - **Hide section** — hides the section from the ribbon (re-enable in **Settings → Workspace**).
+  - **Move to Top Row** / **Move to Bottom Row** — moves the section to the end of the opposite row.
+  - **Show Section Headers** — toggles the `14 px` uppercase section title bars globally.
+  - **Reset Ribbon Layout** — restores all 8 sections to default rows, order, visibility, and names.
+
+### Display Modes (`RibbonDisplayMode`) & Density (`RibbonDensity`)
+
+- **Display Modes**:
+  - `AlwaysVisible` (`alwaysVisible`, default): Docked full-width at the top of the workspace, reserving `preferredHeight()`.
+  - `AutoHide` (`autoHide`): Reserves a `10 px` (`autoHideStripHeight`) top strip with a centered pill indicator when collapsed; expands as an overlay (`10 px` horizontal inset, `4 px` top offset) when the cursor enters the top hot zone or interacts with the ribbon, and collapses after 8 timer ticks away (`updateAutoHideRibbonState()`).
+  - `Floating` (`floating`): Renders as a floating rounded card (`10 px` horizontal inset, `6 px` top offset) with drop shadow and `accent` border over the workspace without reserving vertical space.
+  - `Hidden` (`hidden`): Hides the ribbon (`preferredHeight() == 0`); re-enable via `TitleBarRibbonButton` or **Settings → Workspace**.
+- **Icon & UI Density**: `RibbonDensity` scales row heights (`row0Height` / `row1Height`), section header height (clamped `0.85×–1.15×`), section metrics, and `WorkspaceIconButton::setIconScale()` (clamped `0.65×–1.50×`):
+  - `Compact` (`compact`): `0.82×`
+  - `Default` (`default`): `1.00×`
+  - `Comfortable` (`comfortable`): `1.22×`
+
+## Global Audio Monitor (`AudioMonitorComponent` & `MonitorRingBuffer`)
+
+```mermaid
+flowchart LR
+    Audio["AudioEngine::audioDeviceIOCallbackWithContext<br/>(Audio Thread)"] -->|wait-free push| Ring["engine::MonitorRingBuffer<br/>8192-sample atomic L/R ring"]
+    Timer["MainContentComponent<br/>30 Hz UI Timer"] -->|lock-free copyMonitorSnapshot| Ring
+    Ring -->|mono waveform + L/R peak & RMS| Mon["AudioMonitorComponent<br/>Combined / Oscilloscope / StereoMeter"]
+```
+
+- **Lock-Free Ring Buffer (`engine::MonitorRingBuffer`)**:
+  - Fixed `8192`-sample capacity (~`170 ms` at `48 kHz`), power-of-two masked, using `std::array<std::atomic<float>, 8192>` for left/right channels and `std::atomic<std::uint64_t> writePos` (`is_always_lock_free`).
+  - The audio thread writes non-blocking sanitized samples (`0.0f` for non-finite values). The UI thread reads a consistent snapshot (`512` waveform samples averaged to mono `0.5 * (L + R)`, plus stereo `peak` and `RMS` over the window, or `1024` samples when only meters are requested).
+- **Display Modes & Ballistics**:
+  - `Combined` *(default)*: Left `65%` rising-zero-crossing oscilloscope waveform (`palette.audio`) + right `35%` vertical stereo L/R meters with clip LEDs.
+  - `Oscilloscope`: Full-width rising-zero-crossing waveform.
+  - `StereoMeter`: Full-width horizontal L/R meters with clip LEDs and `-48`, `-24`, `-12`, `-6`, `0` dBFS scale ticks.
+  - Meter ballistics run over `-48..0 dBFS` with `peakDecay = 0.88`, `rmsDecay = 0.82`, `holdDecay = 0.94`, `peakHoldFrames = 36`, and `clipThreshold = 0.99` (`#FF4D5A` clip indicator).
+- **Interactions**: Left-click cycles `Combined → Oscilloscope → Stereo Meter → Combined`. Right-click opens a menu to select any mode directly or **Clear Clip Indicator**. The selected mode persists in `workspace.xml`.
+
+## Theme Presets & Overrides (`WorkspaceTheme`)
+
+Musika ships **9 built-in colour presets** (`workspace::presetCount = 9`):
+
+| Index | Preset Name | Style | Accent Hex | Background Hex |
+| --- | --- | --- | --- | --- |
+| `0` | **Slate** *(default)* | Cool dark slate | `#71E1C0` | `#101419` |
+| `1` | **Midnight** | Deep violet-indigo | `#CAB0FF` | `#15121E` |
+| `2` | **Warm Studio** | Warm espresso-amber | `#F3BA73` | `#181512` |
+| `3` | **FL Carbon** | Neutral charcoal & orange | `#FF8C2E` | `#1B1E23` |
+| `4` | **Obsidian** | High-contrast indigo | `#818CF8` | `#0E1015` |
+| `5` | **Nordic Frost** | Steel blue | `#7CC4FF` | `#161E26` |
+| `6` | **Emerald Lab** | Forest green | `#3FE08C` | `#0D1512` |
+| `7` | **Crimson Dark** | Burgundy & rose | `#FF5C77` | `#161013` |
+| `8` | **Daylight Studio** | Light theme | `#2563EB` | `#E6EAF0` |
+
+### `ThemeOverrides` & **Settings → Workspace** Controls
+
+`WorkspaceSettingsPanel` (**Settings → Workspace**) exposes live-previewed controls that apply across the main window, title bar, ribbon, audio monitor, and tool windows:
+
+- **Theme**: Preset selector (`0–8`). When `background.getPerceivedBrightness() > 0.5`, JUCE switches from `getDarkColourScheme()` to `getLightColourScheme()`.
+- **Colour Overrides**: Interactive swatch picker, hex input (`#RRGGBB` / `#AARRGGBB` / `0x...`), and per-row **Reset** for **Accent**, **Background**, **Panel**, and **Audio / Visualizer** (`ThemeOverrides` also supports `canvas`, `raised`, `line`, `text`, `muted`, and `signal` in XML).
+- **Surface Contrast**: `0.50` to `1.50` (default `1.00`, step `0.05`). Values above `1.0` push background/canvas toward black (or white in light themes) and foreground/lines toward higher contrast; values below `1.0` soften panel, canvas, raised, line, muted, and text surfaces toward `background`.
+- **Corner Roundness**: `0` to `14 px` (default `6 px`, step `1 px`), controlling button, card, and monitor corner radii.
+- **Reset All Theme Overrides**: Restores all colour overrides, contrast (`1.0`), and corner roundness (`6 px`).
+- **Ribbon & UI Sections**: Choose **Ribbon display** (`Ribbon always visible`, `Auto-hide ribbon`, `Hide ribbon`, `Floating ribbon`) and **Icon density** (`Compact`, `Default`, `Comfortable`), toggle **Show section titles**, pick **Audio monitor mode**, toggle section visibility, edit custom section titles, move sections between **Top** / **Bottom** rows, reorder with **Up** / **Down**, or click **Reset Ribbon Defaults**.
+
+## `workspace.xml` Schema & Backwards Compatibility
+
+Workspace appearance and ribbon layout persist in `workspace.xml` alongside `libraryConfig()`:
+
+```xml
+<workspace theme="0" accent="#71e1c0" ...>
+  <ThemeOverrides contrast="1.0" cornerRadius="6.0" accent="#71e1c0"
+                  background="#101419" panel="#191f27" audio="#8ebdf7"/>
+  <ribbon showSectionHeaders="1" monitorMode="combined" displayMode="alwaysVisible" density="default">
+    <Section id="project" row="0" order="0" visible="1"/>
+    <Section id="transport" row="0" order="1" visible="1"/>
+    <Section id="metronome" row="0" order="2" visible="1"/>
+    <Section id="tempo" row="0" order="3" visible="1"/>
+    <Section id="monitor" row="0" order="4" visible="1"/>
+    <Section id="settings" row="1" order="0" visible="1"/>
+    <Section id="editors" row="1" order="1" visible="1"/>
+    <Section id="workspace" row="1" order="2" visible="1"/>
+  </ribbon>
+</workspace>
+```
+
+- **Legacy Accent Fallback**: `saveWorkspaceSettings()` continues to write the top-level `accent` attribute when an accent override is active, and `ThemeOverrides::fromXml()` falls back to that legacy `accent` attribute if no `<ThemeOverrides>` child or `accent` override is present.
+- **Sanitisation**: Out-of-range `theme`, `contrast` (`0.5..1.5`), `cornerRadius` (`0..14`), invalid hex strings, or duplicate/out-of-range ribbon `row`/`order` values are clamped and normalised without throwing.

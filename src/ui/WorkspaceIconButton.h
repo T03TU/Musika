@@ -33,6 +33,17 @@ public:
         repaint();
     }
 
+    void setIconScale(float scale) noexcept
+    {
+        const float clamped = juce::jlimit(0.65f, 1.5f, scale);
+        if (std::abs(iconScale - clamped) < 0.001f)
+            return;
+        iconScale = clamped;
+        repaint();
+    }
+
+    float getIconScale() const noexcept { return iconScale; }
+
 private:
     void paintButton(juce::Graphics& g, bool hovered, bool pressed) override
     {
@@ -44,7 +55,8 @@ private:
 
         const juce::Graphics::ScopedSaveState saved(g);
         const auto centre = getLocalBounds().toFloat().getCentre();
-        g.addTransform(juce::AffineTransform::translation(centre.x - 10.0f, centre.y - 10.0f));
+        g.addTransform(juce::AffineTransform::translation(centre.x - 10.0f, centre.y - 10.0f)
+                           .followedBy(juce::AffineTransform::scale(iconScale, iconScale, centre.x, centre.y)));
         constexpr float weight = 1.5f;
         const juce::PathStrokeType stroke(weight, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
 
@@ -232,5 +244,6 @@ private:
     }
 
     Icon icon;
+    float iconScale { 1.0f };
 };
 }
