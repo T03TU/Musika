@@ -3,6 +3,7 @@
 
 #include "MainWindow.h"
 #include "ChordPresets.h"
+#include "PianoRollTransformDialog.h"
 #include "../engine/SamplerCache.h"
 #include "../engine/StreamSource.h"
 #include <MusikaBranding.h>
@@ -65,6 +66,31 @@ void MainContentComponent::NoteToolButton::paintButton(juce::Graphics& g, bool h
             g.drawEllipse(x + 11.5f, y + 11, 5.5f, 5.5f, 1.5f);
             g.drawLine(x + 5.5f, y + 12, x + 14, y + 1.5f, 1.5f);
             g.drawLine(x + 12.5f, y + 12, x + 4, y + 1.5f, 1.5f);
+            break;
+        case PianoRollComponent::Tool::paint:
+            g.fillRoundedRectangle(x + 2, y + 2, 14, 6, 1.5f);
+            g.drawLine(x + 9, y + 8, x + 9, y + 16, 2.2f);
+            break;
+        case PianoRollComponent::Tool::drum:
+            g.fillRoundedRectangle(x + 2, y + 4, 6, 4, 1.0f);
+            g.fillRoundedRectangle(x + 10, y + 4, 6, 4, 1.0f);
+            g.fillRoundedRectangle(x + 2, y + 10, 6, 4, 1.0f);
+            g.fillRoundedRectangle(x + 10, y + 10, 6, 4, 1.0f);
+            break;
+        case PianoRollComponent::Tool::mute:
+            g.drawEllipse(x + 2, y + 2, 14, 14, 1.6f);
+            g.drawLine(x + 4, y + 14, x + 14, y + 4, 1.6f);
+            break;
+        case PianoRollComponent::Tool::scrub:
+        {
+            juce::Path play;
+            play.addTriangle(x + 4, y + 3, x + 4, y + 15, x + 15, y + 9);
+            g.strokePath(play, juce::PathStrokeType(1.5f));
+            break;
+        }
+        case PianoRollComponent::Tool::zoom:
+            g.drawEllipse(x + 2, y + 2, 10, 10, 1.5f);
+            g.drawLine(x + 10.5f, y + 10.5f, x + 16, y + 16, 1.8f);
             break;
     }
 }
@@ -167,8 +193,6 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
                 safe->editorsWorkspace.reset();
         });
     };
-    velocityPanel.onClick = [this] { showNoteControl(PianoRollComponent::NoteControl::velocity); };
-    notePanPanel.onClick = [this] { showNoteControl(PianoRollComponent::NoteControl::pan); };
     fileButton.onClick = [this] { showFileMenu(); };
     playButton.onClick = [this]
     {
@@ -281,14 +305,8 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     audioButton.onClick = [this] { showSettings(SettingsPage::audio); };
     typingPiano.onClick = [this] { toggleTypingPiano(); };
     typingOptions.onClick = [this] { showTypingOptions(); };
-    stepEntryButton.onClick = [this] { toggleStepEntry(); };
-    stepBack.onClick = [this] { navigateStepEntry(false); };
-    stepForward.onClick = [this] { navigateStepEntry(true); };
     recordNotes.onClick = [this] { toggleRecording(); };
     midiMappings.onClick = [this] { showMidiMappings(); };
-    stepEntryButton.setTooltip("Enter notes and chords with the transport stopped.");
-    stepBack.setTooltip("Move the step cursor back one step. Numpad /");
-    stepForward.setTooltip("Insert a rest or extend held notes. Numpad *");
     refreshStepEntry();
     configureSlider(bpm, "BPM", 20.0, 999.0, 0.1);
     configureSlider(gain, "Gain", 0.0, 1.25, 0.01);
@@ -376,13 +394,9 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     newPattern.onClick = [this] { createPattern(false); };
     duplicate.onClick = [this] { createPattern(true); };
     rename.onClick = [this] { renamePattern(); };
-    for (auto* button : { &addInstrumentButton, &addPianoInstrument })
-        button->onClick = [this, button] { showInstruments(*button); };
-    for (auto* button : { &moveSequenceButton, &movePianoSequence })
-    {
-        button->onClick = [this, button] { showMoveSequenceMenu(*button); };
-        button->setTooltip("Move this channel's notes and steps in the active pattern to another channel.");
-    }
+    addInstrumentButton.onClick = [this] { showInstruments(addInstrumentButton); };
+    moveSequenceButton.onClick = [this] { showMoveSequenceMenu(moveSequenceButton); };
+    moveSequenceButton.setTooltip("Move this channel's notes and steps in the active pattern to another channel.");
     relink.onClick = [this]
     {
         if (selectedChannel < 0)
@@ -432,19 +446,189 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     splitNotes.setTitle("Split");
     drawNotes.setTooltip("Draw notes. Drag notes to move them or drag a right edge to resize.");
     selectNotes.setTooltip("Select notes. Drag a box or Shift-click individual notes.");
-    splitNotes.setTooltip("Split notes. Click inside a note or a selected group.");
-    chordPicker.setTitle("Chord preset");
-    chordPicker.setTooltip("Choose a chord, then click its root pitch and starting time in the grid.");
-    for (const auto& preset : chords::presets)
-        chordPicker.addItem(preset.name, chordPicker.getNumItems() + 1);
-    chordPicker.setSelectedItemIndex(0, juce::dontSendNotification);
-    chordPicker.onChange = [this, setTool]
+    splitNotes.setTooltip("Split / Slice notes (C). Click a note or drag a slice line across notes.");
+
+    piano.onAuditionNote = [this](int pitch, float vel)
     {
-        piano.setChordPreset(chordPicker.getSelectedItemIndex());
-        setTool(PianoRollComponent::Tool::draw);
+        if (juce::isPositiveAndBelow(selectedChannel, static_cast<int>(project.channels.size())))
+        {
+            const int chId = project.channels[static_cast<std::size_t>(selectedChannel)].id;
+            audioEngine.getLiveMidi().preview(chId, pitch, std::clamp(juce::roundToInt(vel * 127.0f), 1, 127));
+        }
     };
-    duplicateNotes.onClick = [this] { piano.duplicateSelected(); piano.grabKeyboardFocus(); };
-    deleteNotes.onClick = [this] { piano.deleteSelected(); piano.grabKeyboardFocus(); };
+    piano.onSwitchChannel = [this](int channelIndex) { selectChannel(channelIndex); };
+
+    pianoNoteMenuButton.setTooltip("Additional drawing tools (Paint, Drum, Mute, Scrub, Zoom), Slide/Porta flags, and Color Groups 1-16.");
+    pianoNoteMenuButton.onClick = [this, setTool]
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Tools");
+        menu.addItem(1, "Paint (B)", true, piano.getTool() == PianoRollComponent::Tool::paint);
+        menu.addItem(2, "Drum Paint (Shift+B)", true, piano.getTool() == PianoRollComponent::Tool::drum);
+        menu.addItem(3, "Mute (T)", true, piano.getTool() == PianoRollComponent::Tool::mute);
+        menu.addItem(4, "Scrub (Y)", true, piano.getTool() == PianoRollComponent::Tool::scrub);
+        menu.addItem(5, "Zoom (Z)", true, piano.getTool() == PianoRollComponent::Tool::zoom);
+        menu.addSeparator();
+        menu.addSectionHeader("Note Articulation");
+        menu.addItem(10, "Slide Mode (S)", true, piano.slideMode);
+        menu.addItem(11, "Portamento Mode (O)", true, piano.portaMode);
+        juce::PopupMenu colorMenu;
+        for (int c = 0; c < 16; ++c)
+            colorMenu.addItem(100 + c, "Channel " + juce::String(c + 1), true, piano.activeColorGroup == c);
+        menu.addSubMenu("Color Group (Ch " + juce::String(piano.activeColorGroup + 1) + ")", colorMenu);
+
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pianoNoteMenuButton),
+                           [safe = SafePointer(this), setTool](int result)
+        {
+            if (!safe || result <= 0)
+                return;
+            if (result == 1) setTool(PianoRollComponent::Tool::paint);
+            else if (result == 2) setTool(PianoRollComponent::Tool::drum);
+            else if (result == 3) setTool(PianoRollComponent::Tool::mute);
+            else if (result == 4) setTool(PianoRollComponent::Tool::scrub);
+            else if (result == 5) setTool(PianoRollComponent::Tool::zoom);
+            else if (result == 10) safe->piano.setSlideMode(!safe->piano.slideMode);
+            else if (result == 11) safe->piano.setPortaMode(!safe->piano.portaMode);
+            else if (result >= 100 && result < 116)
+                safe->piano.setColorGroup(static_cast<std::uint8_t>(result - 100));
+        });
+    };
+
+    pianoViewMenuButton.setTooltip("Grid overlays (Ghost Channels, Scale Lock) and per-note Control Lane selector.");
+    pianoViewMenuButton.onClick = [this]
+    {
+        const bool canPan = selectedChannel < 0
+            || project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind != engine::ProcessorKind::vst3;
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Grid Overlays");
+        menu.addItem(1, "Ghost Channels (Alt+V)", true, piano.ghostChannels);
+        menu.addItem(2, "Scale Lock", true, piano.scaleLock);
+        menu.addSeparator();
+        menu.addSectionHeader("Control Lane");
+        menu.addItem(10, "Show Control Lane", true, noteControlsExpanded);
+        menu.addItem(20, "Velocity", true, noteControlsExpanded && activeNoteControl == PianoRollComponent::NoteControl::velocity);
+        menu.addItem(21, "Note Pan", canPan, noteControlsExpanded && canPan && activeNoteControl == PianoRollComponent::NoteControl::pan);
+        menu.addItem(22, "Release", true, noteControlsExpanded && activeNoteControl == PianoRollComponent::NoteControl::release);
+        menu.addItem(23, "Mod X (Cutoff)", true, noteControlsExpanded && activeNoteControl == PianoRollComponent::NoteControl::modX);
+        menu.addItem(24, "Mod Y (Resonance)", true, noteControlsExpanded && activeNoteControl == PianoRollComponent::NoteControl::modY);
+        menu.addItem(25, "Fine Pitch", true, noteControlsExpanded && activeNoteControl == PianoRollComponent::NoteControl::finePitch);
+
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pianoViewMenuButton),
+                           [safe = SafePointer(this)](int result)
+        {
+            if (!safe || result <= 0)
+                return;
+            if (result == 1) safe->piano.setGhostChannels(!safe->piano.ghostChannels);
+            else if (result == 2) safe->piano.setScaleLock(!safe->piano.scaleLock);
+            else if (result == 10)
+            {
+                safe->noteControlsExpanded = !safe->noteControlsExpanded;
+                safe->resized();
+                safe->saveWorkspaceSettings();
+            }
+            else if (result >= 20 && result <= 25)
+            {
+                constexpr std::array<PianoRollComponent::NoteControl, 6> lanes {{
+                    PianoRollComponent::NoteControl::velocity,
+                    PianoRollComponent::NoteControl::pan,
+                    PianoRollComponent::NoteControl::release,
+                    PianoRollComponent::NoteControl::modX,
+                    PianoRollComponent::NoteControl::modY,
+                    PianoRollComponent::NoteControl::finePitch
+                }};
+                safe->noteControlsExpanded = true;
+                safe->activeNoteControl = lanes[static_cast<std::size_t>(result - 20)];
+                safe->resized();
+                safe->saveWorkspaceSettings();
+            }
+        });
+    };
+
+    pianoInsertMenuButton.setTooltip("Step Entry controls and Chord Stamp presets.");
+    pianoInsertMenuButton.onClick = [this, setTool]
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Step Entry");
+        menu.addItem(1, stepEntry.isArmed() ? "Disarm Step Entry" : "Arm Step Entry", true, stepEntry.isArmed());
+        menu.addItem(2, "Step Back (Numpad /)", stepEntry.isArmed());
+        menu.addItem(3, "Step Forward / Tie (Numpad *)", stepEntry.isArmed());
+        menu.addSeparator();
+        juce::PopupMenu chordMenu;
+        for (int i = 0; i < static_cast<int>(chords::presets.size()); ++i)
+            chordMenu.addItem(100 + i, chords::presets[static_cast<std::size_t>(i)].name, true, piano.getChordPreset() == i);
+        menu.addSubMenu("Chord Stamp (" + juce::String(chords::presets[static_cast<std::size_t>(piano.getChordPreset())].name) + ")", chordMenu);
+
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pianoInsertMenuButton),
+                           [safe = SafePointer(this), setTool](int result)
+        {
+            if (!safe || result <= 0)
+                return;
+            if (result == 1) safe->toggleStepEntry();
+            else if (result == 2) safe->navigateStepEntry(false);
+            else if (result == 3) safe->navigateStepEntry(true);
+            else if (result >= 100 && result < 100 + static_cast<int>(chords::presets.size()))
+            {
+                safe->piano.setChordPreset(result - 100);
+                setTool(PianoRollComponent::Tool::draw);
+            }
+        });
+    };
+
+    pianoScoreMenuButton.setTooltip("Selection actions, algorithmic score transformers, and channel routing.");
+    pianoScoreMenuButton.onClick = [this]
+    {
+        const bool hasSelection = piano.selectionSize() > 0;
+        const auto& channels = workingPattern.getChannels();
+        const bool canMoveSeq = channels.size() > 1
+            && juce::isPositiveAndBelow(selectedChannel, static_cast<int>(channels.size()))
+            && channels[static_cast<std::size_t>(selectedChannel)].hasSequence();
+
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Selection");
+        menu.addItem(1, "Duplicate", hasSelection);
+        menu.addItem(2, "Delete", hasSelection);
+        menu.addItem(3, "Select All");
+        menu.addSeparator();
+        menu.addSectionHeader("Algorithmic Tools");
+        menu.addItem(10, "Quick Quantize");
+        menu.addItem(11, "Arpeggiator");
+        menu.addItem(12, "Strumizer");
+        menu.addItem(13, "Chopper");
+        menu.addItem(14, "Randomizer");
+        menu.addItem(15, "Flip Vertical");
+        menu.addItem(16, "Legato");
+        menu.addItem(17, "Limit to Scale");
+        menu.addSeparator();
+        menu.addSectionHeader("Channel");
+        menu.addItem(20, "+ Add Instrument...");
+        menu.addItem(21, "Move Sequence...", canMoveSeq);
+        menu.addItem(22, "MIDI Mappings...");
+
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pianoScoreMenuButton),
+                           [safe = SafePointer(this)](int result)
+        {
+            if (!safe || result <= 0)
+                return;
+            using T = PianoRollComponent::Transform;
+            if (result == 1) safe->piano.duplicateSelected();
+            else if (result == 2) safe->piano.deleteSelected();
+            else if (result == 3) safe->piano.selectAll();
+            else if (result >= 10 && result <= 17)
+            {
+                constexpr std::array<T, 8> kinds {{
+                    T::quantize, T::arpeggiate, T::strumize, T::chop,
+                    T::randomize, T::flipVertical, T::legato, T::limitToScale
+                }};
+                showPianoRollTransformDialog(safe->piano, kinds[static_cast<std::size_t>(result - 10)],
+                                             &safe->pianoScoreMenuButton);
+            }
+            else if (result == 20) safe->showInstruments(safe->pianoScoreMenuButton);
+            else if (result == 21) safe->showMoveSequenceMenu(safe->pianoScoreMenuButton);
+            else if (result == 22) safe->showMidiMappings();
+            safe->piano.grabKeyboardFocus();
+        });
+    };
+
     piano.onSelectionChanged = [this] { updatePianoControls(); };
     piano.onStatus = [this](const juce::String& message) { setStatus(message); };
     updatePianoControls();
@@ -1018,8 +1202,7 @@ void MainContentComponent::togglePanel(bool& expanded)
 
 void MainContentComponent::showNoteControl(PianoRollComponent::NoteControl control)
 {
-    noteControlsExpanded = control == PianoRollComponent::NoteControl::velocity
-        ? !velocityPanel.getToggleState() : !notePanPanel.getToggleState();
+    noteControlsExpanded = activeNoteControl != control || !noteControlsExpanded;
     activeNoteControl = control;
     resized();
     saveWorkspaceSettings();
@@ -1028,8 +1211,6 @@ void MainContentComponent::showNoteControl(PianoRollComponent::NoteControl contr
 void MainContentComponent::updatePianoControls()
 {
     const auto count = piano.selectionSize();
-    duplicateNotes.setEnabled(count > 0);
-    deleteNotes.setEnabled(count > 0);
     noteSelection.setText(count == 0 ? juce::String() : juce::String(count) + " selected", juce::dontSendNotification);
     noteLane.repaint();
 }
@@ -1735,7 +1916,6 @@ void MainContentComponent::updateMoveSequenceControl()
         && juce::isPositiveAndBelow(selectedChannel, static_cast<int>(channels.size()))
         && channels[static_cast<std::size_t>(selectedChannel)].hasSequence();
     moveSequenceButton.setEnabled(enabled && rack.getFilter() != ChannelRackComponent::Filter::audio);
-    movePianoSequence.setEnabled(enabled);
 }
 
 void MainContentComponent::showMoveSequenceMenu(juce::Component& anchor)
@@ -2132,6 +2312,8 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
         piano.clearSelection();
         return true;
     }
+    if (inPiano && piano.selectionSize() > 0 && piano.keyPressed(key))
+        return true;
     if (activePane == Pane::rack && key == juce::KeyPress(juce::KeyPress::F2Key)
         && juce::isPositiveAndBelow(selectedChannel, static_cast<int>(project.channels.size())))
     {

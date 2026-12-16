@@ -661,7 +661,10 @@ struct Note
     int count {};
     unsigned ageOrder {};
     double age {}, beats {}, release {}, releaseBeats {};
-    float currentPitch {}, random {};
+    float currentPitch {}, targetPitch {}, random {};
+    bool slideActive { false };
+    float slideStartPitch {}, slideStartPan {}, slideTargetPan {};
+    double slideElapsedSec {}, slideDurationSec { 0.05 };
     bool releasing {};
     int silentHostFrames {};
     Stereo lastOut {};
@@ -868,7 +871,22 @@ struct Engine::State
         note.ageOrder = ++order;
         note.beats = event.elapsedBeats;
         note.age = beatIncrement > 0.f ? note.beats / (beatIncrement * internalRate) : 0.0;
-        note.currentPitch = static_cast<float>(event.pitch);
+        note.targetPitch = static_cast<float>(event.pitch) + event.finePitchSemi;
+        if (event.isPortamento && std::abs(event.portaFromPitch - note.targetPitch) > 1.0e-4f)
+        {
+            note.currentPitch = event.portaFromPitch;
+            note.slideActive = true;
+            note.slideStartPitch = event.portaFromPitch;
+            note.slideStartPan = event.pan;
+            note.slideTargetPan = event.pan;
+            note.slideElapsedSec = 0.0;
+            note.slideDurationSec = std::max(0.005, event.slideDurationSec);
+        }
+        else
+        {
+            note.currentPitch = note.targetPitch;
+            note.slideActive = false;
+        }
         note.random = .5f * (random(seed) + 1.f);
         note.silentHostFrames = 0;
         note.lastOut = {};
@@ -880,13 +898,32 @@ struct Engine::State
             random(seed);
             const auto phaseSpread = spread(taken, count) * .5f * static_cast<float>(count - 1) / static_cast<float>(count);
             sub.configure(patch, spread(taken, count), taken, count);
-            sub.start(patch, phaseSpread, elapsed, midiHz(event.pitch), seed);
+            sub.start(patch, phaseSpread, elapsed, 440.f * std::exp2((note.currentPitch - 69.f) / 12.f), seed);
             ++taken;
         }
     }
 
     void note(const NoteEvent& event, const Patch& patch) noexcept
     {
+        if (event.isSlide)
+        {
+            const float destPitch = static_cast<float>(event.pitch) + event.finePitchSemi;
+            const double durSec = std::max(0.005, event.slideDurationSec);
+            for (auto& voice : voices)
+            {
+                if (voice.count > 0 && !voice.releasing && voice.event.colorGroup == event.colorGroup)
+                {
+                    voice.slideActive = true;
+                    voice.slideStartPitch = voice.currentPitch;
+                    voice.targetPitch = destPitch;
+                    voice.slideStartPan = voice.event.pan;
+                    voice.slideTargetPan = event.pan;
+                    voice.slideElapsedSec = 0.0;
+                    voice.slideDurationSec = durSec;
+                }
+            }
+            return;
+        }
         const auto end = held.begin() + heldCount;
         const auto found = std::find_if(held.begin(), end, [&](const NoteEvent& n) { return n.id == event.id; });
         if (found != end)
@@ -913,7 +950,11 @@ struct Engine::State
             else if (active == voices.end())
                 start(held[static_cast<std::size_t>(heldCount - 1)], patch);
             else
+            {
                 active->event = held[static_cast<std::size_t>(heldCount - 1)];
+                active->targetPitch = static_cast<float>(active->event.pitch) + active->event.finePitchSemi;
+                active->slideActive = false;
+            }
             return;
         }
         for (auto& voice : voices)
@@ -1205,12 +1246,34 @@ struct Engine::State
                     }
                 }
 
-                // Note-level glide pitch precomputation
-                const float targetPitch = static_cast<float>(note.event.pitch);
-                const bool gliding = (glidePole < 1.f) && (std::abs(targetPitch - note.currentPitch) > 1e-6f);
+                // Note-level slide / portamento / mono-glide pitch precomputation
+                const float targetPitch = note.targetPitch;
+                const bool monoGliding = !note.slideActive && (glidePole < 1.f) && (std::abs(targetPitch - note.currentPitch) > 1e-6f);
+                const bool gliding = note.slideActive || monoGliding;
                 if (!gliding)
                 {
                     note.currentPitch = targetPitch;
+                }
+                else if (note.slideActive)
+                {
+                    const double dtSlice = 1.0 / static_cast<double>(internalRate);
+                    float p = note.currentPitch;
+                    for (int s = 0; s < activeSlices; ++s)
+                    {
+                        note.slideElapsedSec += dtSlice;
+                        const float alpha = fastClamp(static_cast<float>(note.slideElapsedSec / std::max(0.001, note.slideDurationSec)), 0.f, 1.f);
+                        p = fastLerp(note.slideStartPitch, targetPitch, alpha);
+                        notePitchHz[s] = 440.f * std::exp2((p - 69.f) / 12.f);
+                    }
+                    note.currentPitch = p;
+                    const float endAlpha = fastClamp(static_cast<float>(note.slideElapsedSec / std::max(0.001, note.slideDurationSec)), 0.f, 1.f);
+                    note.event.pan = fastLerp(note.slideStartPan, note.slideTargetPan, endAlpha);
+                    if (note.slideElapsedSec >= note.slideDurationSec)
+                    {
+                        note.currentPitch = targetPitch;
+                        note.event.pan = note.slideTargetPan;
+                        note.slideActive = false;
+                    }
                 }
                 else
                 {

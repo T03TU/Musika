@@ -80,23 +80,19 @@ void MainContentComponent::setupWorkspace()
             fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
         });
     addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 },
-                         { &stepEntryButton, 82 }, { &stepBack, 48 }, { &stepForward, 98 }, { &chordPicker, 156 },
-                         { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &velocityPanel, 72 }, { &notePanPanel, 72 },
-                         { &duplicateNotes, 78 }, { &deleteNotes, 60 }, { &addPianoInstrument, 113 },
-                         { &movePianoSequence, 125 }, { &midiMappings, 38 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
+                         { &pianoNoteMenuButton, 60 }, { &pianoViewMenuButton, 60 },
+                         { &pianoInsertMenuButton, 64 }, { &pianoScoreMenuButton, 64 },
+                         { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
         [this](juce::Rectangle<int> area)
         {
             const bool canPan = selectedChannel < 0
                 || project.channels[static_cast<std::size_t>(selectedChannel)].instrument.kind != engine::ProcessorKind::vst3;
-            const bool panLane = canPan && activeNoteControl == PianoRollComponent::NoteControl::pan;
-            panelToggle(velocityPanel, noteControlsExpanded && !panLane, "the velocity lane");
-            panelToggle(notePanPanel, noteControlsExpanded && panLane, "the note pan lane");
-            notePanPanel.setEnabled(canPan);
-            if (!canPan)
-                notePanPanel.setTooltip("Use the Channel panel to pan a VST3 instrument.");
-            piano.setNoteControl(panLane ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity);
+            const auto effectiveControl = (!canPan && activeNoteControl == PianoRollComponent::NoteControl::pan)
+                ? PianoRollComponent::NoteControl::velocity
+                : activeNoteControl;
+            piano.setNoteControl(effectiveControl);
             pianoRuler.setBounds(area.removeFromTop(std::min(23, area.getHeight())));
-            const int laneHeight = noteControlsExpanded ? std::clamp(area.getHeight() - 85, 0, 61) : 0;
+            const int laneHeight = noteControlsExpanded ? std::clamp(area.getHeight() - 85, 0, 96) : 0;
             noteLane.setVisible(laneHeight > 0);
             noteLane.setBounds(area.removeFromBottom(laneHeight));
             pianoView.setBounds(area);

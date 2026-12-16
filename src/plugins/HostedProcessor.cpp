@@ -208,13 +208,33 @@ bool HostedProcessor::beginMidi(bool panic)
     return false;
 }
 
-void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t id, float pan, double elapsedBeats)
+void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t id, float pan,
+                           double elapsedBeats, int midiChannel, float modX, float modY, float release,
+                           float finePitchSemi, bool isPortamento, float portaFromPitch)
 {
     if (hexionInstrument)
     {
         auto& h = *hexionInstrument;
         if (h.count < h.queue.size())
-            h.queue[h.count++] = { id != 0 ? id : static_cast<std::uint32_t>(pitch + 1), pitch, frame, velocity, pan, elapsedBeats };
+        {
+            hexion::NoteEvent ev;
+            ev.id = id != 0 ? id : static_cast<std::uint32_t>(pitch + 1);
+            ev.pitch = pitch;
+            ev.frame = frame;
+            ev.velocity = velocity;
+            ev.pan = pan;
+            ev.elapsedBeats = elapsedBeats;
+            ev.modX = modX;
+            ev.modY = modY;
+            ev.release = release;
+            ev.colorGroup = static_cast<std::uint8_t>(std::clamp(midiChannel - 1, 0, 15));
+            ev.finePitchSemi = finePitchSemi;
+            ev.isSlide = false;
+            ev.isPortamento = isPortamento;
+            ev.portaFromPitch = portaFromPitch;
+            ev.slideDurationSec = 0.055;
+            h.queue[h.count++] = ev;
+        }
         else
         {
             h.count = 0;
@@ -223,9 +243,43 @@ void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t i
         }
         return;
     }
+    const int ch = std::clamp(midiChannel, 1, 16);
     if (++midiEvents <= 2400)
-        midi.addEvent(velocity > 0.0f ? juce::MidiMessage::noteOn(1, pitch, velocity)
-                                     : juce::MidiMessage::noteOff(1, pitch), frame);
+        midi.addEvent(velocity > 0.0f ? juce::MidiMessage::noteOn(ch, pitch, velocity)
+                                     : juce::MidiMessage::noteOff(ch, pitch), frame);
+}
+
+void HostedProcessor::slide(int pitch, float finePitchSemi, float pan, float modX, float modY,
+                            std::uint8_t colorGroup, double durationSec, int frame)
+{
+    if (!hexionInstrument)
+        return;
+    auto& h = *hexionInstrument;
+    if (h.count < h.queue.size())
+    {
+        hexion::NoteEvent ev;
+        ev.pitch = pitch;
+        ev.frame = frame;
+        ev.pan = pan;
+        ev.modX = modX;
+        ev.modY = modY;
+        ev.colorGroup = static_cast<std::uint8_t>(colorGroup & 0x0f);
+        ev.finePitchSemi = finePitchSemi;
+        ev.isSlide = true;
+        ev.slideDurationSec = std::max(0.005, durationSec);
+        h.queue[h.count++] = ev;
+    }
+}
+
+void HostedProcessor::pitchBend(int midiChannel, float semitones, int frame)
+{
+    if (hexionInstrument || !instance)
+        return;
+    const int ch = std::clamp(midiChannel, 1, 16);
+    const float norm = std::clamp(semitones / 12.0f, -1.0f, 1.0f);
+    const int wheel = std::clamp(static_cast<int>(std::lround((norm * 0.5f + 0.5f) * 16383.0f)), 0, 16383);
+    if (++midiEvents <= 2400)
+        midi.addEvent(juce::MidiMessage::pitchWheel(ch, wheel), frame);
 }
 
 void HostedProcessor::process(float* left, float* right, int frames, double rate, double bpm,

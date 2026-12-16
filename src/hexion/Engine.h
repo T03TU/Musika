@@ -13,6 +13,15 @@ struct NoteEvent
     int pitch {}, frame {};
     float velocity {}, pan {};
     double elapsedBeats {};
+    float modX { 0.5f };
+    float modY { 0.5f };
+    float release { 0.5f };
+    std::uint8_t colorGroup { 0 };
+    float finePitchSemi { 0.0f };
+    bool isSlide { false };
+    bool isPortamento { false };
+    float portaFromPitch { 60.0f };
+    double slideDurationSec { 0.05 };
 };
 
 class Engine

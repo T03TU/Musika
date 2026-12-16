@@ -129,9 +129,6 @@ void MainContentComponent::refreshStepEntry()
     const auto previous = piano.stepCursor;
     piano.stepCursor = stepEntry.position();
     piano.stepPreview = stepEntry.pending();
-    stepEntryButton.setToggleState(stepEntry.isArmed(), juce::dontSendNotification);
-    stepBack.setEnabled(stepEntry.isArmed());
-    stepForward.setEnabled(stepEntry.isArmed());
     if (piano.stepCursor && previous != piano.stepCursor)
         piano.reveal(*piano.stepCursor);
     piano.repaint();

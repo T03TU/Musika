@@ -1,8 +1,11 @@
 #include "ui/PianoRollComponent.h"
 #include "ui/ChordPresets.h"
 #include "ui/ChannelRackComponent.h"
+#include "engine/MidiScale.h"
+#include "engine/PianoRollTransforms.h"
 #include "engine/ProjectHistory.h"
 #include "engine/Sequencer.h"
+#include "plugins/HostedProcessor.h"
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -340,7 +343,7 @@ TEST_CASE("Piano Roll leaves the destination intact when the clipboard does not 
     CHECK(editor.edits == 0);
 }
 
-TEST_CASE("Piano Roll draws chord presets at the snapped root and preserves existing notes")
+TEST_CASE("Piano Roll draws chord presets only on empty spots and preserves existing notes")
 {
     PianoFixture editor;
     auto& piano = editor.piano;
@@ -355,26 +358,29 @@ TEST_CASE("Piano Roll draws chord presets at the snapped root and preserves exis
         piano.mouseUp(editor.event(point, point, 0));
     };
 
+    // Clicking on an existing note selects it instead of stamping a chord on top
     click(280, 60);
-    REQUIRE(notes == std::vector<MidiNoteEvent> { existing, { 60, 240, 240 }, { 64, 240, 240 },
-                                                 { 67, 240, 240 }, { 71, 240, 240 } });
-    REQUIRE(piano.selectionSize() == 4);
-    REQUIRE(editor.edits == 1);
+    REQUIRE(notes == std::vector<MidiNoteEvent> { existing });
+    REQUIRE(piano.selectionSize() == 1);
+    REQUIRE(editor.edits == 0);
 
+    // Clicking an empty spot stamps the Major 7th chord at the snapped root
     click(530, 62);
-    REQUIRE(notes.size() == 9);
+    REQUIRE(notes.size() == 5);
     CHECK(notes.back() == MidiNoteEvent { 73, 480, 240 });
-    CHECK(editor.edits == 2);
+    CHECK(piano.selectionSize() == 4);
+    CHECK(editor.edits == 1);
 
+    // Clicking too high for the whole chord rejects cleanly
     click(780, 120);
-    CHECK(notes.size() == 9);
-    CHECK(editor.edits == 2);
+    CHECK(notes.size() == 5);
+    CHECK(editor.edits == 1);
 
     piano.setChordPreset(0);
     click(780, 120);
-    REQUIRE(notes.size() == 10);
+    REQUIRE(notes.size() == 6);
     CHECK(notes.back() == MidiNoteEvent { 120, 720, 240 });
-    CHECK(editor.edits == 3);
+    CHECK(editor.edits == 2);
 }
 
 TEST_CASE("Channel Rack steps are C5 notes and a layered row shows only its note preview")
@@ -700,4 +706,308 @@ TEST_CASE("A scrolled Rack stroke and a step parameter drag each commit one edit
     CHECK(commits == 3);
     CHECK_FALSE(row.hasSequence());
     view.setViewedComponent(nullptr, false);
+}
+
+TEST_CASE("Piano Roll supports Paint, Mute, Scale Lock, Slide/ColorGroup, and Control Lanes")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    const auto left = juce::ModifierKeys::leftButtonModifier;
+
+    // 1. Paint tool drags consecutive notes with Slide & ColorGroup
+    piano.setTool(ui::PianoRollComponent::Tool::paint);
+    piano.setColorGroup(2);
+    piano.setSlideMode(true);
+    const auto p0 = editor.at(0, 60);
+    const auto p1 = editor.at(ticksPerStep, 60);
+    piano.mouseDown(editor.event(p0, p0, left));
+    piano.mouseDrag(editor.event(p1, p0, left, true));
+    piano.mouseUp(editor.event(p1, p0, 0, true));
+    REQUIRE(notes.size() == 2);
+    CHECK(notes[0].colorGroup == 2);
+    CHECK(notes[0].isSlide());
+    CHECK(notes[1].start == ticksPerStep);
+
+    // 2. Mute tool toggles NoteFlags::muted
+    piano.setTool(ui::PianoRollComponent::Tool::mute);
+    piano.mouseDown(editor.event(p0, p0, left));
+    piano.mouseUp(editor.event(p0, p0, 0, false));
+    CHECK(notes[0].isMuted());
+
+    // 3. Scale Lock snaps out-of-scale pitch (C# -> C in C Major)
+    piano.setSlideMode(false);
+    piano.scaleRoot = 0;
+    piano.scaleMask = midiScales[1].mask; // Major
+    piano.setScaleLock(true);
+    piano.setTool(ui::PianoRollComponent::Tool::draw);
+    const auto pCs = editor.at(2 * ticksPerStep, 61);
+    piano.mouseDown(editor.event(pCs, pCs, left));
+    piano.mouseUp(editor.event(pCs, pCs, 0, false));
+    REQUIRE(notes.size() == 3);
+    CHECK(notes[2].noteNumber == 60);
+
+    // 4. Expanded NoteControl lane (modX & finePitch)
+    piano.setNoteControl(ui::PianoRollComponent::NoteControl::modX);
+    piano.changeNoteControl({ ui::PianoRollComponent::keyWidth + 2 * ticksPerStep, 5 }, 100, true);
+    piano.finishNoteControl();
+    CHECK(notes[2].modX > 0.9f);
+
+    piano.setNoteControl(ui::PianoRollComponent::NoteControl::finePitch);
+    piano.changeNoteControl({ ui::PianoRollComponent::keyWidth + 2 * ticksPerStep, 5 }, 100, true);
+    piano.finishNoteControl();
+    CHECK(notes[2].finePitchSemi > 1.0f);
+}
+
+TEST_CASE("Piano Roll algorithmic transforms mutate scores in single commits")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    notes = {
+        { 60, 15, ticksPerBeat, 0.8f },
+        { 64, 20, ticksPerBeat, 0.8f },
+        { 67, 25, ticksPerBeat, 0.8f }
+    };
+    piano.selectAll();
+
+    REQUIRE(piano.applyTransform(ui::PianoRollComponent::Transform::quantize));
+    CHECK(notes[0].start == 0);
+    CHECK(notes[1].start == 0);
+    CHECK(notes[2].start == 0);
+
+    REQUIRE(piano.applyTransform(ui::PianoRollComponent::Transform::strumize));
+    CHECK(notes[0].start < notes[1].start);
+    CHECK(notes[1].start < notes[2].start);
+
+    REQUIRE(piano.applyTransform(ui::PianoRollComponent::Transform::chop));
+    CHECK(notes.size() > 3);
+
+    piano.selectAll();
+    REQUIRE(piano.applyTransform(ui::PianoRollComponent::Transform::legato));
+    CHECK(notes.front().duration > 0);
+    CHECK(editor.edits == 4);
+}
+
+TEST_CASE("Sequencer skips muted and non-sounding Slide notes when spawning voices")
+{
+    Project project;
+    project.bpm = 120;
+    auto sample = std::make_shared<Sample>();
+    sample->sampleRate = 100;
+    sample->audio.setSize(1, 1);
+    sample->audio.setSample(0, 0, 0.5f);
+    project.addChannel("808", {}, sample);
+    project.channels.front().mix.gain = 1.0f;
+
+    auto& notes = project.patterns.front().data.getChannels().front().notes;
+    MidiNoteEvent mutedNote;
+    mutedNote.noteNumber = 72;
+    mutedNote.start = 0;
+    mutedNote.duration = ticksPerStep;
+    mutedNote.flags = static_cast<std::uint16_t>(NoteFlags::muted);
+
+    MidiNoteEvent slideOnly;
+    slideOnly.noteNumber = 84;
+    slideOnly.start = 0;
+    slideOnly.duration = ticksPerStep;
+    slideOnly.flags = static_cast<std::uint16_t>(NoteFlags::slide);
+
+    notes = { mutedNote, slideOnly };
+
+    Sequencer seq;
+    seq.publish(project, 1);
+    seq.togglePlay();
+    juce::AudioBuffer<float> buf(2, 20);
+    seq.render(buf.getArrayOfWritePointers(), 2, 20, 100);
+    CHECK(buf.getMagnitude(0, 0, 20) == 0.0f);
+}
+
+TEST_CASE("Piano Roll arrow shortcuts nudge selected notes by octave, semitone, bar, and beat snap")
+{
+    PianoFixture editor;
+    REQUIRE(editor.pattern.setBars(4));
+    editor.piano.setSize(ui::PianoRollComponent::keyWidth + editor.pattern.length(),
+                         ui::PianoRollComponent::rows * ui::PianoRollComponent::rowHeight);
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    notes = { { 60, ticksPerBar, ticksPerStep, 0.8f }, { 64, ticksPerBar + ticksPerStep, ticksPerStep, 0.8f } };
+    piano.snap = ticksPerBeat; // 1 beat snap
+    piano.selectAll();
+
+    const auto ctrl = juce::ModifierKeys::commandModifier;
+    const auto shift = juce::ModifierKeys::shiftModifier;
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::upKey, ctrl, 0)));
+    CHECK(notes[0].noteNumber == 72);
+    CHECK(notes[1].noteNumber == 76);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::downKey, ctrl, 0)));
+    CHECK(notes[0].noteNumber == 60);
+    CHECK(notes[1].noteNumber == 64);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::upKey, shift, 0)));
+    CHECK(notes[0].noteNumber == 61);
+    CHECK(notes[1].noteNumber == 65);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::downKey, shift, 0)));
+    CHECK(notes[0].noteNumber == 60);
+    CHECK(notes[1].noteNumber == 64);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::rightKey, ctrl, 0)));
+    CHECK(notes[0].start == 2 * ticksPerBar);
+    CHECK(notes[1].start == 2 * ticksPerBar + ticksPerStep);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::leftKey, ctrl, 0)));
+    CHECK(notes[0].start == ticksPerBar);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::rightKey, shift, 0)));
+    CHECK(notes[0].start == ticksPerBar + ticksPerBeat);
+
+    REQUIRE(piano.keyPressed(juce::KeyPress(juce::KeyPress::leftKey, shift, 0)));
+    CHECK(notes[0].start == ticksPerBar);
+}
+
+TEST_CASE("Basic Synth sounds on live keyboard input and Hexion audition auto-releases")
+{
+    Project project;
+    project.bpm = 120;
+    auto toneSample = std::make_shared<Sample>();
+    toneSample->sampleRate = 4000.0;
+    toneSample->audio.setSize(1, 32);
+    for (int i = 0; i < 32; ++i)
+        toneSample->audio.setSample(0, i, 0.5f);
+    const int toneIdx = project.addChannel("Basic Synth", {}, toneSample);
+    project.channels[static_cast<std::size_t>(toneIdx)].instrument.kind = ProcessorKind::tone;
+    project.channels[static_cast<std::size_t>(toneIdx)].mix.gain = 1.0f;
+    const int toneId = project.channels[static_cast<std::size_t>(toneIdx)].id;
+
+    const int hexIdx = project.addChannel("Hexion", {}, {});
+    auto& hexCh = project.channels[static_cast<std::size_t>(hexIdx)];
+    hexCh.instrument.kind = ProcessorKind::hexion;
+    hexCh.instrument.name = "Hexion";
+    hexCh.instrument.hexionPatch = hexion::compile(hexion::Patch {});
+    juce::String hexErr;
+    hexCh.instrument.runtime = plugins::HostedProcessor::create(hexCh.instrument, nullptr, 4000.0, false, hexErr);
+    REQUIRE(hexCh.instrument.runtime);
+    hexCh.mix.gain = 1.0f;
+    const int hexId = hexCh.id;
+
+    Sequencer seq;
+    LiveMidi live;
+    live.setAudioAvailable(true);
+    seq.publish(project, 1);
+
+    // 1. Basic Synth typing keyboard produces sound
+    live.setTarget(toneId);
+    live.submit({ LiveMidiEvent::Kind::note, LiveMidiEvent::keyboard, 1, 60, 60, 100 });
+    juce::AudioBuffer<float> buf(2, 256);
+    seq.render(buf.getArrayOfWritePointers(), 2, 256, 4000.0, &live);
+    CHECK(buf.getMagnitude(0, 0, 256) > 0.01f);
+
+    // Release typing key
+    live.submit({ LiveMidiEvent::Kind::note, LiveMidiEvent::keyboard, 1, 60, 60, 0 });
+    for (int i = 0; i < 4; ++i)
+        seq.render(buf.getArrayOfWritePointers(), 2, 256, 4000.0, &live);
+    CHECK(buf.getMagnitude(0, 0, 256) < 1.0e-4f);
+
+    // 2. Hexion audition sounds initially, then auto-releases after ~240ms + release tail
+    live.preview(hexId, 60, 110);
+    seq.render(buf.getArrayOfWritePointers(), 2, 256, 4000.0, &live);
+    CHECK(buf.getMagnitude(0, 0, 256) > 0.001f);
+
+    // Advance 3 seconds (4000 Hz * 3s = 12000 samples -> ~48 blocks of 256)
+    for (int i = 0; i < 60; ++i)
+        seq.render(buf.getArrayOfWritePointers(), 2, 256, 4000.0, &live);
+    CHECK(buf.getMagnitude(0, 0, 256) < 0.005f);
+}
+
+TEST_CASE("Parameterized Arp, Flip, Legato, and Limit transforms apply custom settings")
+{
+    std::vector<MidiNoteEvent> chord {
+        { 60, 0, ticksPerBeat, 0.8f },
+        { 64, 0, ticksPerBeat, 0.8f },
+        { 67, 0, ticksPerBeat, 0.8f }
+    };
+    transforms::ArpParams arp;
+    arp.direction = transforms::ArpParams::Direction::down;
+    arp.mode = transforms::ArpParams::Mode::chordTones;
+    arp.stepTicks = ticksPerStep;
+    arp.octaveRange = 2;
+    arp.gate = 0.5f;
+    REQUIRE(transforms::arpeggiate(chord, {}, arp, 0, 0xfff, ticksPerBar));
+    REQUIRE(chord.size() == 4);
+    CHECK(chord[0].noteNumber == 79); // highest note (G5) first when Direction::down with 2 octaves
+    CHECK(chord[0].duration == ticksPerStep / 2);
+
+    transforms::FlipParams fp;
+    fp.vertical = false;
+    fp.horizontal = true;
+    const int firstPitch = chord.front().noteNumber;
+    const int lastPitch = chord.back().noteNumber;
+    REQUIRE(transforms::flip(chord, {}, fp, 0, 0xfff, ticksPerBar));
+    CHECK(chord.front().start > chord.back().start);
+    CHECK(chord.front().noteNumber == firstPitch);
+    CHECK(chord.back().noteNumber == lastPitch);
+
+    transforms::LimitParams lp;
+    lp.scaleRoot = 0;
+    lp.scaleMask = midiScales[1].mask; // C Major
+    lp.minPitch = 60;
+    lp.maxPitch = 72;
+    lp.wrapOctaves = true;
+    REQUIRE(transforms::limitToScale(chord, {}, lp));
+    for (const auto& n : chord)
+    {
+        CHECK(n.noteNumber >= 60);
+        CHECK(n.noteNumber <= 72);
+        CHECK(inMidiScale(n.noteNumber, 0, lp.scaleMask));
+    }
+}
+
+TEST_CASE("Duplicating Hexion and Basic Synth channels preserves independent runtimes and renders cleanly")
+{
+    Project project;
+    const int hexIdx = project.addChannel("Hexion", {}, {});
+    auto& hexCh = project.channels[static_cast<std::size_t>(hexIdx)];
+    hexCh.instrument.kind = ProcessorKind::hexion;
+    hexCh.instrument.name = "Hexion";
+    hexCh.instrument.hexionPatch = hexion::compile(hexion::Patch {});
+    juce::String err;
+    hexCh.instrument.runtime = plugins::HostedProcessor::create(hexCh.instrument, nullptr, 4000.0, false, err);
+    REQUIRE(hexCh.instrument.runtime);
+
+    const int toneIdx = project.addChannel("Basic Synth", {}, makeTone());
+    project.channels[static_cast<std::size_t>(toneIdx)].instrument.kind = ProcessorKind::tone;
+
+    // Duplicate Hexion across vector reallocation
+    SamplerChannel hexClone = project.channels[static_cast<std::size_t>(hexIdx)];
+    hexClone.id = 99;
+    hexClone.name = "Hexion (2)";
+    hexClone.instrument.runtime.reset();
+    hexClone.instrument.hexionPatch = std::make_shared<const hexion::Patch>(*hexClone.instrument.hexionPatch);
+    hexClone.instrument.runtime = plugins::HostedProcessor::create(hexClone.instrument, nullptr, 4000.0, false, err);
+    REQUIRE(hexClone.instrument.runtime);
+    const int hexCloneIdx = project.insertChannelAt(hexIdx + 1, std::move(hexClone));
+    REQUIRE(hexCloneIdx == 1);
+
+    // Duplicate Basic Synth across vector reallocation
+    const int currentToneIdx = 2;
+    SamplerChannel toneClone = project.channels[static_cast<std::size_t>(currentToneIdx)];
+    toneClone.id = 100;
+    toneClone.name = "Basic Synth (2)";
+    const int toneCloneIdx = project.insertChannelAt(currentToneIdx + 1, std::move(toneClone));
+    REQUIRE(toneCloneIdx == 3);
+
+    REQUIRE(project.channels.size() == 4);
+    REQUIRE(project.patterns.front().data.getChannels().size() == 4);
+    CHECK(project.channels[0].instrument.runtime != project.channels[1].instrument.runtime);
+    CHECK(project.channels[2].sample != nullptr);
+    CHECK(project.channels[3].sample != nullptr);
+
+    Sequencer seq;
+    seq.publish(project, 1);
+    juce::AudioBuffer<float> buf(2, 64);
+    seq.render(buf.getArrayOfWritePointers(), 2, 64, 4000.0);
+    CHECK(buf.getNumSamples() == 64);
 }

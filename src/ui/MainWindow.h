@@ -290,10 +290,8 @@ private:
                         typingOptions { "Piano input", WorkspaceIconButton::Icon::inputSettings },
                         recordNotes { "Record notes", WorkspaceIconButton::Icon::record },
                         midiMappings { "MIDI mappings", WorkspaceIconButton::Icon::midiLink };
-    juce::TextButton stepEntryButton { "Step entry" }, stepBack { "Back" }, stepForward { "Forward / tie" };
+    juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." };
     juce::TextButton addLane { "+ Lane" }, addInsert { "+ Insert" }, clearMixerSolo { "Clear Solo" }, cancelExport { "Cancel export" };
-    juce::TextButton addInstrumentButton { "+ Instrument" }, moveSequenceButton { "Move sequence..." },
-                     addPianoInstrument { "+ Instrument" }, movePianoSequence { "Move sequence..." };
     juce::TextButton addRackAudio { "Add audio" }, stepParameters { "Step parameters" };
     juce::ComboBox rackFilter, stepParameter, playlistClipFocus;
     juce::TextButton playlistStepMode { "STEP" }, playlistSlideMode { "SLIDE" }, playlistToolsButton { "Tools" };
@@ -310,11 +308,13 @@ private:
     NoteToolButton drawNotes { "Draw", PianoRollComponent::Tool::draw },
                    selectNotes { "Select", PianoRollComponent::Tool::select },
                    splitNotes { "Split", PianoRollComponent::Tool::split };
-    juce::TextButton duplicateNotes { "Duplicate" }, deleteNotes { "Delete" },
-                     velocityPanel { "Velocity" }, notePanPanel { "Note pan" };
+    juce::TextButton pianoNoteMenuButton { "Note" },
+                     pianoViewMenuButton { "View" },
+                     pianoInsertMenuButton { "Insert" },
+                     pianoScoreMenuButton { "Score" };
     juce::Label inspectorTitle, routingTitle, outputStatus, noteSelection;
     juce::Rectangle<int> sidebarBounds, inspectorBounds, footerBounds;
-    juce::ComboBox patternPicker, channelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom, chordPicker;
+    juce::ComboBox patternPicker, channelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom;
     juce::ToggleButton mute { "Mute" };
     juce::Slider bpm, gain, pan, outputVolume;
     juce::Label position, projectTitle, sampleStatus, status;
