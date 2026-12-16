@@ -331,3 +331,46 @@ TEST_CASE("Schema v12 preserves channel colour/icon, mixer bus names, and C5 roo
     CHECK(loaded.buses[2].customName);
     CHECK(loaded == original);
 }
+
+TEST_CASE("ProjectSerializer round-trips extended Piano Roll note properties and flags")
+{
+    const juce::TemporaryFile manifest(".musika");
+    Project original;
+    original.addChannel("Lead", {}, {});
+
+    MidiNoteEvent slideNote;
+    slideNote.noteNumber = 72;
+    slideNote.start = 480;
+    slideNote.duration = 480;
+    slideNote.velocity = 0.92f;
+    slideNote.pan = -0.35f;
+    slideNote.colorGroup = 3;
+    slideNote.release = 0.8f;
+    slideNote.modX = 0.9f;
+    slideNote.modY = 0.25f;
+    slideNote.finePitchSemi = 0.45f;
+    slideNote.flags = static_cast<std::uint16_t>(NoteFlags::slide)
+                    | static_cast<std::uint16_t>(NoteFlags::portamento);
+
+    MidiNoteEvent mutedNote;
+    mutedNote.noteNumber = 60;
+    mutedNote.start = 0;
+    mutedNote.duration = 240;
+    mutedNote.flags = static_cast<std::uint16_t>(NoteFlags::muted);
+
+    original.patterns.front().data.addNote(0, mutedNote);
+    original.patterns.front().data.addNote(0, slideNote);
+
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), original).wasOk());
+
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    const auto& notes = loaded.patterns.front().data.getChannels().front().notes;
+    REQUIRE(notes.size() == 2);
+    CHECK(notes[0] == mutedNote);
+    CHECK(notes[1] == slideNote);
+    CHECK(notes[1].isSlide());
+    CHECK(notes[1].isPortamento());
+    CHECK_FALSE(notes[1].isMuted());
+    CHECK(notes[0].isMuted());
+}

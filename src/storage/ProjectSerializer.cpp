@@ -486,6 +486,12 @@ bool readEvents(const juce::var& item, Pattern& pattern, ChannelData& row, int v
         note.noteNumber = integer(value.getProperty("noteNumber", {}), 0, 127);
         note.velocity = static_cast<float>(number(value.getProperty("velocity", {}), 0.0, 1.0, -1.0));
         note.pan = static_cast<float>(number(value.getProperty("pan", 0.0), -1.0, 1.0, 2.0));
+        note.colorGroup = static_cast<std::uint8_t>(integer(value.getProperty("colorGroup", 0), 0, 15));
+        note.release = static_cast<float>(number(value.getProperty("release", 0.5), 0.0, 1.0, 0.5));
+        note.modX = static_cast<float>(number(value.getProperty("modX", 0.5), 0.0, 1.0, 0.5));
+        note.modY = static_cast<float>(number(value.getProperty("modY", 0.5), 0.0, 1.0, 0.5));
+        note.finePitchSemi = static_cast<float>(number(value.getProperty("finePitchSemi", 0.0), -1.2, 1.2, 0.0));
+        note.flags = static_cast<std::uint16_t>(integer(value.getProperty("flags", 0), 0, 65535));
         if (version >= 2)
         {
             note.start = integer(value.getProperty("start", {}), 0, pattern.length() - 1);
@@ -820,6 +826,18 @@ juce::Result ProjectSerializer::serialiseToMemory(const engine::Project& state, 
                                       { "duration", note.duration }, { "velocity", note.velocity } });
                 if (note.pan != 0.0f)
                     entry.getDynamicObject()->setProperty("pan", note.pan);
+                if (note.colorGroup != 0)
+                    entry.getDynamicObject()->setProperty("colorGroup", static_cast<int>(note.colorGroup));
+                if (note.release != 0.5f)
+                    entry.getDynamicObject()->setProperty("release", note.release);
+                if (note.modX != 0.5f)
+                    entry.getDynamicObject()->setProperty("modX", note.modX);
+                if (note.modY != 0.5f)
+                    entry.getDynamicObject()->setProperty("modY", note.modY);
+                if (note.finePitchSemi != 0.0f)
+                    entry.getDynamicObject()->setProperty("finePitchSemi", note.finePitchSemi);
+                if (note.flags != 0)
+                    entry.getDynamicObject()->setProperty("flags", static_cast<int>(note.flags));
                 notes.add(entry);
             }
             sequences.add(object({ { "channelId", state.channels[i].id }, { "steps", steps }, { "notes", notes } }));

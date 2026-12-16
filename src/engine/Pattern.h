@@ -23,6 +23,14 @@ inline constexpr int legacyStepPitch = 60;
 inline double toBeats(Tick ticks) noexcept { return static_cast<double>(ticks) / ticksPerBeat; }
 inline Tick toTicks(double beats) noexcept { return static_cast<Tick>(std::lround(beats * ticksPerBeat)); }
 
+enum class NoteFlags : std::uint16_t
+{
+    none       = 0,
+    slide      = 1u << 0,
+    portamento = 1u << 1,
+    muted      = 1u << 2
+};
+
 struct MidiNoteEvent
 {
     int noteNumber { 60 };
@@ -30,6 +38,28 @@ struct MidiNoteEvent
     Tick duration { ticksPerStep };
     float velocity { 0.8f };
     float pan {};
+    std::uint8_t colorGroup { 0 };
+    float release { 0.5f };
+    float modX { 0.5f };
+    float modY { 0.5f };
+    float finePitchSemi { 0.0f };
+    std::uint16_t flags { 0 };
+
+    [[nodiscard]] constexpr bool isSlide() const noexcept
+    {
+        return (flags & static_cast<std::uint16_t>(NoteFlags::slide)) != 0;
+    }
+
+    [[nodiscard]] constexpr bool isPortamento() const noexcept
+    {
+        return (flags & static_cast<std::uint16_t>(NoteFlags::portamento)) != 0;
+    }
+
+    [[nodiscard]] constexpr bool isMuted() const noexcept
+    {
+        return (flags & static_cast<std::uint16_t>(NoteFlags::muted)) != 0;
+    }
+
     bool operator==(const MidiNoteEvent&) const = default;
 };
 

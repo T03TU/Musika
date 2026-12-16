@@ -48,8 +48,14 @@ void appendEvents(std::vector<PlaybackEvent>& events, const Pattern& pattern, do
                 events.push_back({ start + toBeats(step * ticksPerStep), index, rackStepPitch });
 
         for (const auto& note : channel.notes)
+        {
+            if (note.isMuted())
+                continue;
             events.push_back({ start + toBeats(note.start), index, note.noteNumber,
-                               note.velocity, toBeats(note.duration), note.pan });
+                               note.velocity, toBeats(note.duration), note.pan,
+                               note.colorGroup, note.release, note.modX, note.modY,
+                               note.finePitchSemi, note.flags });
+        }
     }
 }
 
@@ -371,6 +377,13 @@ struct Sequencer::MixBlock
         double current { 0.0 };
         double target { 0.0 };
     };
+    struct LastGroupPitch
+    {
+        bool valid { false };
+        std::size_t channel {};
+        std::uint8_t colorGroup { 0 };
+        float pitch { 60.0f };
+    };
     std::array<Plane, maxBusCount> left {}, right {};
     std::array<TrackEqualizer, maxBusCount> equalizers;
     std::array<Cursor, maxClips> patterns;
@@ -378,6 +391,7 @@ struct Sequencer::MixBlock
     std::size_t clipFilterCount {};
     std::array<Voice, 128> voices {};
     std::array<MidiVoice, 2048> midiVoices {};
+    std::array<LastGroupPitch, 64> lastGroupPitches {};
     std::array<LiveVoice, 256> liveVoices {};
     std::array<std::array<unsigned short, 128>, maxChannels> liveMidiCounts {};
     std::array<AutomationVoice, maxAutomationVoices> automationVoices {};
@@ -1495,8 +1509,8 @@ bool Sequencer::initSamplerVoice(Voice& out, std::size_t channelIndex, const Pla
     const double loopStart = isTone ? 0.0 : std::clamp(static_cast<double>(s.loopStart) * numSamples, 0.0, static_cast<double>(numSamples - 1));
     const double loopEnd = isTone ? endFrame : std::clamp(static_cast<double>(s.loopEnd) * numSamples, loopStart + 1.0, endFrame);
 
-    const double remaining = durationBeats == 0.0 && !loop ? std::numeric_limits<double>::infinity()
-                                                           : durationBeats - elapsedBeats;
+    const double remaining = durationBeats <= 0.0 ? std::numeric_limits<double>::infinity()
+                                                  : durationBeats - elapsedBeats;
     if ((!loop && position >= endFrame) || remaining <= epsilon)
         return false;
 
@@ -1530,6 +1544,10 @@ bool Sequencer::initSamplerVoice(Voice& out, std::size_t channelIndex, const Pla
     out.sampleRate = sampleRate;
     out.noteOnPitchRatio = std::exp2(pitchSemis / 12.0);
     out.notePitch = pitch;
+    out.currentPitchSemi = static_cast<float>(pitch);
+    out.currentPan = clampedPan;
+    out.currentModX = 0.5f;
+    out.currentModY = 0.5f;
     return true;
 }
 
@@ -1577,8 +1595,76 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
     auto& voices = clipMix->voices;
     auto& midiVoices = clipMix->midiVoices;
     auto& liveMidiCounts = clipMix->liveMidiCounts;
+    if (event.isMuted())
+        return;
     const auto& channel = current->channels[event.channel];
     const auto noteDuration = event.duration == 0.0 ? 0.25 : event.duration;
+    const double hostBpm = current->workingBpm > 0.0 ? current->workingBpm : current->bpm;
+
+    auto findOrAddLastPitch = [&](std::size_t ch, std::uint8_t grp) -> MixBlock::LastGroupPitch&
+    {
+        for (auto& lp : clipMix->lastGroupPitches)
+            if (lp.valid && lp.channel == ch && lp.colorGroup == grp)
+                return lp;
+        for (auto& lp : clipMix->lastGroupPitches)
+            if (!lp.valid)
+                return lp;
+        return clipMix->lastGroupPitches.front();
+    };
+
+    if (event.isSlide())
+    {
+        const double safeBpm = hostBpm > 0.0 ? hostBpm : 120.0;
+        const double slideDurSec = std::max(0.005, noteDuration * 60.0 / safeBpm);
+        if (channel.instrument.kind == ProcessorKind::hexion)
+        {
+            if (auto* processor = channel.instrument.runtime.get())
+                processor->slide(event.pitch, event.finePitchSemi, event.pan, event.modX, event.modY,
+                                 event.colorGroup, slideDurSec, frame);
+            return;
+        }
+        if (channel.instrument.kind == ProcessorKind::vst3)
+        {
+            if (auto* processor = channel.instrument.runtime.get())
+            {
+                const auto& lp = findOrAddLastPitch(event.channel, event.colorGroup);
+                const float base = lp.valid ? lp.pitch : static_cast<float>(event.pitch);
+                const float bendSemi = (static_cast<float>(event.pitch) + event.finePitchSemi) - base;
+                processor->pitchBend(static_cast<int>(event.colorGroup) + 1, bendSemi, frame);
+            }
+            return;
+        }
+        const double totalSamp = std::max(1.0, slideDurSec * sampleRate);
+        const double elapsedSamp = std::max(0.0, (elapsedBeats * 60.0 / safeBpm) * sampleRate);
+        const float targetP = static_cast<float>(event.pitch) + event.finePitchSemi;
+        for (std::size_t i = 0; i < activeVoices; ++i)
+        {
+            auto& v = voices[i];
+            if (v.channel == event.channel && v.colorGroup == event.colorGroup && !v.released)
+            {
+                v.slideActive = true;
+                v.slideStartPitch = v.currentPitchSemi;
+                v.slideTargetPitch = targetP;
+                v.slideStartPan = v.currentPan;
+                v.slideTargetPan = event.pan;
+                v.slideStartModX = v.currentModX;
+                v.slideTargetModX = event.modX;
+                v.slideStartModY = v.currentModY;
+                v.slideTargetModY = event.modY;
+                v.slideElapsedSamples = elapsedSamp;
+                v.slideTotalSamples = totalSamp;
+            }
+        }
+        return;
+    }
+
+    auto& lastPitch = findOrAddLastPitch(event.channel, event.colorGroup);
+    const bool hadPrevPitch = lastPitch.valid && lastPitch.channel == event.channel && lastPitch.colorGroup == event.colorGroup;
+    const float prevPitch = hadPrevPitch ? lastPitch.pitch : (static_cast<float>(event.pitch) + event.finePitchSemi);
+    lastPitch.valid = true;
+    lastPitch.channel = event.channel;
+    lastPitch.colorGroup = event.colorGroup;
+    lastPitch.pitch = static_cast<float>(event.pitch) + event.finePitchSemi;
     if (channel.instrument.kind == ProcessorKind::automation)
     {
         const int autoIdx = event.channel < current->channelToAutoIdx.size() ? current->channelToAutoIdx[event.channel] : -1;
@@ -1609,9 +1695,11 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
             && noteDuration > elapsedBeats && midiVoiceCount < midiVoices.size())
         {
             const auto token = nextHexionNote();
-            processor->note(event.pitch, event.velocity, frame, token, event.pan, elapsedBeats);
+            processor->note(event.pitch, event.velocity, frame, token, event.pan, elapsedBeats,
+                            static_cast<int>(event.colorGroup) + 1, event.modX, event.modY, event.release,
+                            event.finePitchSemi, event.isPortamento() && hadPrevPitch, prevPitch);
             midiVoices[midiVoiceCount++] = {
-                event.channel, event.pitch, noteDuration - elapsedBeats, token, event.velocity, event.pan, noteDuration
+                event.channel, event.pitch, noteDuration - elapsedBeats, token, event.velocity, event.pan, noteDuration, event.colorGroup
             };
         }
         return;
@@ -1621,30 +1709,58 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         auto* processor = channel.instrument.runtime.get();
         if (!processor || event.velocity <= 0.0f || noteDuration <= elapsedBeats)
             return;
+        const int midiCh = static_cast<int>(event.colorGroup) + 1;
         for (std::size_t i = 0; i < midiVoiceCount; ++i)
-            if (midiVoices[i].channel == event.channel && midiVoices[i].pitch == event.pitch)
+            if (midiVoices[i].channel == event.channel && midiVoices[i].pitch == event.pitch
+                && midiVoices[i].colorGroup == event.colorGroup)
             {
                 if (liveMidiCounts[event.channel][static_cast<std::size_t>(event.pitch)] == 0)
-                    processor->note(event.pitch, 0.0f, frame);
+                    processor->note(event.pitch, 0.0f, frame, 0, 0.0f, 0.0, midiCh);
                 midiVoices[i] = midiVoices[--midiVoiceCount];
                 break;
             }
         if (midiVoiceCount < midiVoices.size())
         {
             if (liveMidiCounts[event.channel][static_cast<std::size_t>(event.pitch)] == 0)
-                processor->note(event.pitch, event.velocity, frame);
-            midiVoices[midiVoiceCount++] = { event.channel, event.pitch, noteDuration - elapsedBeats };
+                processor->note(event.pitch, event.velocity, frame, 0, 0.0f, 0.0, midiCh);
+            midiVoices[midiVoiceCount++] = { event.channel, event.pitch, noteDuration - elapsedBeats, 0,
+                                             event.velocity, event.pan, noteDuration, event.colorGroup };
         }
         return;
     }
 
     const auto& workingChannel = current->workingChannels[event.channel];
-    const double hostBpm = current->workingBpm > 0.0 ? current->workingBpm : current->bpm;
+    const double voiceDuration = (event.duration == 0.0 && workingChannel.instrument.kind != ProcessorKind::tone)
+        ? 0.0 : noteDuration;
     Voice nextVoiceCandidate;
     if (!initSamplerVoice(nextVoiceCandidate, event.channel, workingChannel, event.pitch, event.velocity,
-                          event.pan, event.duration == 0.0 ? 0.0 : noteDuration, elapsedBeats,
+                          event.pan, voiceDuration, elapsedBeats,
                           sampleRate, 0.0f, hostBpm))
         return;
+
+    nextVoiceCandidate.colorGroup = event.colorGroup;
+    nextVoiceCandidate.finePitchSemi = event.finePitchSemi;
+    const float targetPitchSemi = static_cast<float>(event.pitch) + event.finePitchSemi;
+    nextVoiceCandidate.currentPitchSemi = targetPitchSemi;
+    nextVoiceCandidate.currentPan = std::clamp(event.pan, -1.0f, 1.0f);
+    nextVoiceCandidate.currentModX = event.modX;
+    nextVoiceCandidate.currentModY = event.modY;
+    nextVoiceCandidate.noteRelease = event.release;
+    if (event.isPortamento() && hadPrevPitch && std::abs(prevPitch - targetPitchSemi) > 1.0e-4f)
+    {
+        nextVoiceCandidate.slideActive = true;
+        nextVoiceCandidate.slideStartPitch = prevPitch;
+        nextVoiceCandidate.slideTargetPitch = targetPitchSemi;
+        nextVoiceCandidate.currentPitchSemi = prevPitch;
+        nextVoiceCandidate.slideStartPan = nextVoiceCandidate.currentPan;
+        nextVoiceCandidate.slideTargetPan = nextVoiceCandidate.currentPan;
+        nextVoiceCandidate.slideStartModX = event.modX;
+        nextVoiceCandidate.slideTargetModX = event.modX;
+        nextVoiceCandidate.slideStartModY = event.modY;
+        nextVoiceCandidate.slideTargetModY = event.modY;
+        nextVoiceCandidate.slideElapsedSamples = 0.0;
+        nextVoiceCandidate.slideTotalSamples = std::max(1.0, 0.055 * sampleRate);
+    }
 
     if (nextVoiceCandidate.isSampler)
         applySamplerChoke(event.channel, workingChannel.sampler.misc.cutGroup,
@@ -1793,6 +1909,7 @@ void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexce
     }
     slot->note = event;
     slot->channel = channel;
+    slot->auditionRemainingSeconds = event.source == LiveMidiEvent::audition ? 0.24 : 0.0;
     liveTailSeconds = 2.0;
 }
 
@@ -1857,7 +1974,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                             || voice.sample.sample != next->channels[voice.channel].sample.get()))
                     {
                         if (voice.note.source != 0 && voice.sample.sample == nullptr && voice.token == 0)
-                            --liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.note.pitch)];
+                        {
+                            auto& cnt = liveMidiCounts[voice.channel][static_cast<std::size_t>(voice.note.pitch)];
+                            if (cnt > 0)
+                                --cnt;
+                        }
                         voice = {};
                     }
             if (current == nullptr || current->mixerGeneration != next->mixerGeneration)
@@ -2086,7 +2207,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         const auto blockBeat = beat;
         const auto sendPanic = std::exchange(panicMidi, false);
         if (sendPanic)
+        {
             midiVoiceCount = 0;
+            for (auto& lp : clipMix->lastGroupPitches)
+                lp.valid = false;
+        }
         if (current)
             for (std::size_t index = 0; index < current->channels.size(); ++index)
                 if (const auto& runtime = current->channels[index].instrument.runtime; runtime && runtime->beginMidi(sendPanic))
@@ -2125,6 +2250,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         live->record(event, take, std::max(recordingStart, eventBeat));
                     }
                     handleLive(event, sampleRate);
+                }
+            const double blockSeconds = static_cast<double>(count) / sampleRate;
+            for (auto& lv : liveVoices)
+                if (lv.note.source == LiveMidiEvent::audition)
+                {
+                    lv.auditionRemainingSeconds -= blockSeconds;
+                    if (lv.auditionRemainingSeconds <= 0.0)
+                        releaseLive(lv);
                 }
             const auto held = std::any_of(liveVoices.begin(), liveVoices.end(),
                 [](const auto& voice) { return voice.note.source != 0; });
@@ -2504,10 +2637,33 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 : voice.increment;
             voice.baseIncrement = currentInc;
             voice.increment = currentInc;
+            if (voice.slideActive)
+            {
+                voice.slideElapsedSamples += 1.0;
+                const float alpha = static_cast<float>(std::clamp(voice.slideElapsedSamples / std::max(1.0, voice.slideTotalSamples), 0.0, 1.0));
+                voice.currentPitchSemi = voice.slideStartPitch + (voice.slideTargetPitch - voice.slideStartPitch) * alpha;
+                voice.currentPan = voice.slideStartPan + (voice.slideTargetPan - voice.slideStartPan) * alpha;
+                voice.currentModX = voice.slideStartModX + (voice.slideTargetModX - voice.slideStartModX) * alpha;
+                voice.currentModY = voice.slideStartModY + (voice.slideTargetModY - voice.slideStartModY) * alpha;
+                if (voice.slideElapsedSamples >= voice.slideTotalSamples)
+                {
+                    voice.currentPitchSemi = voice.slideTargetPitch;
+                    voice.currentPan = voice.slideTargetPan;
+                    voice.currentModX = voice.slideTargetModX;
+                    voice.currentModY = voice.slideTargetModY;
+                    voice.slideActive = false;
+                }
+            }
+
             float envVol = 1.0f;
-            float envPanOffset = 0.0f;
-            float modXOffset = 0.0f;
-            float modYOffset = 0.0f;
+            float envPanOffset = (voice.slideActive || (voice.currentPan != voice.slideStartPan && voice.slideTotalSamples > 1.0))
+                ? (voice.currentPan - voice.slideStartPan) : 0.0f;
+            float modXOffset = voice.currentModX - 0.5f;
+            float modYOffset = voice.currentModY - 0.5f;
+
+            const double perNotePitchSemi = static_cast<double>(voice.currentPitchSemi) - static_cast<double>(voice.notePitch);
+            if (std::abs(perNotePitchSemi) > 1.0e-4)
+                currentInc *= std::exp2(perNotePitchSemi / 12.0);
             const bool useArt = voice.isSampler && s.hasInstrumentArticulation();
             if (useArt)
             {

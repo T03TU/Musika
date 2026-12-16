@@ -52,7 +52,13 @@ public:
     void setAutomatedParameter(int paramIndex, float normalizedValue) noexcept;
 
     bool beginMidi(bool panic);
-    void note(int pitch, float velocity, int frame, std::uint32_t id = 0, float pan = 0, double elapsedBeats = 0);
+    void note(int pitch, float velocity, int frame, std::uint32_t id = 0, float pan = 0,
+              double elapsedBeats = 0, int midiChannel = 1,
+              float modX = 0.5f, float modY = 0.5f, float release = 0.5f,
+              float finePitchSemi = 0.0f, bool isPortamento = false, float portaFromPitch = 60.0f);
+    void slide(int pitch, float finePitchSemi, float pan, float modX, float modY,
+               std::uint8_t colorGroup, double durationSec, int frame = 0);
+    void pitchBend(int midiChannel, float semitones, int frame = 0);
     bool hasHexionTail() const noexcept { return hexionActive.load(std::memory_order_relaxed); }
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;

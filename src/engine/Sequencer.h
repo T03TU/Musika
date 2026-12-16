@@ -47,6 +47,25 @@ struct PlaybackEvent
     float velocity { 1.0f };
     double duration {};
     float pan {};
+    std::uint8_t colorGroup { 0 };
+    float release { 0.5f };
+    float modX { 0.5f };
+    float modY { 0.5f };
+    float finePitchSemi { 0.0f };
+    std::uint16_t flags { 0 };
+
+    [[nodiscard]] constexpr bool isSlide() const noexcept
+    {
+        return (flags & static_cast<std::uint16_t>(NoteFlags::slide)) != 0;
+    }
+    [[nodiscard]] constexpr bool isPortamento() const noexcept
+    {
+        return (flags & static_cast<std::uint16_t>(NoteFlags::portamento)) != 0;
+    }
+    [[nodiscard]] constexpr bool isMuted() const noexcept
+    {
+        return (flags & static_cast<std::uint16_t>(NoteFlags::muted)) != 0;
+    }
 };
 
 struct PlaybackChannel
@@ -271,6 +290,24 @@ private:
         double sampleRate { 44100.0 };
         double noteOnPitchRatio { 1.0 };
         int notePitch { 60 };
+        std::uint8_t colorGroup { 0 };
+        float finePitchSemi { 0.0f };
+        float currentPitchSemi { 60.0f };
+        float currentPan { 0.0f };
+        float currentModX { 0.5f };
+        float currentModY { 0.5f };
+        float noteRelease { 0.5f };
+        bool slideActive { false };
+        float slideStartPitch { 60.0f };
+        float slideTargetPitch { 60.0f };
+        float slideStartPan { 0.0f };
+        float slideTargetPan { 0.0f };
+        float slideStartModX { 0.5f };
+        float slideTargetModX { 0.5f };
+        float slideStartModY { 0.5f };
+        float slideTargetModY { 0.5f };
+        double slideElapsedSamples { 0.0 };
+        double slideTotalSamples { 1.0 };
         std::array<double, 2> svfIc1 {}, svfIc2 {};
     };
     struct MidiVoice
@@ -281,6 +318,7 @@ private:
         std::uint32_t token {};
         float velocity {}, pan {};
         double duration {};
+        std::uint8_t colorGroup { 0 };
     };
     struct LiveVoice
     {
@@ -288,6 +326,7 @@ private:
         Voice sample;
         std::size_t channel {};
         double releaseSeconds {};
+        double auditionRemainingSeconds {};
         std::uint32_t token {};
     };
     struct MetronomeVoice

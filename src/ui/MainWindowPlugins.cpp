@@ -1318,10 +1318,10 @@ void MainContentComponent::duplicateChannelById(int channelId)
         return;
 
     capturePluginState();
-    const auto& src = project.channels[static_cast<std::size_t>(idx)];
-    SamplerChannel clone = src;
+    const juce::String srcName = project.channels[static_cast<std::size_t>(idx)].name;
+    SamplerChannel clone = project.channels[static_cast<std::size_t>(idx)];
     clone.id = nextId(project.channels);
-    clone.name = (src.name.substring(0, 75) + " (2)").substring(0, 80);
+    clone.name = (srcName.substring(0, 75) + " (2)").substring(0, 80);
     clone.diskStream.reset();
     if (clone.automation)
         clone.automation->targets.clear();
@@ -1334,8 +1334,15 @@ void MainContentComponent::duplicateChannelById(int channelId)
     else if (clone.instrument.kind == ProcessorKind::hexion)
     {
         clone.instrument.runtime.reset();
+        clone.instrument.hexionPatch = clone.instrument.hexionPatch
+            ? std::make_shared<const hexion::Patch>(*clone.instrument.hexionPatch)
+            : hexion::compile(hexion::Patch {});
         if (!loadProcessor(clone.instrument))
             return;
+    }
+    else if (clone.instrument.kind == ProcessorKind::tone && !clone.sample)
+    {
+        clone.sample = makeTone();
     }
 
     const int newIdx = project.insertChannelAt(idx + 1, std::move(clone));
@@ -1351,7 +1358,7 @@ void MainContentComponent::duplicateChannelById(int channelId)
     mixer.refresh();
     publishEdit();
     revealRackRow(rack.instrumentRowY(newIdx));
-    setStatus("Duplicated " + src.name + ".");
+    setStatus("Duplicated " + srcName + ".");
 }
 
 void MainContentComponent::replaceChannelById(int channelId, const juce::String& payload)
