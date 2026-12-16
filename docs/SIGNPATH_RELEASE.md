@@ -49,7 +49,7 @@ In GitHub under **Settings → Secrets and variables → Actions**:
 ## 3. Running a release or dry run
 
 - **Dry-run without SignPath:** Go to **Actions → Build and Sign Windows Installer → Run workflow**, set `sign_with_signpath` to `false`, and run. This validates the Release build, `MusikaTests`, and unsigned NSIS packaging in CI.
-- **Release tag publishing (`v*`):** Update `project(Musika VERSION X.Y.Z LANGUAGES CXX)` in [`CMakeLists.txt`](../CMakeLists.txt), update [`CHANGELOG.md`](../CHANGELOG.md), commit, and push tag `vX.Y.Z` (e.g., `v0.6.0`). If SignPath secrets are configured, the workflow signs `Musika.exe`, `Uninstall.exe`, and `Musika-<version>-Windows-x64-Setup.exe` (approve the two signing requests in SignPath if manual approval is enabled) before publishing; if SignPath secrets are not yet configured, it logs a warning and publishes the unsigned installer, `.sha256` checksum, and release notes extracted from `CHANGELOG.md`.
+- **Release tag publishing (`v*`):** Update `project(Musika VERSION X.Y.Z LANGUAGES CXX)` in [`CMakeLists.txt`](../CMakeLists.txt), update [`CHANGELOG.md`](../CHANGELOG.md), commit, and push tag `vX.Y.Z` (e.g., `v0.8.0`). If SignPath secrets are configured, the workflow signs `Musika.exe`, `Uninstall.exe`, and `Musika-<version>-Windows-x64-Setup.exe` (approve the two signing requests in SignPath if manual approval is enabled) before publishing; if SignPath secrets are not yet configured, it logs a warning and publishes the unsigned installer, `.sha256` checksum, and release notes extracted from `CHANGELOG.md`.
 
 ## 4. Clearing SmartScreen quickly on brand-new releases
 

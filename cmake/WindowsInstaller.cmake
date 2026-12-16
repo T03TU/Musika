@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 MusikaAudio
+
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_VS_PLATFORM_NAME STREQUAL "x64")
     message(FATAL_ERROR "The Musika installer requires a Visual Studio x64 build.")
 endif()

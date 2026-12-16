@@ -1,3 +1,6 @@
+; SPDX-License-Identifier: AGPL-3.0-or-later
+; Copyright (C) 2026 MusikaAudio
+
 Unicode true
 RequestExecutionLevel user
 
@@ -41,7 +44,7 @@ VIAddVersionKey "CompanyName" "MusikaAudio"
 VIAddVersionKey "FileDescription" "Musika Setup"
 VIAddVersionKey "FileVersion" "${MUSIKA_VERSION}"
 VIAddVersionKey "ProductVersion" "${MUSIKA_VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 MusikaAudio (GNU AGPL-3.0)"
+VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 MusikaAudio (GNU AGPL-3.0-or-later)"
 
 !define MUI_ICON "${MUSIKA_ICON}"
 !define MUI_UNICON "${MUSIKA_ICON}"

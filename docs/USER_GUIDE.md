@@ -1,6 +1,6 @@
 # Musika user guide
 
-Musika uses a custom theme-synced title bar with a top accent bar, theme-aware logo, project title, a **Ribbon Display Mode** button, and vector window controls. Below it, a two-row modular ribbon groups **Project**, **Transport**, **Metronome**, **Tempo**, **Monitor**, **Settings**, **Editors**, and **Workspace** into draggable cards.
+Musika uses a custom theme-synced title bar with a top accent bar, theme-aware logo, project title, a **Ribbon Display Mode** button, and vector window controls. Below it, a two-row modular ribbon groups **Project**, **Pattern**, **Transport**, **Metronome**, **Tempo**, **Input**, **Monitor**, **Settings**, **Editors**, and **Workspace** into draggable cards.
 
 Use the **Editors** buttons in the ribbon to open or focus an editor. The default shortcuts are **F5** for Playlist, **F6** for Channel Rack, **F7** for Piano Roll, and **F9** for Mixer. Drag a pane by its title bar and release it on a highlighted edge to dock it. Release it elsewhere to float it inside the workspace. Drag a divider or a floating pane's lower-right grip to resize. The pane menu also offers docking, floating, and closing. Use **Workspace > Reset layout** to restore the Playlist and docked Mixer.
 

@@ -14,20 +14,22 @@ Musika's workspace chrome (`WorkspaceTheme`, `MainWindow`, `TopRibbonComponent`,
 
 ## Modular Draggable Ribbon (`TopRibbonComponent`)
 
-The top ribbon organizes transport, project, monitor, editor, and workspace controls into 8 independent `SectionFrame` cards across two rows (`Row 0` base height `56 px`, `Row 1` base height `43 px`, plus `14 px` per row when `showSectionHeaders` is enabled).
+The top ribbon organizes transport, pattern, input, project, monitor, editor, and workspace controls into 10 independent `SectionFrame` cards across two rows (`Row 0` base height `56 px`, `Row 1` base height `43 px`, plus `14 px` per row when `showSectionHeaders` is enabled).
 
 ### Ribbon Sections (`RibbonSectionId`)
 
 | ID (`key`) | Default Name | Default Row | Default Order | Width (`min / pref`, flex) | Controls |
 | --- | --- | --- | --- | --- | --- |
-| `project` | `Project` | `0` (Top) | `0` | `130 / 190`, flexible | **File** menu, project title |
-| `transport` | `Transport` | `0` (Top) | `1` | `228 / 256`, fixed | **Play**, **Stop**, **Record audio**, **Output volume**, **Pattern/Song** mode |
-| `metronome` | `Metronome` | `0` (Top) | `2` | `76 / 86`, fixed | **Metronome**, **Precount** |
-| `tempo` | `Tempo` | `0` (Top) | `3` | `186 / 206`, fixed | **BPM**, **Tap tempo**, **Position** readout |
-| `monitor` | `Monitor` | `0` (Top) | `4` | `148 / 210`, flexible | `AudioMonitorComponent` (waveform & stereo meters) |
-| `settings` | `Settings` | `1` (Bottom) | `0` | `76 / 86`, fixed | **Audio**, **Settings** |
-| `editors` | `Editors` | `1` (Bottom) | `1` | `310 / 396`, flexible | **Playlist**, **Channel Rack**, **Piano Roll**, **Mixer** |
-| `workspace` | `Workspace` | `1` (Bottom) | `2` | `280 / 356`, flexible | **Workspace** menu, **Channel** toggle, **Library** toggle, **Maximise** |
+| `project` | `Project` | `0` (Top) | `0` | `120 / 165`, flexible | **File** menu, project title |
+| `pattern` | `Pattern` | `0` (Top) | `1` | `290 / 396`, fixed | **Pattern** picker, **New**, **Duplicate**, **Rename**, **Bars** |
+| `transport` | `Transport` | `0` (Top) | `2` | `228 / 256`, fixed | **Play**, **Stop**, **Record audio**, **Output volume**, **Pattern/Song** mode |
+| `metronome` | `Metronome` | `0` (Top) | `3` | `76 / 86`, fixed | **Metronome**, **Precount** |
+| `tempo` | `Tempo` | `0` (Top) | `4` | `186 / 206`, fixed | **BPM**, **Tap tempo**, **Position** readout |
+| `input` | `Input` | `1` (Bottom) | `0` | `112 / 122`, fixed | **Typing piano**, **Piano input**, **Record notes** |
+| `settings` | `Settings` | `1` (Bottom) | `1` | `76 / 86`, fixed | **Audio**, **Settings** |
+| `editors` | `Editors` | `1` (Bottom) | `2` | `310 / 396`, flexible | **Playlist**, **Channel Rack**, **Piano Roll**, **Mixer** |
+| `monitor` | `Monitor` | `1` (Bottom) | `3` | `148 / 210`, flexible | `AudioMonitorComponent` (waveform & stereo meters) |
+| `workspace` | `Workspace` | `1` (Bottom) | `4` | `280 / 356`, flexible | **Workspace** menu, **Channel** toggle, **Library** toggle, **Maximise** |
 
 ### Layout, Drag-and-Drop & Context Menu
 
@@ -38,7 +40,7 @@ The top ribbon organizes transport, project, monitor, editor, and workspace cont
   - **Hide section** — hides the section from the ribbon (re-enable in **Settings → Workspace**).
   - **Move to Top Row** / **Move to Bottom Row** — moves the section to the end of the opposite row.
   - **Show Section Headers** — toggles the `14 px` uppercase section title bars globally.
-  - **Reset Ribbon Layout** — restores all 8 sections to default rows, order, visibility, and names.
+  - **Reset Ribbon Layout** — restores all 10 sections to default rows, order, visibility, and names.
 
 ### Display Modes (`RibbonDisplayMode`) & Density (`RibbonDensity`)
 
@@ -104,20 +106,22 @@ Workspace appearance and ribbon layout persist in `workspace.xml` alongside `lib
 
 ```xml
 <workspace theme="0" accent="#71e1c0" ...>
-  <ThemeOverrides contrast="1.0" cornerRadius="6.0" accent="#71e1c0"
+  <themeOverrides contrast="1.0" cornerRadius="6.0" accent="#71e1c0"
                   background="#101419" panel="#191f27" audio="#8ebdf7"/>
   <ribbon showSectionHeaders="1" monitorMode="combined" displayMode="alwaysVisible" density="default">
     <Section id="project" row="0" order="0" visible="1"/>
-    <Section id="transport" row="0" order="1" visible="1"/>
-    <Section id="metronome" row="0" order="2" visible="1"/>
-    <Section id="tempo" row="0" order="3" visible="1"/>
-    <Section id="monitor" row="0" order="4" visible="1"/>
-    <Section id="settings" row="1" order="0" visible="1"/>
-    <Section id="editors" row="1" order="1" visible="1"/>
-    <Section id="workspace" row="1" order="2" visible="1"/>
+    <Section id="pattern" row="0" order="1" visible="1"/>
+    <Section id="transport" row="0" order="2" visible="1"/>
+    <Section id="metronome" row="0" order="3" visible="1"/>
+    <Section id="tempo" row="0" order="4" visible="1"/>
+    <Section id="input" row="1" order="0" visible="1"/>
+    <Section id="monitor" row="1" order="3" visible="1"/>
+    <Section id="settings" row="1" order="1" visible="1"/>
+    <Section id="editors" row="1" order="2" visible="1"/>
+    <Section id="workspace" row="1" order="4" visible="1"/>
   </ribbon>
 </workspace>
 ```
 
-- **Legacy Accent Fallback**: `saveWorkspaceSettings()` continues to write the top-level `accent` attribute when an accent override is active, and `ThemeOverrides::fromXml()` falls back to that legacy `accent` attribute if no `<ThemeOverrides>` child or `accent` override is present.
+- **Legacy Accent Fallback**: `saveWorkspaceSettings()` continues to write the top-level `accent` attribute when an accent override is active, and `ThemeOverrides::fromXml()` falls back to that legacy `accent` attribute if no `<themeOverrides>` child or `accent` override is present.
 - **Sanitisation**: Out-of-range `theme`, `contrast` (`0.5..1.5`), `cornerRadius` (`0..14`), invalid hex strings, or duplicate/out-of-range ribbon `row`/`order` values are clamped and normalised without throwing.
