@@ -13,6 +13,16 @@
 - Expanded **Settings → Workspace** (`WorkspaceSettingsPanel`) inside a scrollable viewport with theme override controls and per-section ribbon customization (visibility, custom naming, row assignment, and ordering) persisted under `<themeOverrides>` and `<ribbon>` in `workspace.xml` with backwards-compatible fallback, and fixed `FileSettingsPanel` to inherit the live `WorkspaceTheme` across all tabs.
 - Added [WORKSPACE_UI_SPEC.md](docs/WORKSPACE_UI_SPEC.md), updated [USER_GUIDE.md](docs/USER_GUIDE.md) and [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md), and added Catch2 unit tests in [WorkspaceTests.cpp](tests/WorkspaceTests.cpp).
 
+### Piano Roll Upgrade, Algorithmic Score Tools & Stability Fixes
+
+- Extended `MidiNoteEvent` (`src/engine/Pattern.h`) with `NoteFlags` (`slide`, `portamento`, `muted`), 16 **Color Groups** (`colorGroup`), and per-note `release`, `modX`, `modY`, and `finePitchSemi` attributes with optional, backward-compatible `ProjectSerializer` JSON persistence.
+- Compacted the **Piano Roll** toolbar (`Pane::piano`) into `Draw`, `Select`, `Split`, `Snap`, `Zoom`, selection count, and four grouped dropdown menus (**Note**, **View**, **Insert**, **Score**); added `Paint`, `Drum Paint`, `Mute`, `Scrub`, and `Zoom` tools, vertical slice-line splitting, **Ghost Channels** (`Ctrl+Alt+Click` channel switching), **Scale Lock**, Slide triangles and dashed Bézier trajectory curves, piano-key audition, and a double-click **Note Properties** popover.
+- Expanded `PianoNoteLane` from 2 modes to 6 (`Velocity`, `Note Pan`, `Release`, `Mod X`, `Mod Y`, `Fine Pitch`) with color-group-matched lollipop stems and formatted gutter readouts.
+- Added parameterized algorithmic score transformers (`src/engine/PianoRollTransforms.h`) with live-preview `CallOutBox` parameter dialogs (`src/ui/PianoRollTransformDialog.h`, **Reset** / **Cancel** auto-revert / single-undo **Apply**) for **Quick Quantize**, **Arpeggiator**, **Strumizer**, **Chopper**, **Randomizer**, **Flip**, **Legato**, and **Limit to Scale**, plus keyboard note-nudging shortcuts (`Ctrl+Up/Down` ±1 octave, `Shift+Up/Down` ±1 semitone, `Ctrl+Left/Right` ±1 bar, `Shift+Left/Right` ±current snap).
+- Implemented per-voice Color-Group-isolated **Slide** and **Portamento** interpolation across Sampler, Basic Synth, and **Hexion** (`HostedProcessor::slide()`), and routed Color Groups `1–16` to VST3 MIDI Channels `1–16` with `HostedProcessor::pitchBend()`.
+- Fixed **Hexion** / VST3 stuck audition notes via `0.24 s` auto-release on `LiveMidiEvent::audition` voices in `Sequencer`, fixed **Basic Synth** live typing-keyboard silence in `initSamplerVoice()`, restricted chord stamping to empty grid spots so clicking/resizing/splitting existing notes never stamps chords, and fixed a use-after-free crash in `MainContentComponent::duplicateChannelById()` when duplicating Hexion, Basic Synth, or VST3 channels across `project.channels` reallocations.
+- Added [PIANO_ROLL_SPEC.md](docs/PIANO_ROLL_SPEC.md), updated [README.md](README.md), [USER_GUIDE.md](docs/USER_GUIDE.md), and [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md), and expanded Catch2 coverage in [ProjectSerializerTests.cpp](tests/ProjectSerializerTests.cpp) and [PianoRollComponentTests.cpp](tests/PianoRollComponentTests.cpp).
+
 ## 0.7.0
 
 ### File Settings, Autosave & Backups
