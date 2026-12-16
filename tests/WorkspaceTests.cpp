@@ -1,8 +1,13 @@
 #include "ui/Workspace.h"
 #include "ui/WorkspaceIconButton.h"
+#include "ui/WorkspaceTheme.h"
+#include "ui/TopRibbonComponent.h"
+#include "ui/AudioMonitorComponent.h"
+#include "engine/AudioEngine.h"
 #include "ui/FileSettingsPanel.h"
 #include "ui/MixerComponent.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 using musika::ui::Pane;
 using musika::ui::Workspace;
@@ -367,4 +372,142 @@ TEST_CASE("FileSettingsPanel adds, compacts, and removes extra browser folders",
     CHECK_FALSE(panel.getAddSearchFolderButton().isEnabled());
 
     tempRoot.deleteRecursively();
+}
+
+TEST_CASE("WorkspaceTheme presets and ThemeOverrides round-trip cleanly")
+{
+    using namespace musika::ui;
+    using namespace musika::ui::workspace;
+
+    CHECK(names.size() == 9);
+    CHECK(palettes.size() == 9);
+    CHECK(juce::String(names[3]) == "FL Carbon");
+    CHECK(juce::String(names[8]) == "Daylight Studio");
+
+    ThemeOverrides overrides;
+    overrides.accent = juce::Colour(0xffff8c2e);
+    overrides.background = juce::Colour(0xff111317);
+    overrides.contrast = 1.2f;
+    overrides.cornerRadius = 9.0f;
+    overrides.sanitise();
+
+    const auto xml = overrides.toXml();
+    REQUIRE(xml != nullptr);
+    const auto restored = ThemeOverrides::fromXml(xml.get());
+    CHECK(restored == overrides);
+
+    // Legacy accent fallback when <themeOverrides> is absent
+    const auto legacy = ThemeOverrides::fromXml(nullptr, juce::Colour(0xff123456));
+    REQUIRE(legacy.accent.has_value());
+    CHECK(*legacy.accent == juce::Colour(0xff123456));
+
+    const auto resolved = resolvePalette(3, overrides);
+    CHECK(resolved.accent == juce::Colour(0xffff8c2e));
+
+    WorkspaceTheme theme;
+    theme.apply(8, overrides);
+    CHECK(theme.presetIndex() == 8);
+    CHECK(theme.cornerRadius() == Catch::Approx(9.0f));
+}
+
+TEST_CASE("RibbonPreferences supports section reordering, renaming, hiding, and XML persistence")
+{
+    using musika::ui::AudioMonitorComponent;
+    using musika::ui::RibbonPreferences;
+    using musika::ui::RibbonSectionId;
+
+    auto prefs = RibbonPreferences::defaults();
+    CHECK(prefs.showSectionHeaders);
+    const auto row0 = prefs.orderedSectionsForRow(0);
+    const auto row1 = prefs.orderedSectionsForRow(1);
+    REQUIRE(row0.size() == 5);
+    REQUIRE(row1.size() == 5);
+    CHECK(row0.front() == RibbonSectionId::project);
+
+    prefs.moveSection(RibbonSectionId::monitor, 0, 0);
+    prefs.setSectionVisible(RibbonSectionId::metronome, false);
+    prefs.setSectionName(RibbonSectionId::transport, "Playback");
+    prefs.monitorMode = AudioMonitorComponent::Mode::Oscilloscope;
+    prefs.displayMode = musika::ui::RibbonDisplayMode::Floating;
+    prefs.density = musika::ui::RibbonDensity::Comfortable;
+
+    const auto xml = prefs.toXml();
+    REQUIRE(xml != nullptr);
+    CHECK(xml->getTagName() == "ribbon");
+    juce::XmlElement workspaceRoot("workspace");
+    workspaceRoot.addChildElement(prefs.toXml().release());
+    const auto* childRibbon = workspaceRoot.getChildByName("ribbon");
+    REQUIRE(childRibbon != nullptr);
+    const auto restored = RibbonPreferences::fromXml(childRibbon);
+    CHECK(restored == prefs);
+    CHECK(restored.displayMode == musika::ui::RibbonDisplayMode::Floating);
+    CHECK(restored.density == musika::ui::RibbonDensity::Comfortable);
+    CHECK(RibbonPreferences::densityScale(musika::ui::RibbonDensity::Compact) == Catch::Approx(0.82f));
+    CHECK(RibbonPreferences::densityScale(musika::ui::RibbonDensity::Default) == Catch::Approx(1.00f));
+    CHECK(RibbonPreferences::densityScale(musika::ui::RibbonDensity::Comfortable) == Catch::Approx(1.22f));
+    CHECK(restored.sections[static_cast<std::size_t>(RibbonSectionId::transport)].displayName() == "Playback");
+    CHECK_FALSE(restored.sections[static_cast<std::size_t>(RibbonSectionId::metronome)].visible);
+    CHECK(restored.orderedSectionsForRow(0).front() == RibbonSectionId::monitor);
+
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        musika::ui::TopRibbonComponent ribbon;
+        auto p = RibbonPreferences::defaults();
+        p.displayMode = musika::ui::RibbonDisplayMode::Hidden;
+        ribbon.setPreferences(p);
+        CHECK(ribbon.preferredHeight() == 0);
+
+        p.displayMode = musika::ui::RibbonDisplayMode::AutoHide;
+        ribbon.setPreferences(p);
+        CHECK(ribbon.isCollapsedAutoHide());
+        CHECK(ribbon.preferredHeight() == musika::ui::TopRibbonComponent::autoHideStripHeight);
+        ribbon.setAutoHideExpanded(true);
+        CHECK_FALSE(ribbon.isCollapsedAutoHide());
+        CHECK(ribbon.isFloatingStyle());
+
+        musika::ui::WorkspaceIconButton iconBtn("Test", musika::ui::WorkspaceIconButton::Icon::play);
+        iconBtn.setIconScale(1.22f);
+        CHECK(iconBtn.getIconScale() == Catch::Approx(1.22f));
+    }
+
+    prefs.resetSection(RibbonSectionId::transport);
+    CHECK(prefs.sections[static_cast<std::size_t>(RibbonSectionId::transport)].displayName() == "Transport");
+
+    prefs.resetAll();
+    CHECK(prefs == RibbonPreferences::defaults());
+}
+
+TEST_CASE("AudioEngine monitor ring buffer feeds AudioMonitorComponent snapshots")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    musika::engine::AudioEngine engine;
+    musika::ui::AudioMonitorComponent monitor(engine);
+
+    std::array<float, 64> left {};
+    std::array<float, 64> right {};
+    for (std::size_t i = 0; i < left.size(); ++i)
+    {
+        left[i] = (i % 2 == 0) ? 0.5f : -0.5f;
+        right[i] = 1.0f;
+    }
+    const float* channels[2] { left.data(), right.data() };
+    engine.pushMonitorSamples(channels, 2, static_cast<int>(left.size()));
+
+    std::array<float, 64> mono {};
+    float pL = 0.0f, pR = 0.0f, rL = 0.0f, rR = 0.0f;
+    const int valid = engine.copyMonitorSnapshot(mono.data(), static_cast<int>(mono.size()), pL, pR, rL, rR);
+    CHECK(valid == 64);
+    CHECK(pL == Catch::Approx(0.5f));
+    CHECK(pR == Catch::Approx(1.0f));
+    CHECK(rL == Catch::Approx(0.5f));
+    CHECK(rR == Catch::Approx(1.0f));
+    CHECK(mono[0] == Catch::Approx(0.75f));
+    CHECK(mono[1] == Catch::Approx(0.25f));
+
+    monitor.refresh();
+    monitor.clearClipIndicators();
+
+    CHECK(monitor.mode() == musika::ui::AudioMonitorComponent::Mode::Combined);
+    monitor.setMode(musika::ui::AudioMonitorComponent::Mode::Oscilloscope);
+    CHECK(monitor.mode() == musika::ui::AudioMonitorComponent::Mode::Oscilloscope);
 }

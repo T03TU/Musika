@@ -8,11 +8,34 @@
 #include "Sequencer.h"
 #include "LiveMidi.h"
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <vector>
 
 namespace musika::engine
 {
+// Wait-free SPSC producer (audio thread), lock-free atomic snapshot consumer (UI thread).
+struct MonitorRingBuffer
+{
+    static constexpr int capacity = 8192;            // power of two (~170 ms at 48 kHz)
+    static constexpr int mask = capacity - 1;
+    static constexpr int defaultMeterWindow = 1024;  // used when numSamples <= 0
+
+    static_assert((capacity & mask) == 0);
+    static_assert(std::atomic<float>::is_always_lock_free);
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+    void push(const float* const* output, int outputChannels, int frames) noexcept;
+    void clear() noexcept;
+    int copySnapshot(float* dest, int numSamples,
+                     float& peakL, float& peakR, float& rmsL, float& rmsR) const noexcept;
+
+private:
+    std::array<std::atomic<float>, capacity> left {};
+    std::array<std::atomic<float>, capacity> right {};
+    std::atomic<std::uint64_t> writePos { 0 };
+};
+
 struct AudioLatencyInfo
 {
     int inputLatencySamples { 0 };
@@ -51,6 +74,12 @@ public:
         return trackingMode.load(std::memory_order_relaxed);
     }
 
+    static constexpr int monitorCapacity = MonitorRingBuffer::capacity;
+    int copyMonitorSnapshot(float* dest, int numSamples,
+                            float& peakL, float& peakR, float& rmsL, float& rmsR) const noexcept;
+    void pushMonitorSamples(const float* const* output, int outputChannels, int frames) noexcept;
+    void resetMonitorBuffer() noexcept;
+
 private:
     void audioDeviceIOCallbackWithContext(const float* const* input, int inputChannels,
                                           float* const* output, int outputChannels, int frames,
@@ -72,5 +101,6 @@ private:
     std::atomic<double> cachedSampleRate { 44100.0 };
     std::atomic<int> cachedRtlSamples { 0 };
     std::atomic<bool> cachedDriverReported { false };
+    MonitorRingBuffer monitorRing;
 };
 }

@@ -3,6 +3,7 @@
 
 #include "AudioEngine.h"
 #include <algorithm>
+#include <cmath>
 
 namespace musika::engine
 {
@@ -52,6 +53,7 @@ void AudioEngine::shutdown()
     recorder.stopSession({});
     midi.setAudioAvailable(false);
     midi.reset();
+    resetMonitorBuffer();
     deviceManager.removeChangeListener(this);
     deviceManager.removeAudioCallback(this);
     deviceManager.closeAudioDevice();
@@ -68,6 +70,7 @@ void AudioEngine::audioDeviceStopped()
 {
     midi.setAudioAvailable(false);
     sequencer.stop();
+    resetMonitorBuffer();
 }
 
 void AudioEngine::changeListenerCallback(juce::ChangeBroadcaster*)
@@ -160,5 +163,114 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* input, in
                                                    int frames, const juce::AudioIODeviceCallbackContext&)
 {
     sequencer.render(output, outputChannels, frames, sampleRate, &midi, input, inputChannels);
+    pushMonitorSamples(output, outputChannels, frames);
+}
+
+void MonitorRingBuffer::push(const float* const* output, int outputChannels, int frames) noexcept
+{
+    if (frames <= 0)
+        return;
+
+    auto pos = writePos.load(std::memory_order_relaxed);
+    const float* ch0 = (output != nullptr && outputChannels > 0) ? output[0] : nullptr;
+    const float* ch1 = (output != nullptr && outputChannels > 1) ? output[1] : ch0;
+
+    for (int i = 0; i < frames; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(pos & static_cast<std::uint64_t>(mask));
+        const float sL = ch0 != nullptr ? ch0[i] : 0.0f;
+        const float sR = ch1 != nullptr ? ch1[i] : 0.0f;
+        left[idx].store(std::isfinite(sL) ? sL : 0.0f, std::memory_order_relaxed);
+        right[idx].store(std::isfinite(sR) ? sR : 0.0f, std::memory_order_relaxed);
+        ++pos;
+    }
+
+    writePos.store(pos, std::memory_order_release);
+}
+
+void MonitorRingBuffer::clear() noexcept
+{
+    writePos.store(0, std::memory_order_release);
+    for (int i = 0; i < capacity; ++i)
+    {
+        left[static_cast<std::size_t>(i)].store(0.0f, std::memory_order_relaxed);
+        right[static_cast<std::size_t>(i)].store(0.0f, std::memory_order_relaxed);
+    }
+}
+
+int MonitorRingBuffer::copySnapshot(float* dest, int numSamples,
+                                    float& peakL, float& peakR, float& rmsL, float& rmsR) const noexcept
+{
+    const auto pos = writePos.load(std::memory_order_acquire);
+    const int available = static_cast<int>(std::min<std::uint64_t>(pos, static_cast<std::uint64_t>(capacity)));
+    const int requested = (dest != nullptr && numSamples > 0) ? std::min(numSamples, capacity) : 0;
+    const int window = std::min(available, numSamples > 0 ? std::min(numSamples, capacity) : defaultMeterWindow);
+
+    peakL = 0.0f;
+    peakR = 0.0f;
+    double sumSqL = 0.0;
+    double sumSqR = 0.0;
+
+    if (window > 0)
+    {
+        const auto start = pos - static_cast<std::uint64_t>(window);
+        for (int i = 0; i < window; ++i)
+        {
+            const auto idx = static_cast<std::size_t>((start + static_cast<std::uint64_t>(i))
+                                                      & static_cast<std::uint64_t>(mask));
+            const float sL = left[idx].load(std::memory_order_relaxed);
+            const float sR = right[idx].load(std::memory_order_relaxed);
+            peakL = std::max(peakL, std::abs(sL));
+            peakR = std::max(peakR, std::abs(sR));
+            sumSqL += static_cast<double>(sL) * static_cast<double>(sL);
+            sumSqR += static_cast<double>(sR) * static_cast<double>(sR);
+        }
+        rmsL = static_cast<float>(std::sqrt(sumSqL / static_cast<double>(window)));
+        rmsR = static_cast<float>(std::sqrt(sumSqR / static_cast<double>(window)));
+    }
+    else
+    {
+        rmsL = 0.0f;
+        rmsR = 0.0f;
+    }
+
+    if (requested <= 0)
+        return 0;
+
+    const int valid = std::min(requested, available);
+    const int pad = requested - valid;
+    for (int i = 0; i < pad; ++i)
+        dest[i] = 0.0f;
+
+    if (valid > 0)
+    {
+        const auto start = pos - static_cast<std::uint64_t>(valid);
+        for (int i = 0; i < valid; ++i)
+        {
+            const auto idx = static_cast<std::size_t>((start + static_cast<std::uint64_t>(i))
+                                                      & static_cast<std::uint64_t>(mask));
+            const float sL = left[idx].load(std::memory_order_relaxed);
+            const float sR = right[idx].load(std::memory_order_relaxed);
+            dest[pad + i] = 0.5f * (sL + sR);
+        }
+    }
+
+    return valid;
+}
+
+int AudioEngine::copyMonitorSnapshot(float* dest, int numSamples,
+                                     float& peakL, float& peakR, float& rmsL, float& rmsR) const noexcept
+{
+    return monitorRing.copySnapshot(dest, numSamples, peakL, peakR, rmsL, rmsR);
+}
+
+void AudioEngine::pushMonitorSamples(const float* const* output, int outputChannels, int frames) noexcept
+{
+    monitorRing.push(output, outputChannels, frames);
+}
+
+void AudioEngine::resetMonitorBuffer() noexcept
+{
+    monitorRing.clear();
 }
 }

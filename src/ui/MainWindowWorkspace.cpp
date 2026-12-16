@@ -83,7 +83,7 @@ void MainContentComponent::setupWorkspace()
                          { &stepEntryButton, 82 }, { &stepBack, 48 }, { &stepForward, 98 }, { &chordPicker, 156 },
                          { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &velocityPanel, 72 }, { &notePanPanel, 72 },
                          { &duplicateNotes, 78 }, { &deleteNotes, 60 }, { &addPianoInstrument, 113 },
-                         { &movePianoSequence, 125 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
+                         { &movePianoSequence, 125 }, { &midiMappings, 38 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
         [this](juce::Rectangle<int> area)
         {
             const bool canPan = selectedChannel < 0
@@ -126,6 +126,137 @@ void MainContentComponent::setupWorkspace()
         saveWorkspaceSettings();
     };
     editorsWorkspace.onFocusChanged = [this] { updateWorkspaceNavigation(); };
+
+    const auto addToSection = [this](RibbonSectionId id, std::initializer_list<juce::Component*> controls)
+    {
+        auto& body = topRibbon.sectionBody(id);
+        for (auto* c : controls)
+            body.addAndMakeVisible(*c);
+    };
+
+    const auto scaled = [this](int px) -> int
+    {
+        return static_cast<int>(std::round(static_cast<float>(px) * topRibbon.densityScale()));
+    };
+
+    addToSection(RibbonSectionId::project, { &fileButton, &projectTitle });
+    topRibbon.configureSection(RibbonSectionId::project, { 120, 165, true }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, fileButton, scaled(54));
+        projectTitle.setBounds(row.reduced(4, 0));
+    });
+
+    addToSection(RibbonSectionId::pattern, { &patternPicker, &newPattern, &duplicate, &rename, &bars });
+    topRibbon.configureSection(RibbonSectionId::pattern, { 290, 396, false }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, patternPicker, scaled(124));
+        place(row, newPattern, scaled(62));
+        place(row, duplicate, scaled(74));
+        place(row, rename, scaled(62));
+        place(row, bars, scaled(72));
+    });
+
+    addToSection(RibbonSectionId::input, { &typingPiano, &typingOptions, &recordNotes });
+    topRibbon.configureSection(RibbonSectionId::input, { 112, 122, false }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, typingPiano, scaled(38));
+        place(row, typingOptions, scaled(38));
+        place(row, recordNotes, scaled(38));
+    });
+
+    addToSection(RibbonSectionId::transport, { &playButton, &stopButton, &recordAudio, &outputVolume, &modeButton });
+    topRibbon.configureSection(RibbonSectionId::transport, { 228, 256, false }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, playButton, scaled(42));
+        place(row, stopButton, scaled(36));
+        place(row, recordAudio, scaled(36));
+        outputVolume.setBounds(row.removeFromLeft(scaled(74)));
+        place(row, modeButton, scaled(36));
+    });
+
+    addToSection(RibbonSectionId::metronome, { &metronomeButton, &precountButton });
+    topRibbon.configureSection(RibbonSectionId::metronome, { 76, 86, false }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, metronomeButton, scaled(38));
+        place(row, precountButton, scaled(38));
+    });
+
+    addToSection(RibbonSectionId::tempo, { &bpm, &tapTempoButton, &position });
+    topRibbon.configureSection(RibbonSectionId::tempo, { 186, 206, false }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, bpm, scaled(92));
+        place(row, tapTempoButton, scaled(36));
+        place(row, position, scaled(60));
+    });
+
+    addToSection(RibbonSectionId::monitor, { &audioMonitor });
+    topRibbon.configureSection(RibbonSectionId::monitor, { 148, 210, true }, [this](juce::Rectangle<int> area)
+    {
+        audioMonitor.setBounds(area.reduced(1, 2));
+    });
+
+    addToSection(RibbonSectionId::settings, { &audioButton, &settingsButton });
+    topRibbon.configureSection(RibbonSectionId::settings, { 76, 86, false }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, audioButton, scaled(38));
+        place(row, settingsButton, scaled(38));
+    });
+
+    addToSection(RibbonSectionId::editors, { &editors[0], &editors[1], &editors[2], &editors[3] });
+    topRibbon.configureSection(RibbonSectionId::editors, { 310, 396, true }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        const std::array tabWidths { scaled(108), scaled(98), scaled(90), scaled(74) };
+        const int totalPref = tabWidths[0] + tabWidths[1] + tabWidths[2] + tabWidths[3];
+        const int avail = juce::jmax(1, row.getWidth());
+        for (std::size_t i = 0; i < editors.size(); ++i)
+        {
+            const int w = (avail >= totalPref)
+                ? tabWidths[i]
+                : juce::jmax(44, tabWidths[i] * avail / totalPref);
+            place(row, editors[i], w);
+        }
+    });
+
+    addToSection(RibbonSectionId::workspace, { &workspaceButton, &channelPanel, &libraryPanel, &maximiseEditor });
+    topRibbon.configureSection(RibbonSectionId::workspace, { 280, 356, true }, [this, scaled](juce::Rectangle<int> area)
+    {
+        auto row = area.reduced(0, 1);
+        place(row, workspaceButton, scaled(94));
+        maximiseEditor.setBounds(row.removeFromRight(scaled(84)).reduced(3, 2));
+        if (libraryPanel.isVisible())
+            libraryPanel.setBounds(row.removeFromRight(scaled(76)).reduced(3, 2));
+        if (channelPanel.isVisible())
+            channelPanel.setBounds(row.removeFromRight(scaled(82)).reduced(3, 2));
+    });
+
+    topRibbon.setPreferences(ribbonPrefs);
+    audioMonitor.setMode(ribbonPrefs.monitorMode);
+    for (auto* iconBtn : { &playButton, &stopButton, &recordAudio, &modeButton,
+                           &metronomeButton, &precountButton, &tapTempoButton,
+                           &audioButton, &settingsButton,
+                           &typingPiano, &typingOptions, &recordNotes, &midiMappings })
+        iconBtn->setIconScale(topRibbon.densityScale());
+}
+
+void MainContentComponent::applyRibbonPreferences()
+{
+    topRibbon.setPreferences(ribbonPrefs);
+    audioMonitor.setMode(ribbonPrefs.monitorMode);
+    for (auto* iconBtn : { &playButton, &stopButton, &recordAudio, &modeButton,
+                           &metronomeButton, &precountButton, &tapTempoButton,
+                           &audioButton, &settingsButton,
+                           &typingPiano, &typingOptions, &recordNotes, &midiMappings })
+        iconBtn->setIconScale(topRibbon.densityScale());
+    resized();
+    saveWorkspaceSettings();
 }
 
 void MainContentComponent::LibrarySplitter::paint(juce::Graphics& g)
@@ -144,38 +275,45 @@ void MainContentComponent::resized()
     const bool showInspector = inspectChannel && channelExpanded;
     const bool showLibrary = !maximised && libraryExpanded;
     auto space = getLocalBounds();
-    auto transport = space.removeFromTop(56).reduced(11, 9);
-    transport.removeFromLeft(120);
-    place(transport, fileButton, 58);
-    constexpr int iconWidth = 40, playWidth = 46, volumeWidth = 78, tempoWidth = 96, positionWidth = 61;
-    auto controls = transport.removeFromRight(playWidth + 8 * iconWidth + volumeWidth + tempoWidth + positionWidth);
-    place(controls, playButton, playWidth);
-    place(controls, stopButton, iconWidth);
-    place(controls, recordAudio, iconWidth);
-    outputVolume.setBounds(controls.removeFromLeft(volumeWidth));
-    place(controls, modeButton, iconWidth);
-    place(controls, metronomeButton, iconWidth);
-    place(controls, precountButton, iconWidth);
-    place(controls, bpm, tempoWidth);
-    place(controls, tapTempoButton, iconWidth);
-    place(controls, position, positionWidth);
-    place(controls, audioButton, iconWidth);
-    place(controls, settingsButton, iconWidth);
-    projectTitle.setBounds(transport.reduced(7, 0));
-
-    navigationBounds = space.removeFromTop(43);
-    auto navigation = navigationBounds.reduced(11, 5);
-    constexpr std::array tabWidths { 116, 105, 95, 78 };
-    for (std::size_t i = 0; i < editors.size(); ++i)
-        place(navigation, editors[i], tabWidths[i]);
-    place(navigation, workspaceButton, 100);
-    maximiseEditor.setBounds(navigation.removeFromRight(91).reduced(3, 3));
     panelToggle(libraryPanel, libraryExpanded, "the sample library");
     panelToggle(channelPanel, showInspector, "channel controls");
-    libraryPanel.setBounds(navigation.removeFromRight(80).reduced(3, 3));
     libraryPanel.setVisible(!maximised);
     channelPanel.setVisible(inspectChannel);
-    channelPanel.setBounds(navigation.removeFromRight(86).reduced(3, 3));
+
+    juce::Rectangle<int> ribbonBounds;
+    switch (ribbonPrefs.displayMode)
+    {
+        case RibbonDisplayMode::Hidden:
+            topRibbon.setVisible(false);
+            break;
+        case RibbonDisplayMode::Floating:
+            topRibbon.setVisible(true);
+            ribbonBounds = juce::Rectangle<int>(10, 6, juce::jmax(200, getWidth() - 20), topRibbon.preferredHeight());
+            break;
+        case RibbonDisplayMode::AutoHide:
+            topRibbon.setVisible(true);
+            space.removeFromTop(TopRibbonComponent::autoHideStripHeight);
+            ribbonBounds = topRibbon.isAutoHideExpanded()
+                ? juce::Rectangle<int>(10, 4, juce::jmax(200, getWidth() - 20), topRibbon.preferredHeight())
+                : juce::Rectangle<int>(0, 0, getWidth(), TopRibbonComponent::autoHideStripHeight);
+            break;
+        case RibbonDisplayMode::AlwaysVisible:
+        default:
+            topRibbon.setVisible(true);
+            ribbonBounds = space.removeFromTop(topRibbon.preferredHeight());
+            break;
+    }
+
+    if (topRibbon.isVisible())
+    {
+        if (topRibbon.getBounds() == ribbonBounds)
+            topRibbon.resized();
+        else
+            topRibbon.setBounds(ribbonBounds);
+        if (ribbonPrefs.displayMode == RibbonDisplayMode::Floating
+            || (ribbonPrefs.displayMode == RibbonDisplayMode::AutoHide && topRibbon.isAutoHideExpanded()))
+            topRibbon.toFront(false);
+    }
 
     footerBounds = space.removeFromBottom(28);
     auto footer = footerBounds.reduced(12, 2);
@@ -197,17 +335,6 @@ void MainContentComponent::resized()
         browser.setBounds(sidebarBounds.reduced(4));
         librarySplitter.setBounds(space.removeFromLeft(gap));
     }
-
-    headerBounds = space.removeFromTop(35);
-    auto header = headerBounds.reduced(6, 0);
-    place(header, patternPicker, 134);
-    place(header, newPattern, 66);
-    place(header, duplicate, 78);
-    place(header, rename, 66);
-    place(header, bars, 77);
-    for (auto* button : { &typingPiano, &typingOptions, &recordNotes, &midiMappings })
-        place(header, *button, 40);
-    space.removeFromTop(gap);
 
     inspectorBounds = {};
     if (showInspector)

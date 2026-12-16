@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Musika VERSION 0.6.0 LANGUAGES CXX)
+project(Musika VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -162,6 +162,10 @@ target_sources(Musika PRIVATE
     src/ui/Workspace.h
     src/ui/WorkspaceIconButton.h
     src/ui/WorkspaceTheme.h
+    src/ui/AudioMonitorComponent.cpp
+    src/ui/AudioMonitorComponent.h
+    src/ui/TopRibbonComponent.cpp
+    src/ui/TopRibbonComponent.h
     src/ui/WorkspaceShortcuts.h
     src/ui/StepEntry.h
     src/ui/PatternRecording.h
@@ -248,6 +252,8 @@ add_executable(MusikaTests
     src/ui/PlaylistComponent.cpp
     src/ui/TempoTapperDialog.cpp
     src/ui/Workspace.cpp
+    src/ui/AudioMonitorComponent.cpp
+    src/ui/TopRibbonComponent.cpp
     src/ui/FileSettingsPanel.cpp
 )
 

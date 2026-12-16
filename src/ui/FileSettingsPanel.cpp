@@ -302,7 +302,6 @@ FileSettingsPanel::FileSettingsPanel(const storage::FileSettings& initialSetting
 {
     fileSettings.sanitise();
     loadSlotsFromDirectories(initialFolders);
-    setLookAndFeel(&theme);
 
     addAndMakeVisible(viewport);
     viewport.setViewedComponent(&content, false);
@@ -521,7 +520,6 @@ FileSettingsPanel::~FileSettingsPanel()
     searchFoldersTable.setModel(nullptr);
     externalToolsTable.setModel(nullptr);
     fileChooser.reset();
-    setLookAndFeel(nullptr);
 }
 
 void FileSettingsPanel::setState(const storage::FileSettings& settings,
@@ -856,6 +854,10 @@ void FileSettingsPanel::lookAndFeelChanged()
     searchFoldersTable.setColour(juce::ListBox::outlineColourId, palette.line);
     externalToolsTable.setColour(juce::ListBox::backgroundColourId, palette.panel);
     externalToolsTable.setColour(juce::ListBox::outlineColourId, palette.line);
+    searchFoldersTable.updateContent();
+    externalToolsTable.updateContent();
+    searchFoldersTable.repaint();
+    externalToolsTable.repaint();
     repaint();
 }
 

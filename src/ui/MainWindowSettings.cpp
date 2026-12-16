@@ -3,7 +3,9 @@
 
 #include "MainWindow.h"
 #include "MidiSettingsPanel.h"
+#include <juce_gui_extra/juce_gui_extra.h>
 #include <algorithm>
+#include <cmath>
 
 namespace musika::ui
 {
@@ -11,10 +13,7 @@ namespace
 {
 std::optional<juce::Colour> parseAccent(juce::String value)
 {
-    value = value.trim().trimCharactersAtStart("#");
-    if (value.length() != 6 || !value.containsOnly("0123456789abcdefABCDEF"))
-        return std::nullopt;
-    return juce::Colour(0xff000000u | static_cast<juce::uint32>(value.getHexValue32()));
+    return workspace::ThemeOverrides::parseHexColour(std::move(value));
 }
 
 class BindingButton : public juce::TextButton
@@ -43,22 +42,309 @@ public:
     }
 };
 
-class WorkspaceSettingsPanel : public juce::Component
+class SwatchButton final : public juce::Button
 {
 public:
-    std::function<void(int, std::optional<juce::Colour>)> onAppearanceChanged;
+    explicit SwatchButton(const juce::String& name) : juce::Button(name)
+    {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void setColourValue(juce::Colour newColour)
+    {
+        if (colour != newColour)
+        {
+            colour = newColour;
+            repaint();
+        }
+    }
+
+    juce::Colour colourValue() const noexcept { return colour; }
+
+    void paintButton(juce::Graphics& g, bool hovered, bool pressed) override
+    {
+        const auto& pal = workspace::colours(*this);
+        const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
+        g.setColour(pressed ? colour.darker(0.15f) : hovered ? colour.brighter(0.08f) : colour);
+        g.fillRoundedRectangle(bounds, 4.0f);
+        g.setColour(hovered ? pal.accent : pal.line);
+        g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+    }
+
+private:
+    juce::Colour colour { juce::Colours::white };
+};
+
+class ColourPopup final : public juce::Component,
+                          private juce::ChangeListener
+{
+public:
+    ColourPopup(juce::Colour initial, std::function<void(juce::Colour)> onChanged)
+        : callback(std::move(onChanged))
+    {
+        selector.setCurrentColour(initial, juce::dontSendNotification);
+        selector.addChangeListener(this);
+        addAndMakeVisible(selector);
+        setSize(280, 260);
+    }
+
+    ~ColourPopup() override
+    {
+        selector.removeChangeListener(this);
+    }
+
+    void resized() override
+    {
+        selector.setBounds(getLocalBounds().reduced(6));
+    }
+
+private:
+    void changeListenerCallback(juce::ChangeBroadcaster*) override
+    {
+        if (callback)
+            callback(selector.getCurrentColour());
+    }
+
+    juce::ColourSelector selector { juce::ColourSelector::showColourAtTop
+                                    | juce::ColourSelector::showSliders
+                                    | juce::ColourSelector::showColourspace };
+    std::function<void(juce::Colour)> callback;
+};
+
+class WorkspaceSettingsPanel final : public juce::Component
+{
+public:
+    std::function<void(int, const workspace::ThemeOverrides&)> onAppearanceChanged;
+    std::function<void(const RibbonPreferences&)> onRibbonChanged;
     std::function<void(const ShortcutKeys&)> onShortcutsChanged;
     std::function<void(bool)> onAutoInitializeChanged;
 
-    WorkspaceSettingsPanel(int initialPreset, std::optional<juce::Colour> initialAccent,
-                           const ShortcutKeys& initialKeys, bool initialAutoInit)
-        : customAccent(initialAccent), keys(initialKeys)
+    WorkspaceSettingsPanel(int initialPreset,
+                           const workspace::ThemeOverrides& initialOverrides,
+                           const RibbonPreferences& initialRibbon,
+                           const ShortcutKeys& initialKeys,
+                           bool initialAutoInit)
+        : overrides(initialOverrides), ribbon(initialRibbon), keys(initialKeys)
     {
+        overrides.sanitise();
+        ribbon.sanitise();
+
         setLookAndFeel(&theme);
+        scrollView.setViewedComponent(&content, false);
+        scrollView.setScrollBarsShown(true, false);
+        scrollView.setScrollBarThickness(8);
+        addAndMakeVisible(scrollView);
+
         for (auto* control : std::initializer_list<juce::Component*> {
-             &appearanceTitle, &themeLabel, &presets, &accentLabel, &swatch, &accentField, &applyAccent,
-             &resetAccent, &autoInitToggle, &shortcutsTitle, &restoreKeys, &message })
-            addAndMakeVisible(*control);
+             &appearanceTitle, &themeLabel, &presets,
+             &contrastLabel, &contrastSlider, &radiusLabel, &radiusSlider, &resetThemeButton,
+             &ribbonTitle, &showHeadersToggle, &monitorModeLabel, &monitorModeBox,
+             &displayModeLabel, &displayModeBox, &densityLabel, &densityBox, &resetRibbonButton,
+             &autoInitToggle, &shortcutsTitle, &restoreKeys, &message })
+            content.addAndMakeVisible(*control);
+
+        appearanceTitle.setFont(workspace::font(18.0f, juce::Font::bold));
+        ribbonTitle.setFont(workspace::font(18.0f, juce::Font::bold));
+        shortcutsTitle.setFont(workspace::font(18.0f, juce::Font::bold));
+
+        for (std::size_t i = 0; i < workspace::names.size(); ++i)
+            presets.addItem(workspace::names[i], static_cast<int>(i) + 1);
+        presets.setTitle("Theme preset");
+        presets.setSelectedItemIndex(juce::jlimit(0, workspace::presetCount - 1, initialPreset), juce::dontSendNotification);
+        presets.onChange = [this] { updateAppearance(true); };
+
+        const auto setupColourRow = [this](std::size_t idx, const juce::String& title,
+                                           std::optional<juce::Colour> workspace::ThemeOverrides::* member)
+        {
+            auto& row = colourRows[idx];
+            row.member = member;
+            row.label.setText(title, juce::dontSendNotification);
+            row.hexField.setTitle(title + " hex colour");
+            row.hexField.setInputRestrictions(9, "#0123456789abcdefABCDEF");
+            row.resetButton.setButtonText("Reset");
+            content.addAndMakeVisible(row.label);
+            content.addAndMakeVisible(row.swatch);
+            content.addAndMakeVisible(row.hexField);
+            content.addAndMakeVisible(row.resetButton);
+
+            row.swatch.onClick = [this, idx]
+            {
+                auto& r = colourRows[idx];
+                auto popup = std::make_unique<ColourPopup>(r.swatch.colourValue(), [safe = SafePointer(this), idx](juce::Colour chosen)
+                {
+                    if (safe == nullptr)
+                        return;
+                    safe->overrides.*(safe->colourRows[idx].member) = chosen;
+                    safe->updateAppearance(true);
+                });
+                juce::CallOutBox::launchAsynchronously(std::move(popup), r.swatch.getScreenBounds(), nullptr);
+            };
+
+            const auto applyHex = [this, idx]
+            {
+                auto& r = colourRows[idx];
+                if (auto parsed = workspace::ThemeOverrides::parseHexColour(r.hexField.getText()))
+                {
+                    overrides.*(r.member) = *parsed;
+                    updateAppearance(true);
+                    setMessage("Theme colour updated.");
+                }
+                else
+                {
+                    setMessage("Enter a hex colour such as #71E1C0.");
+                    updateAppearance(false);
+                }
+            };
+            row.hexField.onReturnKey = applyHex;
+            row.hexField.onFocusLost = applyHex;
+
+            row.resetButton.onClick = [this, idx]
+            {
+                overrides.*(colourRows[idx].member) = std::nullopt;
+                updateAppearance(true);
+                setMessage("Preset colour restored.");
+            };
+        };
+
+        setupColourRow(0, "Accent", &workspace::ThemeOverrides::accent);
+        setupColourRow(1, "Background", &workspace::ThemeOverrides::background);
+        setupColourRow(2, "Panel", &workspace::ThemeOverrides::panel);
+        setupColourRow(3, "Audio / Visualizer", &workspace::ThemeOverrides::audio);
+
+        contrastSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+        contrastSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 22);
+        contrastSlider.setRange(workspace::ThemeOverrides::minContrast, workspace::ThemeOverrides::maxContrast, 0.05);
+        contrastSlider.setValue(overrides.contrast, juce::dontSendNotification);
+        contrastSlider.onValueChange = [this]
+        {
+            overrides.contrast = static_cast<float>(contrastSlider.getValue());
+            updateAppearance(true);
+        };
+
+        radiusSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+        radiusSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 22);
+        radiusSlider.setRange(workspace::ThemeOverrides::minCornerRadius, workspace::ThemeOverrides::maxCornerRadius, 1.0);
+        radiusSlider.setValue(overrides.cornerRadius, juce::dontSendNotification);
+        radiusSlider.onValueChange = [this]
+        {
+            overrides.cornerRadius = static_cast<float>(radiusSlider.getValue());
+            updateAppearance(true);
+        };
+
+        resetThemeButton.onClick = [this]
+        {
+            overrides = {};
+            contrastSlider.setValue(overrides.contrast, juce::dontSendNotification);
+            radiusSlider.setValue(overrides.cornerRadius, juce::dontSendNotification);
+            updateAppearance(true);
+            setMessage("All theme overrides reset.");
+        };
+
+        showHeadersToggle.setToggleState(ribbon.showSectionHeaders, juce::dontSendNotification);
+        showHeadersToggle.onClick = [this]
+        {
+            ribbon.showSectionHeaders = showHeadersToggle.getToggleState();
+            notifyRibbonChanged();
+        };
+
+        monitorModeBox.addItem("Combined", 1);
+        monitorModeBox.addItem("Oscilloscope", 2);
+        monitorModeBox.addItem("Stereo Meter", 3);
+        monitorModeBox.setSelectedId(static_cast<int>(ribbon.monitorMode) + 1, juce::dontSendNotification);
+        monitorModeBox.onChange = [this]
+        {
+            const int sel = juce::jlimit(0, 2, monitorModeBox.getSelectedId() - 1);
+            ribbon.monitorMode = static_cast<AudioMonitorComponent::Mode>(sel);
+            notifyRibbonChanged();
+        };
+
+        displayModeBox.addItem("Ribbon always visible", 1);
+        displayModeBox.addItem("Auto-hide ribbon", 2);
+        displayModeBox.addItem("Hide ribbon", 3);
+        displayModeBox.addItem("Floating ribbon", 4);
+        displayModeBox.setSelectedId(static_cast<int>(ribbon.displayMode) + 1, juce::dontSendNotification);
+        displayModeBox.onChange = [this]
+        {
+            const int sel = juce::jlimit(0, 3, displayModeBox.getSelectedId() - 1);
+            ribbon.displayMode = static_cast<RibbonDisplayMode>(sel);
+            notifyRibbonChanged();
+        };
+
+        densityBox.addItem("Compact", 1);
+        densityBox.addItem("Default", 2);
+        densityBox.addItem("Comfortable", 3);
+        densityBox.setSelectedId(static_cast<int>(ribbon.density) + 1, juce::dontSendNotification);
+        densityBox.onChange = [this]
+        {
+            const int sel = juce::jlimit(0, 2, densityBox.getSelectedId() - 1);
+            ribbon.density = static_cast<RibbonDensity>(sel);
+            notifyRibbonChanged();
+        };
+
+        for (std::size_t i = 0; i < ribbonSectionCount; ++i)
+        {
+            const auto id = static_cast<RibbonSectionId>(i);
+            auto& row = sectionRows[i];
+            row.visibleToggle.setButtonText(defaultSectionName(id));
+            row.titleField.setTextToShowWhenEmpty(defaultSectionName(id), juce::Colours::grey);
+            row.rowBox.addItem("Top", 1);
+            row.rowBox.addItem("Bottom", 2);
+            row.upButton.setButtonText("Up");
+            row.downButton.setButtonText("Down");
+
+            content.addAndMakeVisible(row.visibleToggle);
+            content.addAndMakeVisible(row.titleField);
+            content.addAndMakeVisible(row.rowBox);
+            content.addAndMakeVisible(row.upButton);
+            content.addAndMakeVisible(row.downButton);
+
+            row.visibleToggle.onClick = [this, id, i]
+            {
+                ribbon.setSectionVisible(id, sectionRows[i].visibleToggle.getToggleState());
+                notifyRibbonChanged();
+            };
+
+            const auto applyTitle = [this, id, i]
+            {
+                ribbon.setSectionName(id, sectionRows[i].titleField.getText());
+                notifyRibbonChanged();
+            };
+            row.titleField.onReturnKey = applyTitle;
+            row.titleField.onFocusLost = applyTitle;
+
+            row.rowBox.onChange = [this, id, i]
+            {
+                const int targetRow = juce::jlimit(0, 1, sectionRows[i].rowBox.getSelectedId() - 1);
+                const int targetOrder = static_cast<int>(ribbon.orderedSectionsForRow(targetRow, true).size());
+                ribbon.moveSection(id, targetRow, targetOrder);
+                refreshRibbonControls();
+                notifyRibbonChanged();
+            };
+
+            row.upButton.onClick = [this, id]
+            {
+                const auto& cfg = ribbon.sections[static_cast<std::size_t>(id)];
+                ribbon.moveSection(id, cfg.row, juce::jmax(0, cfg.order - 1));
+                refreshRibbonControls();
+                notifyRibbonChanged();
+            };
+
+            row.downButton.onClick = [this, id]
+            {
+                const auto& cfg = ribbon.sections[static_cast<std::size_t>(id)];
+                ribbon.moveSection(id, cfg.row, cfg.order + 1);
+                refreshRibbonControls();
+                notifyRibbonChanged();
+            };
+        }
+
+        resetRibbonButton.onClick = [this]
+        {
+            ribbon.resetAll();
+            refreshRibbonControls();
+            notifyRibbonChanged();
+            setMessage("Ribbon layout restored to defaults.");
+        };
 
         autoInitToggle.setToggleState(initialAutoInit, juce::dontSendNotification);
         autoInitToggle.setTooltip("Record an Initialized Control value when creating or linking an automation clip (disable for 'Don't initialize controls automatically').");
@@ -68,38 +354,11 @@ public:
                 onAutoInitializeChanged(autoInitToggle.getToggleState());
         };
 
-        appearanceTitle.setFont(workspace::font(19.0f, juce::Font::bold));
-        shortcutsTitle.setFont(workspace::font(19.0f, juce::Font::bold));
-        for (std::size_t i = 0; i < workspace::names.size(); ++i)
-            presets.addItem(workspace::names[i], static_cast<int>(i) + 1);
-        presets.setTitle("Theme preset");
-        presets.setSelectedItemIndex(initialPreset, juce::dontSendNotification);
-        presets.onChange = [this] { updateAppearance(true); };
-        accentField.setTitle("Accent colour in hexadecimal");
-        accentField.setInputRestrictions(7, "#0123456789abcdefABCDEF");
-        applyAccent.onClick = accentField.onReturnKey = [this]
-        {
-            if (auto next = parseAccent(accentField.getText()))
-            {
-                customAccent = next;
-                updateAppearance(true);
-                setMessage("Accent colour applied.");
-            }
-            else
-                setMessage("Enter a six-digit colour such as #71E1C0.");
-        };
-        resetAccent.onClick = [this]
-        {
-            customAccent.reset();
-            updateAppearance(true);
-            setMessage("Preset accent restored.");
-        };
-
         for (std::size_t i = 0; i < bindings.size(); ++i)
         {
             auto& button = bindings[i];
-            addAndMakeVisible(labels[i]);
-            addAndMakeVisible(button);
+            content.addAndMakeVisible(labels[i]);
+            content.addAndMakeVisible(button);
             labels[i].setText(shortcutDefinitions[i].label, juce::dontSendNotification);
             button.setTitle(shortcutDefinitions[i].label);
             button.onClick = [this, i]
@@ -124,62 +383,159 @@ public:
                 onShortcutsChanged(keys);
         };
 
+        refreshRibbonControls();
         updateAppearance(false);
         refreshBindings();
         setMessage("Select a shortcut to change it.");
-        setSize(640, 594);
+        setSize(660, 560);
     }
 
     ~WorkspaceSettingsPanel() override
     {
+        juce::PopupMenu::dismissAllActiveMenus();
         for (auto& binding : bindings)
             binding.onFocusLost = {};
+        scrollView.setViewedComponent(nullptr, false);
         setLookAndFeel(nullptr);
     }
 
     void paint(juce::Graphics& g) override
     {
         g.fillAll(theme.colours().background);
-        g.setColour(theme.colours().line);
-        g.drawHorizontalLine(139, 18.0f, static_cast<float>(getWidth() - 18));
     }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced(17, 12);
-        appearanceTitle.setBounds(area.removeFromTop(33));
-        auto row = area.removeFromTop(38).reduced(0, 4);
-        themeLabel.setBounds(row.removeFromLeft(53));
-        presets.setBounds(row.removeFromLeft(152));
-        row.removeFromLeft(20);
-        accentLabel.setBounds(row.removeFromLeft(62));
-        swatch.setBounds(row.removeFromLeft(26).reduced(4, 6));
-        accentField.setBounds(row.removeFromLeft(87).reduced(3, 0));
-        applyAccent.setBounds(row.removeFromLeft(72).reduced(3, 0));
-        resetAccent.setBounds(row.removeFromLeft(94).reduced(3, 0));
-        area.removeFromTop(4);
-        autoInitToggle.setBounds(area.removeFromTop(26).reduced(0, 1));
-        area.removeFromTop(26);
-
-        auto heading = area.removeFromTop(32);
-        restoreKeys.setBounds(heading.removeFromRight(120).reduced(2, 2));
-        shortcutsTitle.setBounds(heading);
-        message.setBounds(area.removeFromBottom(29));
-
-        constexpr auto rowsPerColumn = (shortcutDefinitions.size() + 1) / 2;
-        auto column = area.removeFromLeft((area.getWidth() - 18) / 2);
-        area.removeFromLeft(18);
-        for (std::size_t i = 0; i < bindings.size(); ++i)
-        {
-            if (i == rowsPerColumn)
-                column = area;
-            auto line = column.removeFromTop(30).reduced(0, 2);
-            bindings[i].setBounds(line.removeFromRight(129));
-            labels[i].setBounds(line);
-        }
+        scrollView.setBounds(getLocalBounds());
+        const int contentW = juce::jmax(600, getWidth() - scrollView.getScrollBarThickness() - 4);
+        layoutContent(contentW);
     }
 
 private:
+    struct ColourOverrideRow
+    {
+        std::optional<juce::Colour> workspace::ThemeOverrides::* member { nullptr };
+        juce::Label label;
+        SwatchButton swatch { "Pick colour" };
+        juce::TextEditor hexField;
+        juce::TextButton resetButton;
+    };
+
+    struct RibbonSectionRow
+    {
+        juce::ToggleButton visibleToggle;
+        juce::TextEditor titleField;
+        juce::ComboBox rowBox;
+        juce::TextButton upButton;
+        juce::TextButton downButton;
+    };
+
+    void layoutContent(int width)
+    {
+        const int pad = 16;
+        int y = 12;
+        const int innerW = width - pad * 2;
+
+        appearanceTitle.setBounds(pad, y, innerW, 28);
+        y += 32;
+
+        themeLabel.setBounds(pad, y, 120, 26);
+        presets.setBounds(pad + 126, y, 210, 26);
+        resetThemeButton.setBounds(width - pad - 180, y, 180, 26);
+        y += 34;
+
+        for (auto& row : colourRows)
+        {
+            row.label.setBounds(pad, y, 120, 26);
+            row.swatch.setBounds(pad + 126, y + 2, 28, 22);
+            row.hexField.setBounds(pad + 162, y, 100, 26);
+            row.resetButton.setBounds(pad + 270, y, 70, 26);
+            y += 32;
+        }
+
+        contrastLabel.setBounds(pad, y, 120, 26);
+        contrastSlider.setBounds(pad + 126, y, innerW - 126, 26);
+        y += 30;
+
+        radiusLabel.setBounds(pad, y, 120, 26);
+        radiusSlider.setBounds(pad + 126, y, innerW - 126, 26);
+        y += 38;
+
+        ribbonTitle.setBounds(pad, y, innerW, 28);
+        y += 32;
+
+        showHeadersToggle.setBounds(pad, y, 180, 26);
+        monitorModeLabel.setBounds(pad + 190, y, 130, 26);
+        monitorModeBox.setBounds(pad + 324, y, 140, 26);
+        resetRibbonButton.setBounds(width - pad - 150, y, 150, 26);
+        y += 32;
+
+        displayModeLabel.setBounds(pad, y, 120, 26);
+        displayModeBox.setBounds(pad + 126, y, 178, 26);
+        densityLabel.setBounds(pad + 318, y, 92, 26);
+        densityBox.setBounds(pad + 414, y, 140, 26);
+        y += 34;
+
+        for (auto& row : sectionRows)
+        {
+            row.visibleToggle.setBounds(pad, y, 120, 26);
+            row.titleField.setBounds(pad + 126, y, 170, 26);
+            row.rowBox.setBounds(pad + 304, y, 96, 26);
+            row.upButton.setBounds(pad + 408, y, 48, 26);
+            row.downButton.setBounds(pad + 462, y, 56, 26);
+            y += 30;
+        }
+
+        y += 8;
+        autoInitToggle.setBounds(pad, y, innerW, 26);
+        y += 34;
+
+        shortcutsTitle.setBounds(pad, y, innerW - 130, 28);
+        restoreKeys.setBounds(width - pad - 126, y, 126, 26);
+        y += 34;
+
+        constexpr auto rowsPerColumn = (shortcutDefinitions.size() + 1) / 2;
+        const int colW = (innerW - 18) / 2;
+        const int startY = y;
+        for (std::size_t i = 0; i < bindings.size(); ++i)
+        {
+            const bool rightCol = i >= rowsPerColumn;
+            const int rowIdx = static_cast<int>(rightCol ? i - rowsPerColumn : i);
+            const int colX = pad + (rightCol ? colW + 18 : 0);
+            const int rowY = startY + rowIdx * 30;
+            labels[i].setBounds(colX, rowY + 2, colW - 132, 24);
+            bindings[i].setBounds(colX + colW - 128, rowY + 2, 128, 24);
+        }
+
+        y = startY + static_cast<int>(rowsPerColumn) * 30 + 8;
+        message.setBounds(pad, y, innerW, 24);
+        y += 34;
+
+        content.setSize(width, y);
+    }
+
+    void refreshRibbonControls()
+    {
+        showHeadersToggle.setToggleState(ribbon.showSectionHeaders, juce::dontSendNotification);
+        monitorModeBox.setSelectedId(static_cast<int>(ribbon.monitorMode) + 1, juce::dontSendNotification);
+        displayModeBox.setSelectedId(static_cast<int>(ribbon.displayMode) + 1, juce::dontSendNotification);
+        densityBox.setSelectedId(static_cast<int>(ribbon.density) + 1, juce::dontSendNotification);
+        for (std::size_t i = 0; i < ribbonSectionCount; ++i)
+        {
+            const auto& cfg = ribbon.sections[i];
+            auto& row = sectionRows[i];
+            row.visibleToggle.setToggleState(cfg.visible, juce::dontSendNotification);
+            row.titleField.setText(cfg.customName, false);
+            row.rowBox.setSelectedId(cfg.row + 1, juce::dontSendNotification);
+        }
+    }
+
+    void notifyRibbonChanged()
+    {
+        if (onRibbonChanged)
+            onRibbonChanged(ribbon);
+    }
+
     bool capture(std::size_t index, const juce::KeyPress& key)
     {
         if (capturing != index)
@@ -232,27 +588,62 @@ private:
     void updateAppearance(bool notify)
     {
         const int preset = std::max(0, presets.getSelectedItemIndex());
-        theme.apply(preset, customAccent);
+        overrides.sanitise();
+        theme.apply(preset, overrides);
         const auto& palette = theme.colours();
-        swatch.setColour(juce::Label::backgroundColourId, palette.accent);
-        accentField.setText("#" + palette.accent.toDisplayString(false), false);
+
+        const std::array<juce::Colour, 4> resolved {
+            palette.accent, palette.background, palette.panel, palette.audio
+        };
+        for (std::size_t i = 0; i < colourRows.size(); ++i)
+        {
+            colourRows[i].swatch.setColourValue(resolved[i]);
+            colourRows[i].hexField.setText(workspace::ThemeOverrides::formatHexColour(resolved[i]), false);
+            colourRows[i].resetButton.setEnabled((overrides.*(colourRows[i].member)).has_value());
+        }
+
         message.setColour(juce::Label::textColourId, palette.muted);
         sendLookAndFeelChange();
         if (auto* window = findParentComponentOfClass<juce::DialogWindow>())
             window->setBackgroundColour(palette.background);
+        repaint();
         if (notify && onAppearanceChanged)
-            onAppearanceChanged(preset, customAccent);
+            onAppearanceChanged(preset, overrides);
     }
 
     WorkspaceTheme theme;
-    std::optional<juce::Colour> customAccent;
+    workspace::ThemeOverrides overrides;
+    RibbonPreferences ribbon;
     ShortcutKeys keys;
     std::optional<std::size_t> capturing;
-    juce::Label appearanceTitle { {}, "Appearance" }, shortcutsTitle { {}, "Keyboard shortcuts" };
-    juce::Label themeLabel { {}, "Theme" }, accentLabel { {}, "Accent" }, swatch, message;
+
+    juce::Viewport scrollView;
+    juce::Component content;
+
+    juce::Label appearanceTitle { {}, "Theme & Appearance" };
+    juce::Label themeLabel { {}, "Theme" };
     juce::ComboBox presets;
-    juce::TextEditor accentField;
-    juce::TextButton applyAccent { "Apply" }, resetAccent { "Use preset" }, restoreKeys { "Restore defaults" };
+    std::array<ColourOverrideRow, 4> colourRows;
+    juce::Label contrastLabel { {}, "Surface Contrast" };
+    juce::Slider contrastSlider;
+    juce::Label radiusLabel { {}, "Corner Roundness" };
+    juce::Slider radiusSlider;
+    juce::TextButton resetThemeButton { "Reset All Theme Overrides" };
+
+    juce::Label ribbonTitle { {}, "Ribbon & UI Sections" };
+    juce::ToggleButton showHeadersToggle { "Show section titles" };
+    juce::Label monitorModeLabel { {}, "Audio monitor mode" };
+    juce::ComboBox monitorModeBox;
+    juce::Label displayModeLabel { {}, "Ribbon display" };
+    juce::ComboBox displayModeBox;
+    juce::Label densityLabel { {}, "Icon density" };
+    juce::ComboBox densityBox;
+    std::array<RibbonSectionRow, ribbonSectionCount> sectionRows;
+    juce::TextButton resetRibbonButton { "Reset Ribbon Defaults" };
+
+    juce::Label shortcutsTitle { {}, "Keyboard shortcuts" };
+    juce::Label message;
+    juce::TextButton restoreKeys { "Restore defaults" };
     juce::ToggleButton autoInitToggle { "Auto-initialize controls when creating or linking automation" };
     std::array<juce::Label, shortcutDefinitions.size()> labels;
     std::array<BindingButton, shortcutDefinitions.size()> bindings;
@@ -265,8 +656,13 @@ void MainContentComponent::loadWorkspaceSettings()
     if (settings == nullptr || !settings->hasTagName("workspace"))
         return;
 
-    themePreset = juce::jlimit(0, static_cast<int>(workspace::palettes.size()) - 1, settings->getIntAttribute("theme"));
-    customAccent = parseAccent(settings->getStringAttribute("accent"));
+    themePreset = juce::jlimit(0, workspace::presetCount - 1, settings->getIntAttribute("theme"));
+    themeOverrides = workspace::ThemeOverrides::fromXml(settings->getChildByName("themeOverrides"),
+                                                        parseAccent(settings->getStringAttribute("accent")));
+    const auto* ribbonXml = settings->getChildByName("ribbon");
+    if (ribbonXml == nullptr)
+        ribbonXml = settings->getChildByName("RibbonPreferences");
+    ribbonPrefs = RibbonPreferences::fromXml(ribbonXml);
     libraryExpanded = settings->getBoolAttribute("library", true);
     libraryWidth = juce::jlimit(220, 380, settings->getIntAttribute("libraryWidth", 276));
     channelExpanded = settings->getBoolAttribute("channel", true);
@@ -378,8 +774,10 @@ void MainContentComponent::saveWorkspaceSettings()
 {
     juce::XmlElement settings("workspace");
     settings.setAttribute("theme", themePreset);
-    if (customAccent)
-        settings.setAttribute("accent", customAccent->toDisplayString(false));
+    if (themeOverrides.accent)
+        settings.setAttribute("accent", workspace::ThemeOverrides::formatHexColour(*themeOverrides.accent));
+    settings.addChildElement(themeOverrides.toXml().release());
+    settings.addChildElement(ribbonPrefs.toXml().release());
     settings.setAttribute("library", libraryExpanded);
     settings.setAttribute("libraryWidth", libraryWidth);
     settings.setAttribute("channel", channelExpanded);
@@ -439,13 +837,22 @@ void MainContentComponent::saveWorkspaceSettings()
 
 void MainContentComponent::applyWorkspaceTheme()
 {
-    theme.apply(themePreset, customAccent);
+    theme.apply(themePreset, themeOverrides);
     updateHeaderLogo();
     const auto& palette = theme.colours();
     for (auto* label : { &status, &routingTitle, &noteSelection })
         label->setColour(juce::Label::textColourId, palette.muted);
     sampleStatus.setColour(juce::Label::textColourId, palette.accent);
     sendLookAndFeelChange();
+    if (auto* window = findParentComponentOfClass<MainWindow>())
+    {
+        window->setBackgroundColour(palette.background);
+        if (headerLogo.isValid())
+            window->setIcon(headerLogo);
+        window->repaint();
+    }
+    topRibbon.repaint();
+    audioMonitor.repaint();
     if (auto* window = settingsWindow.getComponent())
     {
         if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(window->getContentComponent()))
@@ -800,15 +1207,24 @@ void MainContentComponent::showSettings(SettingsPage page)
         return;
     }
 
-    auto settings = std::make_unique<WorkspaceSettingsPanel>(themePreset, customAccent, keyBindings, autoInitializeControls);
-    settings->onAppearanceChanged = [safe = SafePointer(this)](int preset, std::optional<juce::Colour> accent)
+    auto settings = std::make_unique<WorkspaceSettingsPanel>(themePreset, themeOverrides, ribbonPrefs,
+                                                             keyBindings, autoInitializeControls);
+    settings->onAppearanceChanged = [safe = SafePointer(this)](int preset, const workspace::ThemeOverrides& updatedOverrides)
     {
         if (safe)
         {
             safe->themePreset = preset;
-            safe->customAccent = accent;
+            safe->themeOverrides = updatedOverrides;
             safe->applyWorkspaceTheme();
             safe->saveWorkspaceSettings();
+        }
+    };
+    settings->onRibbonChanged = [safe = SafePointer(this)](const RibbonPreferences& updatedRibbon)
+    {
+        if (safe)
+        {
+            safe->ribbonPrefs = updatedRibbon;
+            safe->applyRibbonPreferences();
         }
     };
     settings->onShortcutsChanged = [safe = SafePointer(this)](const ShortcutKeys& keys)
