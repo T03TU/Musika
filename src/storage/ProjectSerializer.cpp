@@ -470,7 +470,7 @@ bool readEvents(const juce::var& item, Pattern& pattern, ChannelData& row, int v
 {
     const auto steps = item.getProperty("steps", {});
     const auto notes = item.getProperty("notes", {});
-    if (!steps.isArray() || steps.size() != pattern.stepCount() || !notes.isArray() || notes.size() > maxNotesPerChannel)
+    if (!steps.isArray() || steps.size() > pattern.stepCount() || !notes.isArray() || notes.size() > maxNotesPerChannel)
         return false;
 
     for (int i = 0; i < steps.size(); ++i)
@@ -818,8 +818,11 @@ juce::Result ProjectSerializer::serialiseToMemory(const engine::Project& state, 
         for (std::size_t i = 0; i < rows.size(); ++i)
         {
             Array steps, notes;
-            for (int step = 0; step < pattern.data.stepCount(); ++step)
-                steps.add(rows[i].steps[static_cast<std::size_t>(step)]);
+            const int stepWriteCount = pattern.data.getBars() <= 16
+                ? pattern.data.stepCount()
+                : (rows[i].steps.lastActive() + 1);
+            for (int step = 0; step < stepWriteCount; ++step)
+                steps.add(static_cast<bool>(rows[i].steps[static_cast<std::size_t>(step)]));
             for (const auto& note : rows[i].notes)
             {
                 auto entry = object({ { "noteNumber", note.noteNumber }, { "start", note.start },

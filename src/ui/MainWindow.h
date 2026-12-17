@@ -188,11 +188,17 @@ private:
     void setRackFilter(ChannelRackComponent::Filter);
     void revealRackRow(int y);
     void changePatternLength();
+    void deletePattern(int patternId);
+    void performDeletePattern(int patternId);
+    void refreshChannelPickers();
+    void copySelectedRackRow();
+    void pasteToSelectedRackRow();
     void refreshChannel();
     void refreshPatterns();
     void refreshRouting();
     void refreshProject(int patternId, int channelId);
-    void publishEdit(bool commit = true);
+    enum class EditKind { full, liveMix, liveParam };
+    void publishEdit(bool commit = true, EditKind kind = EditKind::full);
     void undo(bool redo);
     void updateTitle();
     using MediaWork = std::function<Action(std::stop_token)>;
@@ -285,7 +291,8 @@ private:
                         tapTempoButton { "Tempo Tapper", WorkspaceIconButton::Icon::tapTempo },
                         audioButton { "Audio Settings", WorkspaceIconButton::Icon::audioSettings },
                         settingsButton { "Settings", WorkspaceIconButton::Icon::settings };
-    juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" }, relink { "Relink" }, openSamplerButton { "Sampler" };
+    juce::TextButton newPattern { "New Pattern" }, duplicate { "Duplicate" }, rename { "Rename" },
+                     deletePatternButton { "Delete" }, relink { "Relink" }, openSamplerButton { "Sampler" };
     WorkspaceIconButton typingPiano { "Typing piano", WorkspaceIconButton::Icon::piano },
                         typingOptions { "Piano input", WorkspaceIconButton::Icon::inputSettings },
                         recordNotes { "Record notes", WorkspaceIconButton::Icon::record },
@@ -314,7 +321,7 @@ private:
                      pianoScoreMenuButton { "Score" };
     juce::Label inspectorTitle, routingTitle, outputStatus, noteSelection;
     juce::Rectangle<int> sidebarBounds, inspectorBounds, footerBounds;
-    juce::ComboBox patternPicker, channelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom;
+    juce::ComboBox patternPicker, channelPicker, pianoChannelPicker, routing, bars, pianoSnap, pianoZoom, playlistSnap, playlistZoom;
     juce::ToggleButton mute { "Mute" };
     juce::Slider bpm, gain, pan, outputVolume;
     juce::Label position, projectTitle, sampleStatus, status;
@@ -371,6 +378,31 @@ private:
     engine::ProjectHistory history;
     std::uint64_t projectEpoch {};
     bool dirty {}, controlDragging {}, mediaBusy {};
+    bool pendingSequencerPublish {};
+    std::uint64_t lastSyncedHistoryRev { 0 };
+    double lastStopClickMs { 0.0 };
+    struct RackRowClipboard
+    {
+        engine::ChannelData::StepGrid steps;
+        std::vector<engine::MidiNoteEvent> notes;
+        int sourceBars { 1 };
+    };
+    std::optional<RackRowClipboard> rackRowClipboard;
+    struct TransportRenderCache
+    {
+        bool initialized { false };
+        bool playing { false };
+        bool song { false };
+        bool precounting { false };
+        int barNum { -1 };
+        int beatInBar { -1 };
+        bool hasOutput { false };
+        juce::String midiText;
+        double playlistPlayhead { -1.0 };
+        double rackPlayhead { -1.0 };
+        double pianoPlayhead { -1.0 };
+        double startMarkerBeat { -1.0 };
+    } transportCache;
     unsigned lastUnderruns {};
     std::atomic<float> exportProgress {};
     std::jthread mediaWorker;

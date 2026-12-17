@@ -30,7 +30,7 @@ void MainContentComponent::importSample(const juce::File& file)
         const auto name = file.getFileNameWithoutExtension();
         const int index = safe->project.addChannel(name, file, std::move(sample));
         safe->workingPattern.addChannel(name);
-        safe->channelPicker.addItem(name, index + 1);
+        safe->refreshChannelPickers();
         safe->selectChannel(index);
         safe->publishEdit();
         safe->showEditor(Pane::rack);

@@ -377,3 +377,55 @@ TEST_CASE("ProjectSerializer round-trips extended Piano Roll note properties and
     CHECK_FALSE(notes[1].isMuted());
     CHECK(notes[0].isMuted());
 }
+
+TEST_CASE("Project removePattern removes referencing clips, guards the last pattern, and round-trips")
+{
+    const juce::TemporaryFile manifest(".musika");
+    Project project;
+    project.addChannel("Synth", {}, {});
+    NamedPattern p2 { 2, Pattern("Pattern 2") };
+    p2.data.addChannel("Synth");
+    NamedPattern p3 { 3, Pattern("Pattern 3") };
+    p3.data.addChannel("Synth");
+    p3.data.addNote(0, { 60, 0, ticksPerStep });
+    project.patterns.push_back(std::move(p2));
+    project.patterns.push_back(std::move(p3));
+    project.clips = {
+        { 1, 0, 0, 1 },
+        { 2, 0, ticksPerBar, 2 },
+        { 3, 1, 0, 3 }
+    };
+
+    CHECK(project.countPatternClips(2) == 1);
+    REQUIRE(project.removePattern(2));
+    CHECK(project.patterns.size() == 2);
+    CHECK(project.countPatternClips(2) == 0);
+    CHECK(project.clips.size() == 2);
+    REQUIRE(project.removePattern(3));
+    CHECK(project.patterns.size() == 1);
+    CHECK_FALSE(project.removePattern(1));
+
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), project).wasOk());
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    CHECK(loaded.patterns.size() == 1);
+    CHECK(loaded.clips.size() == 1);
+}
+
+TEST_CASE("ProjectSerializer round-trips patterns longer than 16 bars")
+{
+    const juce::TemporaryFile manifest(".musika");
+    Project original;
+    original.addChannel("Lead", {}, {});
+    REQUIRE(original.patterns.front().data.setBars(32));
+    original.patterns.front().data.getChannels().front().steps[500] = true;
+    original.patterns.front().data.addNote(0, { 67, 24 * ticksPerBar, ticksPerBeat });
+
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), original).wasOk());
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    CHECK(loaded.patterns.front().data.getBars() == 32);
+    CHECK(loaded.patterns.front().data.getChannels().front().steps[500]);
+    REQUIRE(loaded.patterns.front().data.getChannels().front().notes.size() == 1);
+    CHECK(loaded.patterns.front().data.getChannels().front().notes.front().start == 24 * ticksPerBar);
+}

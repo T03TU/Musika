@@ -9,6 +9,7 @@
 #include "engine/AudioEngine.h"
 #include "ui/FileSettingsPanel.h"
 #include "ui/MixerComponent.h"
+#include "ui/WorkspaceShortcuts.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 
@@ -513,4 +514,13 @@ TEST_CASE("AudioEngine monitor ring buffer feeds AudioMonitorComponent snapshots
     CHECK(monitor.mode() == musika::ui::AudioMonitorComponent::Mode::Combined);
     monitor.setMode(musika::ui::AudioMonitorComponent::Mode::Oscilloscope);
     CHECK(monitor.mode() == musika::ui::AudioMonitorComponent::Mode::Oscilloscope);
+}
+
+TEST_CASE("Shortcut defaults bind Ctrl+D to Deselect notes and Ctrl+B to Duplicate notes")
+{
+    const auto defaults = musika::ui::defaultShortcuts();
+    const auto& deselect = defaults[static_cast<std::size_t>(musika::ui::Shortcut::deselectNotes)];
+    const auto& duplicate = defaults[static_cast<std::size_t>(musika::ui::Shortcut::duplicateNotes)];
+    CHECK(deselect == juce::KeyPress('D', juce::ModifierKeys::commandModifier, 0));
+    CHECK(duplicate == juce::KeyPress('B', juce::ModifierKeys::commandModifier, 0));
 }

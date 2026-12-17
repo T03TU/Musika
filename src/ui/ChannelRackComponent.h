@@ -47,6 +47,7 @@ public:
 
     void animateTarget(const engine::AutomationTarget& target);
     void repaintAutomationIndicators();
+    void repaintPlayhead(double prevBeat, double nextBeat);
 
     std::function<void(int)> onChannelSelected;
     std::function<void(int)> onOpenSampler;
@@ -68,6 +69,9 @@ public:
     std::function<void(int channelId)> onOpenInstrument;
     std::function<void(int channelId, const juce::String& name, std::uint32_t colourArgb, std::uint16_t iconId)> onCustomizeChannel;
     std::function<void(int channelIndex, int newBus)> onChannelDestinationChanged;
+    std::function<void(int channelIndex)> onCopyChannelPattern;
+    std::function<void(int channelIndex)> onPasteChannelPattern;
+    std::function<bool()> canPasteChannelPattern;
     std::function<std::vector<std::pair<juce::String, juce::String>>()> listReplaceableInstruments;
     std::function<bool()> canEditSequence;
 

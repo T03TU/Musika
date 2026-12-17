@@ -128,7 +128,7 @@ void drawSegmentedBar(juce::Graphics& g, juce::Rectangle<float> barArea,
 AudioMonitorComponent::AudioMonitorComponent(engine::AudioEngine& engine)
     : audioEngine(engine)
 {
-    setOpaque(false);
+    setOpaque(true);
     setTooltip("Audio Monitor (Click to switch mode, Right-click for options)");
 }
 
@@ -144,6 +144,13 @@ void AudioMonitorComponent::refresh()
 
     updateBallistics(rawPeakL, rawRmsL, peakL, rmsL, holdL, holdFramesL, clippedL);
     updateBallistics(rawPeakR, rawRmsR, peakR, rmsR, holdR, holdFramesR, clippedR);
+    const bool silent = rawPeakL < 1.0e-4f && rawPeakR < 1.0e-4f
+        && peakL < 1.0e-4f && peakR < 1.0e-4f
+        && holdL < 1.0e-4f && holdR < 1.0e-4f
+        && rmsL < 1.0e-4f && rmsR < 1.0e-4f;
+    if (silent && wasSilent)
+        return;
+    wasSilent = silent;
     repaint();
 }
 
@@ -166,6 +173,7 @@ void AudioMonitorComponent::setMode(Mode newMode)
 void AudioMonitorComponent::paint(juce::Graphics& g)
 {
     const auto& pal = workspace::colours(*this);
+    g.fillAll(pal.panel);
     const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
     const float radius = juce::jmin(6.0f, workspace::cornerRadius(*this));
 

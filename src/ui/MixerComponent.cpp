@@ -114,8 +114,97 @@ struct MixerComponent::Strip final : juce::Component
         }
     };
 
-    Strip(MixerComponent& parent, int number) : owner(parent), index(number), name(busName(parent.project, number))
+    struct MeterView final : juce::Component
     {
+        MeterView(MixerComponent& o, int idx) : owner(o), index(idx)
+        {
+            setOpaque(true);
+            setInterceptsMouseClicks(false, false);
+        }
+
+        void resetHold() noexcept
+        {
+            hold.fill(0.0f);
+            holdUntil.fill(0.0);
+            lastPaintedPeak = {};
+            lastHoldActive = false;
+        }
+
+        engine::StereoPeak currentPeaks() const noexcept
+        {
+            auto peaks = owner.sequencer.stereoMeter(index);
+            if (index >= 0 && static_cast<std::size_t>(index) < owner.project.buses.size())
+            {
+                const auto& binding = owner.project.buses[static_cast<std::size_t>(index)].inputBinding;
+                if (binding.hasExternalInput() && binding.alwaysMeterExt)
+                {
+                    const auto ext = owner.sequencer.extStereoMeter(index);
+                    peaks.left = std::max(peaks.left, ext.left);
+                    peaks.right = std::max(peaks.right, ext.right);
+                }
+            }
+            return peaks;
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            const auto& theme = workspace::colours(*this);
+            g.fillAll(index == 0 ? theme.raised : theme.panel);
+
+            const auto peaks = currentPeaks();
+            const std::array levels { peaks.left, peaks.right };
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            const auto bounds = getLocalBounds();
+            auto bars = bounds.withTrimmedBottom(15).reduced(3, 1);
+            const auto barWidth = bars.getWidth() / 2;
+            for (std::size_t channel = 0; channel < levels.size(); ++channel)
+            {
+                const auto peak = levels[channel];
+                if (peak > hold[channel] || now >= holdUntil[channel])
+                {
+                    hold[channel] = peak;
+                    holdUntil[channel] = now + 1000.0;
+                }
+                const auto bar = bars.removeFromLeft(barWidth).reduced(2, 0);
+                const auto y = [&](float level)
+                {
+                    const auto db = juce::Decibels::gainToDecibels(level, -60.0f);
+                    return bar.getBottom() - 1 - juce::roundToInt(std::clamp((db + 60.0f) / 66.0f, 0.0f, 1.0f)
+                                                                  * std::max(0, bar.getHeight() - 1));
+                };
+                g.setColour(theme.background);
+                g.fillRoundedRectangle(bar.toFloat(), 2.0f);
+                if (peak > 0.001f)
+                {
+                    g.setColour(peak > 1.0f ? juce::Colour(0xfff6877c) : theme.signal);
+                    g.fillRoundedRectangle(bar.withTop(y(peak)).toFloat(), 2.0f);
+                }
+                if (hold[channel] > 0.001f)
+                {
+                    g.setColour(hold[channel] > 1.0f ? juce::Colour(0xfff6877c) : theme.accent);
+                    g.drawHorizontalLine(y(hold[channel]), static_cast<float>(bar.getX()), static_cast<float>(bar.getRight()));
+                }
+            }
+            const auto held = std::max(hold[0], hold[1]);
+            lastPaintedPeak = peaks;
+            lastHoldActive = held > 0.001f;
+            g.setColour(held > 1.0f ? juce::Colour(0xfff6877c) : theme.muted);
+            g.setFont(workspace::font(10.0f));
+            g.drawText(levelText(held), bounds.withTrimmedTop(bounds.getHeight() - 15), juce::Justification::centred);
+        }
+
+        MixerComponent& owner;
+        int index;
+        std::array<float, 2> hold {};
+        std::array<double, 2> holdUntil {};
+        engine::StereoPeak lastPaintedPeak {};
+        bool lastHoldActive { false };
+    };
+
+    Strip(MixerComponent& parent, int number)
+        : owner(parent), index(number), name(busName(parent.project, number)), meterView(parent, number)
+    {
+        setOpaque(true);
         configureFader(gain);
         horizontal(pan, -1.0, 1.0, 0.01, 35);
         const auto label = busName(owner.project, index);
@@ -149,9 +238,9 @@ struct MixerComponent::Strip final : juce::Component
             if (owner.onEdit) owner.onEdit(true);
         };
         solo.onClick = [this] { owner.toggleSolo(index); };
-        owner.bindSlider(gain, [this](float value) { return setMix(&MixSettings::gain, value); });
-        owner.bindSlider(pan, [this](float value) { return setMix(&MixSettings::pan, value); });
-        for (auto* control : std::initializer_list<juce::Component*> { &name, &arm, &gain, &pan, &mute, &solo, &route })
+        owner.bindSlider(gain, [this](float value) { return setMix(&MixSettings::gain, value); }, true);
+        owner.bindSlider(pan, [this](float value) { return setMix(&MixSettings::pan, value); }, true);
+        for (auto* control : std::initializer_list<juce::Component*> { &name, &arm, &gain, &pan, &mute, &solo, &route, &meterView })
             addAndMakeVisible(*control);
         arm.setVisible(index != 0);
         solo.setVisible(index != 0);
@@ -184,8 +273,13 @@ struct MixerComponent::Strip final : juce::Component
 
     bool setMix(float MixSettings::*field, float value)
     {
-        auto& current = owner.project.buses[static_cast<std::size_t>(index)].*field;
-        return std::exchange(current, value) != value;
+        auto& bus = owner.project.buses[static_cast<std::size_t>(index)];
+        auto& current = bus.*field;
+        if (std::exchange(current, value) == value)
+            return false;
+        if (owner.dragging == &gain || owner.dragging == &pan)
+            owner.sequencer.setLiveBusMix(index, bus.gain, bus.pan, bus.muted, bus.stereoWidth);
+        return true;
     }
 
     void sync()
@@ -246,13 +340,14 @@ struct MixerComponent::Strip final : juce::Component
         mute.setBounds(switches.removeFromLeft(55));
         solo.setBounds(switches);
         pan.setBounds(area.removeFromBottom(25));
-        meter = area.removeFromRight(44).reduced(1, 3);
+        meterView.setBounds(area.removeFromRight(44).reduced(1, 3));
         gain.setBounds(area.reduced(1, 2));
     }
 
     void paint(juce::Graphics& g) override
     {
         const auto& theme = workspace::colours(*this);
+        g.fillAll(theme.canvas);
         const auto card = getLocalBounds().toFloat().reduced(1.0f);
         g.setColour(index == 0 ? theme.raised : theme.panel);
         g.fillRoundedRectangle(card, 7.0f);
@@ -267,58 +362,12 @@ struct MixerComponent::Strip final : juce::Component
             g.setFont(workspace::font(9.5f, juce::Font::bold));
             g.drawText("IN", inBadge, juce::Justification::centred);
         }
-
-        auto peaks = owner.sequencer.stereoMeter(index);
-        if (index >= 0 && static_cast<std::size_t>(index) < owner.project.buses.size())
-        {
-            const auto& binding = owner.project.buses[static_cast<std::size_t>(index)].inputBinding;
-            if (binding.hasExternalInput() && binding.alwaysMeterExt)
-            {
-                const auto ext = owner.sequencer.extStereoMeter(index);
-                peaks.left = std::max(peaks.left, ext.left);
-                peaks.right = std::max(peaks.right, ext.right);
-            }
-        }
-        const std::array levels { peaks.left, peaks.right };
-        const auto now = juce::Time::getMillisecondCounterHiRes();
-        auto bars = meter.withTrimmedBottom(15).reduced(3, 1);
-        const auto barWidth = bars.getWidth() / 2;
-        for (std::size_t channel = 0; channel < levels.size(); ++channel)
-        {
-            const auto peak = levels[channel];
-            if (peak > hold[channel] || now >= holdUntil[channel])
-            {
-                hold[channel] = peak;
-                holdUntil[channel] = now + 1000.0;
-            }
-            const auto bar = bars.removeFromLeft(barWidth).reduced(2, 0);
-            const auto y = [&](float level)
-            {
-                const auto db = juce::Decibels::gainToDecibels(level, -60.0f);
-                return bar.getBottom() - 1 - juce::roundToInt(std::clamp((db + 60.0f) / 66.0f, 0.0f, 1.0f)
-                                                              * std::max(0, bar.getHeight() - 1));
-            };
-            g.setColour(theme.background);
-            g.fillRoundedRectangle(bar.toFloat(), 2.0f);
-            if (peak > 0.001f)
-            {
-                g.setColour(peak > 1.0f ? juce::Colour(0xfff6877c) : theme.signal);
-                g.fillRoundedRectangle(bar.withTop(y(peak)).toFloat(), 2.0f);
-            }
-            if (hold[channel] > 0.001f)
-            {
-                g.setColour(hold[channel] > 1.0f ? juce::Colour(0xfff6877c) : theme.accent);
-                g.drawHorizontalLine(y(hold[channel]), static_cast<float>(bar.getX()), static_cast<float>(bar.getRight()));
-            }
-        }
-        const auto held = std::max(hold[0], hold[1]);
-        g.setColour(held > 1.0f ? juce::Colour(0xfff6877c) : theme.muted);
-        g.setFont(workspace::font(10.0f));
-        g.drawText(levelText(held), meter.withTrimmedTop(meter.getHeight() - 15), juce::Justification::centred);
     }
 
     void paintOverChildren(juce::Graphics& g) override
     {
+        if (!owner.project.hasActiveAutomation() && !owner.flashState.target.has_value())
+            return;
         if (!owner.queryAutomatedValue && !owner.flashState.target.has_value())
             return;
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
@@ -342,9 +391,8 @@ struct MixerComponent::Strip final : juce::Component
     RecordArmButton arm;
     juce::Slider gain, pan;
     juce::ToggleButton mute { "Mute" }, solo { "Solo" };
-    juce::Rectangle<int> meter, inBadge;
-    std::array<float, 2> hold {};
-    std::array<double, 2> holdUntil {};
+    MeterView meterView;
+    juce::Rectangle<int> inBadge;
     std::vector<std::pair<juce::Component*, std::unique_ptr<RightClickAutoHook>>> autoHooks;
 };
 
@@ -469,7 +517,15 @@ struct MixerComponent::Inspector final : juce::Component
         width.setDoubleClickReturnValue(true, 1.0);
         width.textFromValueFunction = [](double value) { return juce::String(juce::roundToInt(value * 100.0)) + "%"; };
         width.valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue() / 100.0; };
-        owner.bindSlider(width, [this](float value) { return std::exchange(settings().stereoWidth, value) != value; });
+        owner.bindSlider(width, [this](float value)
+        {
+            auto& bus = settings();
+            if (std::exchange(bus.stereoWidth, value) == value)
+                return false;
+            if (owner.dragging == &width)
+                owner.sequencer.setLiveBusMix(owner.selected, bus.gain, bus.pan, bus.muted, bus.stereoWidth);
+            return true;
+        }, true);
         resetEQ.onClick = [this]
         {
             if (!settings().trackEQ)
@@ -619,6 +675,8 @@ struct MixerComponent::Inspector final : juce::Component
 
     void paintContentAutomation(juce::Graphics& g) const
     {
+        if (!owner.project.hasActiveAutomation() && !owner.flashState.target.has_value())
+            return;
         if (!owner.queryAutomatedValue && !owner.flashState.target.has_value())
             return;
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
@@ -1008,8 +1066,14 @@ struct MixerComponent::Inspector final : juce::Component
     static constexpr std::array bandNames { "Low shelf", "Mid bell", "High shelf" };
 };
 
+void MixerComponent::StripContainer::paint(juce::Graphics& g)
+{
+    g.fillAll(workspace::colours(*this).canvas);
+}
+
 MixerComponent::MixerComponent(Project& state, Sequencer& source) : project(state), sequencer(source)
 {
+    setOpaque(true);
     stripView.setViewedComponent(&stripContents, false);
     stripView.setScrollBarThickness(10);
     addAndMakeVisible(stripView);
@@ -1020,15 +1084,22 @@ MixerComponent::MixerComponent(Project& state, Sequencer& source) : project(stat
 
 MixerComponent::~MixerComponent() { stripView.setViewedComponent(nullptr, false); }
 
-void MixerComponent::bindSlider(juce::Slider& slider, std::function<bool(float)> set)
+void MixerComponent::bindSlider(juce::Slider& slider, std::function<bool(float)> set, bool isBusMix)
 {
     slider.onDragStart = [this, &slider] { dragging = &slider; dragChanged = false; };
-    slider.onValueChange = [this, &slider, set = std::move(set)]
+    slider.onValueChange = [this, &slider, set = std::move(set), isBusMix]
     {
         if (!set(static_cast<float>(slider.getValue())))
             return;
         if (dragging == &slider)
+        {
             dragChanged = true;
+            if (isBusMix && onLiveMixEdit)
+            {
+                onLiveMixEdit();
+                return;
+            }
+        }
         if (onEdit) onEdit(dragging != &slider);
     };
     slider.onDragEnd = [this, &slider]
@@ -1077,10 +1148,7 @@ void MixerComponent::invalidateMenus(bool newProject)
         inspector->view.setViewPosition(0, 0);
     }
     for (auto& strip : tracks)
-    {
-        strip->hold.fill(0.0f);
-        strip->holdUntil.fill(0.0);
-    }
+        strip->meterView.resetHold();
 }
 
 void MixerComponent::syncInspector()
@@ -1153,8 +1221,15 @@ void MixerComponent::refreshMeters()
         return;
     const auto visible = stripView.getViewArea();
     for (auto& track : tracks)
-        if (visible.intersects(track->getBounds()))
-            track->repaint(track->meter);
+    {
+        if (!visible.intersects(track->getBounds()))
+            continue;
+        const auto peaks = track->meterView.currentPeaks();
+        const bool peakChanged = std::abs(peaks.left - track->meterView.lastPaintedPeak.left) > 1.0e-4f
+            || std::abs(peaks.right - track->meterView.lastPaintedPeak.right) > 1.0e-4f;
+        if (peakChanged || track->meterView.lastHoldActive)
+            track->meterView.repaint();
+    }
 }
 
 void MixerComponent::animateTarget(const AutomationTarget& target)

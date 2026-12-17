@@ -8,7 +8,9 @@
 #include "Metronome.h"
 #include <atomic>
 #include <bitset>
+#include <memory>
 #include <optional>
+#include <unordered_map>
 
 namespace musika::plugins { class HostedProcessor; }
 
@@ -184,14 +186,23 @@ struct PlaybackSnapshot
         bool operator==(const TrackedTargetKey&) const = default;
     };
 
-    PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t mixerGeneration);
+    struct CachedPatternEvents
+    {
+        Pattern source;
+        std::shared_ptr<const std::vector<PlaybackEvent>> events;
+    };
+    using PatternEventCache = std::unordered_map<int, CachedPatternEvents>;
+
+    PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t mixerGeneration,
+                     PatternEventCache* cache = nullptr);
 
     double bpm;
     double patternEnd {};
     double songEnd {};
+    double maxPatternBeats { 4.0 };
     double longestVoiceBeats {};
-    std::vector<PlaybackEvent> patternEvents;
-    std::vector<std::vector<PlaybackEvent>> songPatterns;
+    std::shared_ptr<const std::vector<PlaybackEvent>> patternEvents;
+    std::vector<std::shared_ptr<const std::vector<PlaybackEvent>>> songPatterns;
     std::vector<PlaybackPatternClip> patternClips;
     std::vector<PlaybackAudioClip> audioClips;
     std::vector<PlaybackChannel> channels;
@@ -230,9 +241,14 @@ public:
     void collectRetired();
     void togglePlay() noexcept;
     void stop() noexcept;
+    void resetToStartOfProject() noexcept;
     void seek(double beat) noexcept;
     void seek(double beat, bool song) noexcept;
     void setSongMode(bool song) noexcept;
+    double startPosition(bool song) const noexcept;
+    void setLiveBusMix(int busIndex, float gain, float pan, bool muted, float stereoWidth) noexcept;
+    void setLiveChannelMix(int channelIndex, float gain, float pan, bool muted) noexcept;
+    void clearLiveMixOverrides() noexcept;
     void setOutputGain(float gain) noexcept;
     void setMetronomeSettings(const MetronomeSettings& settings) noexcept;
     MetronomeSettings getMetronomeSettings() const noexcept;
@@ -366,6 +382,8 @@ private:
     unsigned lastCommand {};
     std::atomic<double> seekBeat {};
     std::atomic<double> displayBeat {};
+    std::atomic<double> songStartBeat { 0.0 };
+    std::atomic<double> patternStartBeat { 0.0 };
     std::atomic<float> outputGain { 1.0f };
     juce::SmoothedValue<float> smoothedOutputGain { 1.0f };
     std::atomic<unsigned> underruns {};
@@ -441,5 +459,26 @@ private:
     };
     std::array<AtomicAutomationTelemetry, maxChannels> automationTelemetry {};
     std::array<AtomicAutomatedTarget, maxTrackedAutomationTargets> automatedTargets {};
+
+    struct AtomicBusMix
+    {
+        std::atomic<bool> active { false };
+        std::atomic<float> gain { 1.0f };
+        std::atomic<float> pan { 0.0f };
+        std::atomic<bool> muted { false };
+        std::atomic<float> stereoWidth { 1.0f };
+    };
+    struct AtomicChannelMix
+    {
+        std::atomic<bool> active { false };
+        std::atomic<float> gain { 0.8f };
+        std::atomic<float> pan { 0.0f };
+        std::atomic<bool> muted { false };
+    };
+    std::array<AtomicBusMix, maxBusCount> liveBusMix {};
+    std::array<AtomicChannelMix, maxChannels> liveChannelMix {};
+    std::atomic<bool> hasLiveMixOverride { false };
+    std::atomic<std::size_t> activeAutomatedTargetCount { 0 };
+    PlaybackSnapshot::PatternEventCache patternEventCache;
 };
 }

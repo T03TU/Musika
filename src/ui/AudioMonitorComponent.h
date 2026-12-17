@@ -66,5 +66,6 @@ private:
     int holdFramesR { 0 };
     bool clippedL { false };
     bool clippedR { false };
+    bool wasSilent { false };
 };
 }

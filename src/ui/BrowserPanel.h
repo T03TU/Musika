@@ -71,6 +71,7 @@ public:
     std::function<void(const juce::String&)> onAddEffect;
     std::function<void(const juce::File&)> onOpenProject;
     std::function<void(int)> onSelectPattern;
+    std::function<void(int)> onDeletePattern;
     std::function<void(int)> onSelectChannel;
     std::function<void(int, int)> onOpenEffect;
     std::function<void(std::uint64_t)> onRestoreHistory;

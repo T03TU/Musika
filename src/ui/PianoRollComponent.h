@@ -62,6 +62,7 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void paintRuler(juce::Graphics&, int height) const;
+    void repaintPlayhead(double prevBeat, double nextBeat, juce::Component* ruler = nullptr);
     void seekFromRuler(int x);
     void paintNoteControls(juce::Graphics&, int height);
     void changeNoteControl(juce::Point<int> position, int height, bool start);
@@ -74,6 +75,7 @@ public:
     std::function<void(int pitch, float velocity)> onAuditionNote;
     std::function<void(int channelIndex)> onSwitchChannel;
     double playhead { -1.0 };
+    double startMarkerBeat { 0.0 };
     std::optional<engine::Tick> stepCursor;
     std::vector<engine::MidiNoteEvent> stepPreview;
     int scaleRoot {};

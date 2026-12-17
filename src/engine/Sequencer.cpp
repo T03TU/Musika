@@ -489,7 +489,8 @@ std::shared_ptr<const Sample> makeTone()
     return tone;
 }
 
-PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t generation)
+PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t generation,
+                                   PatternEventCache* cache)
     : bpm(project.bpm), buses(project.buses), mixerGeneration(generation), workingBpm(project.bpm)
 {
     if (!routingOrder(buses, busOrder))
@@ -525,11 +526,36 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
 
     auto byBeat = [](const PlaybackEvent& a, const PlaybackEvent& b) { return a.beat < b.beat; };
     songPatterns.reserve(project.patterns.size());
+    maxPatternBeats = 4.0;
     for (const auto& pattern : project.patterns)
     {
-        auto& events = songPatterns.emplace_back();
-        appendEvents(events, pattern.data, 0.0);
-        std::stable_sort(events.begin(), events.end(), byBeat);
+        maxPatternBeats = std::max(maxPatternBeats, toBeats(pattern.data.length()));
+        if (cache != nullptr)
+        {
+            const auto found = cache->find(pattern.id);
+            if (found != cache->end() && found->second.source == pattern.data && found->second.events != nullptr)
+            {
+                songPatterns.push_back(found->second.events);
+                continue;
+            }
+        }
+        auto events = std::make_shared<std::vector<PlaybackEvent>>();
+        appendEvents(*events, pattern.data, 0.0);
+        std::stable_sort(events->begin(), events->end(), byBeat);
+        if (cache != nullptr)
+            (*cache)[pattern.id] = { pattern.data, events };
+        songPatterns.push_back(std::move(events));
+    }
+
+    if (cache != nullptr && cache->size() > project.patterns.size())
+    {
+        for (auto it = cache->begin(); it != cache->end();)
+        {
+            if (project.findPattern(it->first) == nullptr)
+                it = cache->erase(it);
+            else
+                ++it;
+        }
     }
 
     if (const auto* active = project.findPattern(activePatternId))
@@ -805,7 +831,8 @@ Sequencer::~Sequencer()
 void Sequencer::publish(const Project& project, int activePatternId, SoloTracks solo, std::uint64_t generation)
 {
     collectRetired();
-    delete pending.exchange(new PlaybackSnapshot(project, activePatternId, solo, generation));
+    delete pending.exchange(new PlaybackSnapshot(project, activePatternId, solo, generation, &patternEventCache));
+    clearLiveMixOverrides();
 }
 
 void Sequencer::collectRetired()
@@ -820,6 +847,18 @@ void Sequencer::togglePlay() noexcept
 
 void Sequencer::stop() noexcept
 {
+    const bool song = (command.load() & songBit) != 0;
+    const double start = (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
+    seekBeat.store(start);
+    auto previous = command.load();
+    while (!command.compare_exchange_weak(previous, (previous & ~playingBit) + resetIncrement)) {}
+    displayBeat.store(start);
+}
+
+void Sequencer::resetToStartOfProject() noexcept
+{
+    const bool song = (command.load() & songBit) != 0;
+    (song ? songStartBeat : patternStartBeat).store(0.0, std::memory_order_relaxed);
     seekBeat.store(0.0);
     auto previous = command.load();
     while (!command.compare_exchange_weak(previous, (previous & ~playingBit) + resetIncrement)) {}
@@ -836,10 +875,50 @@ void Sequencer::seek(double position, bool song) noexcept
     if (!std::isfinite(position))
         return;
     const auto target = std::max(0.0, position);
+    (song ? songStartBeat : patternStartBeat).store(target, std::memory_order_relaxed);
     seekBeat.store(target);
     auto previous = command.load();
     while (!command.compare_exchange_weak(previous, ((previous & ~songBit) + resetIncrement) | (song ? songBit : 0u))) {}
     displayBeat.store(target);
+}
+
+double Sequencer::startPosition(bool song) const noexcept
+{
+    return (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
+}
+
+void Sequencer::setLiveBusMix(int busIndex, float gain, float pan, bool muted, float stereoWidth) noexcept
+{
+    if (!juce::isPositiveAndBelow(busIndex, static_cast<int>(liveBusMix.size())))
+        return;
+    auto& slot = liveBusMix[static_cast<std::size_t>(busIndex)];
+    slot.gain.store(gain, std::memory_order_relaxed);
+    slot.pan.store(pan, std::memory_order_relaxed);
+    slot.muted.store(muted, std::memory_order_relaxed);
+    slot.stereoWidth.store(stereoWidth, std::memory_order_relaxed);
+    slot.active.store(true, std::memory_order_release);
+    hasLiveMixOverride.store(true, std::memory_order_release);
+}
+
+void Sequencer::setLiveChannelMix(int channelIndex, float gain, float pan, bool muted) noexcept
+{
+    if (!juce::isPositiveAndBelow(channelIndex, static_cast<int>(liveChannelMix.size())))
+        return;
+    auto& slot = liveChannelMix[static_cast<std::size_t>(channelIndex)];
+    slot.gain.store(gain, std::memory_order_relaxed);
+    slot.pan.store(pan, std::memory_order_relaxed);
+    slot.muted.store(muted, std::memory_order_relaxed);
+    slot.active.store(true, std::memory_order_release);
+    hasLiveMixOverride.store(true, std::memory_order_release);
+}
+
+void Sequencer::clearLiveMixOverrides() noexcept
+{
+    hasLiveMixOverride.store(false, std::memory_order_release);
+    for (auto& slot : liveBusMix)
+        slot.active.store(false, std::memory_order_release);
+    for (auto& slot : liveChannelMix)
+        slot.active.store(false, std::memory_order_release);
 }
 
 void Sequencer::setOutputGain(float gain) noexcept
@@ -850,11 +929,12 @@ void Sequencer::setOutputGain(float gain) noexcept
 
 void Sequencer::setSongMode(bool song) noexcept
 {
-    seekBeat.store(0.0);
+    const double start = (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
+    seekBeat.store(start);
     auto previous = command.load();
     while (!command.compare_exchange_weak(previous, ((previous & ~(playingBit | songBit)) + resetIncrement)
                                                        | (song ? songBit : 0u))) {}
-    displayBeat.store(0.0);
+    displayBeat.store(start);
 }
 
 void Sequencer::setMetronomeSettings(const MetronomeSettings& settings) noexcept
@@ -997,8 +1077,10 @@ AutomationTelemetry Sequencer::getAutomationTelemetry(int channelId) const noexc
 
 std::optional<double> Sequencer::getAutomatedTargetValue(const AutomationTarget& target) const noexcept
 {
-    for (const auto& slot : automatedTargets)
+    const std::size_t count = std::min(activeAutomatedTargetCount.load(std::memory_order_acquire), automatedTargets.size());
+    for (std::size_t i = 0; i < count; ++i)
     {
+        const auto& slot = automatedTargets[i];
         if (!slot.valid.load(std::memory_order_acquire))
             continue;
         if (slot.domain.load(std::memory_order_relaxed) == static_cast<int>(target.domain)
@@ -1017,6 +1099,7 @@ std::optional<double> Sequencer::getAutomatedTargetValue(const AutomationTarget&
 
 void Sequencer::syncAutomationSnapshotAtomics() noexcept
 {
+    activeAutomatedTargetCount.store(0, std::memory_order_release);
     for (auto& slot : automatedTargets)
     {
         slot.valid.store(false, std::memory_order_release);
@@ -1062,6 +1145,7 @@ void Sequencer::syncAutomationSnapshotAtomics() noexcept
         automatedTargets[i].active.store(false, std::memory_order_relaxed);
         automatedTargets[i].valid.store(true, std::memory_order_release);
     }
+    activeAutomatedTargetCount.store(numTargets, std::memory_order_release);
 }
 
 void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool song, bool playing,
@@ -1070,6 +1154,35 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
     if (current == nullptr)
         return;
 
+    if (!current->hasAutomation)
+    {
+        if (hasLiveMixOverride.load(std::memory_order_acquire))
+        {
+            for (std::size_t i = 0; i < current->channels.size(); ++i)
+            {
+                if (i < liveChannelMix.size() && liveChannelMix[i].active.load(std::memory_order_acquire))
+                {
+                    auto& mix = current->workingChannels[i].mix;
+                    mix.gain = liveChannelMix[i].gain.load(std::memory_order_relaxed);
+                    mix.pan = liveChannelMix[i].pan.load(std::memory_order_relaxed);
+                    mix.muted = liveChannelMix[i].muted.load(std::memory_order_relaxed);
+                }
+            }
+            for (std::size_t b = 0; b < current->buses.size(); ++b)
+            {
+                if (b < liveBusMix.size() && liveBusMix[b].active.load(std::memory_order_acquire))
+                {
+                    auto& dst = current->workingBuses[b];
+                    dst.gain = liveBusMix[b].gain.load(std::memory_order_relaxed);
+                    dst.pan = liveBusMix[b].pan.load(std::memory_order_relaxed);
+                    dst.muted = liveBusMix[b].muted.load(std::memory_order_relaxed);
+                    dst.stereoWidth = liveBusMix[b].stereoWidth.load(std::memory_order_relaxed);
+                }
+            }
+        }
+        return;
+    }
+
     // 1. Restore scalar POD baselines (zero allocations).
     current->workingBpm = current->bpm;
     for (std::size_t i = 0; i < current->channels.size(); ++i)
@@ -1077,6 +1190,12 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
         const auto& src = current->channels[i];
         auto& dst = current->workingChannels[i];
         dst.mix = src.mix;
+        if (i < liveChannelMix.size() && liveChannelMix[i].active.load(std::memory_order_acquire))
+        {
+            dst.mix.gain = liveChannelMix[i].gain.load(std::memory_order_relaxed);
+            dst.mix.pan = liveChannelMix[i].pan.load(std::memory_order_relaxed);
+            dst.mix.muted = liveChannelMix[i].muted.load(std::memory_order_relaxed);
+        }
         dst.sampler.pitchKnob = src.sampler.pitchKnob;
         dst.sampler.startOffset = src.sampler.startOffset;
         dst.sampler.instrument.filterEnabled = src.sampler.instrument.filterEnabled;
@@ -1092,6 +1211,13 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
         static_cast<MixSettings&>(dst) = static_cast<const MixSettings&>(src);
         dst.stereoWidth = src.stereoWidth;
         dst.trackEQ = src.trackEQ;
+        if (b < liveBusMix.size() && liveBusMix[b].active.load(std::memory_order_acquire))
+        {
+            dst.gain = liveBusMix[b].gain.load(std::memory_order_relaxed);
+            dst.pan = liveBusMix[b].pan.load(std::memory_order_relaxed);
+            dst.muted = liveBusMix[b].muted.load(std::memory_order_relaxed);
+            dst.stereoWidth = liveBusMix[b].stereoWidth.load(std::memory_order_relaxed);
+        }
         for (std::size_t s = 0; s < src.sends.size(); ++s)
             dst.sends[s].gain = src.sends[s].gain;
         for (std::size_t s = 0; s < current->audibleSends[b].size(); ++s)
@@ -2152,7 +2278,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         lastSyncPhaseSerial = syncPhaseSerial.load(std::memory_order_acquire);
     }
 
-    const auto* events = current == nullptr ? nullptr : &current->patternEvents;
+    const auto* events = current == nullptr ? nullptr : current->patternEvents.get();
     const auto after = [](const auto& items, double when)
     {
         return std::upper_bound(items.begin(), items.end(), when,
@@ -2161,7 +2287,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     auto eventIndex = events == nullptr ? 0u : static_cast<std::size_t>(after(*events, previousFrameBeat + epsilon) - events->begin());
     const auto restoreAtPlayhead = [&](bool midiOnly)
     {
-        const auto lookback = std::max(current->longestVoiceBeats, toBeats(maxPatternBars * ticksPerBar));
+        const auto lookback = std::max(current->longestVoiceBeats, current->maxPatternBeats);
         const auto restore = [&](const auto& items, double start)
         {
             const auto endOfRange = after(items, previousFrameBeat + epsilon - start);
@@ -2176,10 +2302,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             {
                 if (clip.start >= beat)
                     break;
-                if (clip.end + lookback > beat)
-                    restore(current->songPatterns[clip.pattern], clip.start);
+                if (clip.end + lookback > beat && current->songPatterns[clip.pattern] != nullptr)
+                    restore(*current->songPatterns[clip.pattern], clip.start);
             }
-        else
+        else if (events != nullptr)
             restore(*events, 0.0);
         restoreVoices = false;
     };
@@ -2297,14 +2423,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                             break;
                         if (clip.end <= previousFrameBeat)
                             continue;
-                        const auto& sequence = current->songPatterns[clip.pattern];
+                        const auto& sequence = *current->songPatterns[clip.pattern];
                         const auto first = after(sequence, previousFrameBeat + epsilon - clip.start);
                         const auto last0 = after(sequence, beat + epsilon - clip.start);
                         for (auto it = first; it < last0; ++it)
                             trigger(*it, sampleRate, 0.0, 0);
                     }
                 }
-                else
+                else if (events != nullptr)
                 {
                     while (eventIndex < events->size() && (*events)[eventIndex].beat <= beat + epsilon)
                         trigger((*events)[eventIndex++], sampleRate, 0.0, 0);
@@ -2338,7 +2464,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     break;
                 if (clip.end <= previousFrameBeat)
                     continue;
-                const auto& sequence = current->songPatterns[clip.pattern];
+                const auto& sequence = *current->songPatterns[clip.pattern];
                 const auto first = after(sequence, (preTriggeredFrame0 ? beat : previousFrameBeat) + epsilon - clip.start);
                 const auto lastEvent = after(sequence, last - clip.start);
                 if (first < lastEvent)
@@ -2876,7 +3002,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                                 trigger(*cursor.next++, sampleRate, 0.0, frame);
                         }
                     }
-                    else
+                    else if (events != nullptr)
                         while (eventIndex < events->size() && (*events)[eventIndex].beat <= beat + epsilon)
                             trigger((*events)[eventIndex++], sampleRate, 0.0, frame);
 
@@ -3172,7 +3298,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         if (command.compare_exchange_strong(expected, requested & ~playingBit))
         {
             if (!beyondSongEnd)
-                beat = 0.0;
+            {
+                const double savedStart = songStartBeat.load(std::memory_order_relaxed);
+                beat = (savedStart >= 0.0 && savedStart < end) ? savedStart : 0.0;
+            }
             beatRemainder = 0.0;
             previousFrameBeat = beat - 2.0 * epsilon;
             activeVoices = 0;

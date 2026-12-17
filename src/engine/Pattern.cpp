@@ -8,17 +8,18 @@ namespace musika::engine
 {
 bool ChannelData::hasSequence() const noexcept
 {
-    return !notes.empty() || std::any_of(steps.begin(), steps.end(), [](bool step) { return step; });
+    return !notes.empty() || steps.any();
 }
 
 std::optional<ChannelData::StepGrid> ChannelData::rackSteps() const noexcept
 {
     auto grid = steps;
+    constexpr int maxSteps = maxPatternBars * 16;
     for (const auto& note : notes)
     {
         const int index = note.start / ticksPerStep;
         if (note.noteNumber != rackStepPitch || note.duration != ticksPerStep || note.start % ticksPerStep != 0
-            || !juce::isPositiveAndBelow(index, static_cast<int>(grid.size())) || grid[static_cast<std::size_t>(index)])
+            || !juce::isPositiveAndBelow(index, maxSteps) || grid[static_cast<std::size_t>(index)])
             return std::nullopt;
         grid[static_cast<std::size_t>(index)] = true;
     }
@@ -27,7 +28,8 @@ std::optional<ChannelData::StepGrid> ChannelData::rackSteps() const noexcept
 
 bool ChannelData::setRackStep(int index, bool active)
 {
-    if (!juce::isPositiveAndBelow(index, static_cast<int>(steps.size())))
+    constexpr int maxSteps = maxPatternBars * 16;
+    if (!juce::isPositiveAndBelow(index, maxSteps))
         return false;
     const auto grid = rackSteps();
     if (!grid || (*grid)[static_cast<std::size_t>(index)] == active)
@@ -45,8 +47,9 @@ bool ChannelData::setRackStep(int index, bool active)
 
 bool ChannelData::fillRackSteps(int stepCount, int interval)
 {
+    constexpr int maxSteps = maxPatternBars * 16;
     const auto grid = rackSteps();
-    if (!grid || stepCount < 1 || stepCount > static_cast<int>(steps.size()) || interval < 1)
+    if (!grid || stepCount < 1 || stepCount > maxSteps || interval < 1)
         return false;
 
     const auto previous = notes.size();
@@ -58,13 +61,16 @@ bool ChannelData::fillRackSteps(int stepCount, int interval)
 
 bool ChannelData::rotateRackSteps(int stepCount, int direction)
 {
-    if ((direction != -1 && direction != 1) || stepCount < 2 || stepCount > static_cast<int>(steps.size())
+    constexpr int maxSteps = maxPatternBars * 16;
+    if ((direction != -1 && direction != 1) || stepCount < 2 || stepCount > maxSteps
         || !rackSteps() || !hasSequence())
         return false;
     auto rotated = *this;
+    rotated.steps.fill(false);
     const auto wrap = [stepCount, direction](int step) { return (step + stepCount + direction) % stepCount; };
     for (int i = 0; i < stepCount; ++i)
-        rotated.steps[static_cast<std::size_t>(wrap(i))] = steps[static_cast<std::size_t>(i)];
+        if (steps[static_cast<std::size_t>(i)])
+            rotated.steps[static_cast<std::size_t>(wrap(i))] = true;
     for (auto& note : rotated.notes)
         note.start = wrap(note.start / ticksPerStep) * ticksPerStep;
     if (rotated == *this)
@@ -80,14 +86,17 @@ bool Pattern::setBars(int newBars) noexcept
     if (newBars < 1 || newBars > maxPatternBars)
         return false;
     const auto end = newBars * ticksPerBar;
+    const auto newStepCount = static_cast<std::size_t>(newBars) * 16;
     for (const auto& row : channels)
     {
-        if (std::any_of(row.steps.begin() + newBars * 16, row.steps.end(), [](bool step) { return step; })
+        if (row.steps.anyFrom(newStepCount)
             || std::any_of(row.notes.begin(), row.notes.end(),
                            [end](const auto& note) { return note.start + note.duration > end; }))
             return false;
     }
     bars = newBars;
+    for (auto& row : channels)
+        row.steps.trimTo(newStepCount);
     return true;
 }
 
@@ -102,8 +111,9 @@ void Pattern::toggleStep(int channelIndex, int stepIndex)
     if (juce::isPositiveAndBelow(channelIndex, static_cast<int>(channels.size()))
         && juce::isPositiveAndBelow(stepIndex, stepCount()))
     {
-        auto& step = channels[static_cast<std::size_t>(channelIndex)].steps[static_cast<std::size_t>(stepIndex)];
-        step = !step;
+        auto& row = channels[static_cast<std::size_t>(channelIndex)];
+        const auto idx = static_cast<std::size_t>(stepIndex);
+        row.steps[idx] = !static_cast<bool>(row.steps[idx]);
     }
 }
 
@@ -149,7 +159,8 @@ Pattern::MoveResult Pattern::moveChannelSequence(int from, int to)
 
     destination.notes.insert(destination.notes.end(), source.notes.begin(), source.notes.end());
     for (std::size_t i = 0; i < source.steps.size(); ++i)
-        destination.steps[i] = destination.steps[i] || source.steps[i];
+        if (source.steps[i])
+            destination.steps[i] = true;
     source.notes.clear();
     source.steps.fill(false);
     return MoveResult::moved;

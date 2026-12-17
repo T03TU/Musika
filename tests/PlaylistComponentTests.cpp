@@ -92,3 +92,40 @@ TEST_CASE("Playlist accepts a Rack source ID at the snapped position after scrol
     CHECK_FALSE(project.placeAudio(7, 2, engine::timelineLimit - engine::ticksPerStep));
     view.setViewedComponent(nullptr, false);
 }
+
+TEST_CASE("Playlist double-clicking a pattern clip invokes onOpenPattern and paints clips on channel 5+")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    engine::Project project;
+    for (int i = 0; i < 6; ++i)
+        project.addChannel("Ch " + juce::String(i + 1), {}, {});
+    engine::NamedPattern p3 { 3, engine::Pattern("Pattern 3") };
+    for (int i = 0; i < 6; ++i)
+        p3.data.addChannel("Ch " + juce::String(i + 1));
+    p3.data.addNote(5, { 64, 0, engine::ticksPerBeat });
+    project.patterns.push_back(std::move(p3));
+    project.clips.push_back({ 1, 0, 0, 3 });
+
+    juce::Viewport view;
+    ui::PlaylistComponent playlist(project, view);
+    view.setSize(600, 260);
+    view.setViewedComponent(&playlist, false);
+    playlist.fit();
+
+    int openedPatternId = 0;
+    playlist.onOpenPattern = [&](int id) { openedPatternId = id; };
+
+    juce::Image canvas(juce::Image::ARGB, 600, 260, true);
+    juce::Graphics g(canvas);
+    playlist.paint(g);
+
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::Point<float> clipCenter(140.0f, 55.0f);
+    const juce::MouseEvent dblClick(source, clipCenter, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                                    1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                    &playlist, &playlist, now, clipCenter, now, 2, false);
+    playlist.mouseDown(dblClick);
+    CHECK(openedPatternId == 3);
+    view.setViewedComponent(nullptr, false);
+}

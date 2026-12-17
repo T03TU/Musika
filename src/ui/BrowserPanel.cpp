@@ -1431,6 +1431,8 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
         else if (nodeCopy.patternId > 0)
         {
             menu.addItem(8, "Select pattern");
+            const bool canDelete = dawSnapshot.project != nullptr && dawSnapshot.project->patterns.size() > 1;
+            menu.addItem(22, "Delete pattern", canDelete);
         }
         else if (nodeCopy.channelId > 0)
         {
@@ -1479,6 +1481,7 @@ void BrowserPanel::showNodeContextMenu(const BrowserNode* node, juce::Point<int>
                     case 6: if (safe->onAddEffect) safe->onAddEffect(nodeCopy.payload.value); break;
                     case 7: if (safe->onOpenProject) safe->onOpenProject(nodeCopy.sourceFile); break;
                     case 8: if (safe->onSelectPattern) safe->onSelectPattern(nodeCopy.patternId); break;
+                    case 22: if (safe->onDeletePattern) safe->onDeletePattern(nodeCopy.patternId); break;
                     case 9: if (safe->onSelectChannel) safe->onSelectChannel(nodeCopy.channelId); break;
                     case 10: if (safe->onOpenEffect) safe->onOpenEffect(nodeCopy.busIndex, nodeCopy.effectSlot); break;
                     case 11: if (safe->onRestoreHistory) safe->onRestoreHistory(nodeCopy.historyRevision); break;

@@ -79,7 +79,7 @@ void MainContentComponent::setupWorkspace()
             rackView.setBounds(area);
             fillViewport(rack, rackView, rack.contentWidth(), rack.contentHeight());
         });
-    addPane(Pane::piano, { { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 },
+    addPane(Pane::piano, { { &pianoChannelPicker, 150 }, { &drawNotes, 36 }, { &selectNotes, 36 }, { &splitNotes, 36 },
                          { &pianoNoteMenuButton, 60 }, { &pianoViewMenuButton, 60 },
                          { &pianoInsertMenuButton, 64 }, { &pianoScoreMenuButton, 64 },
                          { &pianoSnap, 68 }, { &pianoZoom, 67 }, { &noteSelection, 82 } }, { &pianoRuler, &noteLane, &pianoView },
@@ -143,14 +143,15 @@ void MainContentComponent::setupWorkspace()
         projectTitle.setBounds(row.reduced(4, 0));
     });
 
-    addToSection(RibbonSectionId::pattern, { &patternPicker, &newPattern, &duplicate, &rename, &bars });
-    topRibbon.configureSection(RibbonSectionId::pattern, { 290, 396, false }, [this, scaled](juce::Rectangle<int> area)
+    addToSection(RibbonSectionId::pattern, { &patternPicker, &newPattern, &duplicate, &rename, &deletePatternButton, &bars });
+    topRibbon.configureSection(RibbonSectionId::pattern, { 350, 464, false }, [this, scaled](juce::Rectangle<int> area)
     {
         auto row = area.reduced(0, 1);
         place(row, patternPicker, scaled(124));
         place(row, newPattern, scaled(62));
         place(row, duplicate, scaled(74));
         place(row, rename, scaled(62));
+        place(row, deletePatternButton, scaled(60));
         place(row, bars, scaled(72));
     });
 

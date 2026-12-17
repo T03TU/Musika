@@ -401,7 +401,8 @@ int ChannelRackComponent::contentHeight() const
 
 int ChannelRackComponent::contentWidth() const
 {
-    return labelWidth + currentPattern.stepCount() * 30 + 16;
+    const auto desired = static_cast<long long>(labelWidth) + static_cast<long long>(currentPattern.stepCount()) * 30LL + 16LL;
+    return static_cast<int>(std::min(desired, 260000LL));
 }
 
 int ChannelRackComponent::timelineWidth() const { return std::max(1, getWidth() - labelWidth - 16); }
@@ -419,9 +420,8 @@ void ChannelRackComponent::openPiano(int channel, std::optional<engine::Tick> ti
     const auto& row = currentPattern.getChannels()[static_cast<std::size_t>(channel)];
     const auto& notes = row.notes;
     const auto earliest = std::min_element(notes.begin(), notes.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
-    const auto& grid = row.steps;
-    const auto legacy = std::find(grid.begin(), grid.end(), true);
-    const auto legacyStart = static_cast<engine::Tick>(legacy - grid.begin()) * engine::ticksPerStep;
+    const auto legacyIdx = row.steps.firstActive();
+    const auto legacyStart = legacyIdx ? static_cast<engine::Tick>(*legacyIdx) * engine::ticksPerStep : currentPattern.length();
     const auto first = std::min(earliest == notes.end() ? currentPattern.length() : earliest->start, legacyStart);
     selectChannel(channel);
     onOpenPiano(channel, tick.value_or(first < currentPattern.length() ? first : 0));
@@ -543,9 +543,13 @@ void ChannelRackComponent::paint(juce::Graphics& g)
 
     g.setColour(palette.muted);
     g.drawText(filter == Filter::audio ? "Audio" : "Channel", nameX, 0, labelWidth - nameX, 30, juce::Justification::centredLeft);
-    for (int beat = 0; beat < currentPattern.getBars() * 4; ++beat)
-        g.drawText(juce::String(beat + 1), labelWidth + static_cast<int>(beat * 4 * stepWidth), 0,
-                   static_cast<int>(stepWidth * 4), 30, juce::Justification::centred);
+    const int totalBeats = currentPattern.getBars() * 4;
+    const float beatWidth = 4.0f * stepWidth;
+    const int firstBeat = std::max(0, static_cast<int>(std::floor((visible.getX() - labelWidth) / beatWidth)));
+    const int lastBeat = std::min(totalBeats - 1, static_cast<int>(std::floor((visible.getRight() - labelWidth) / beatWidth)));
+    for (int beat = firstBeat; beat <= lastBeat; ++beat)
+        g.drawText(juce::String(beat + 1), labelWidth + static_cast<int>(beat * beatWidth), 0,
+                   static_cast<int>(beatWidth), 30, juce::Justification::centred);
 
     const int visCount = visibleChannelCount();
     const int visAssets = visibleAssetCount();
@@ -609,7 +613,9 @@ void ChannelRackComponent::paint(juce::Graphics& g)
             g.fillRoundedRectangle(preview, 4.0f);
             g.setColour(ch == selectedChannel ? autoCol : autoCol.withAlpha(0.5f));
             g.drawRoundedRectangle(preview.reduced(0.5f), 4.0f, 1.0f);
-            for (int bar = 1; bar < currentPattern.getBars(); ++bar)
+            const int firstBar = std::max(1, static_cast<int>(std::floor((visible.getX() - labelWidth) / (engine::ticksPerBar * tickWidth))));
+            const int lastBar = std::min(currentPattern.getBars() - 1, static_cast<int>(std::ceil((visible.getRight() - labelWidth) / (engine::ticksPerBar * tickWidth))));
+            for (int bar = firstBar; bar <= lastBar; ++bar)
             {
                 const float x = labelWidth + bar * engine::ticksPerBar * tickWidth;
                 g.setColour(palette.line.withAlpha(0.5f));
@@ -679,7 +685,10 @@ void ChannelRackComponent::paint(juce::Graphics& g)
 
         if (grid)
         {
-            for (int step = 0; step < currentPattern.stepCount(); ++step)
+            const int totalSteps = currentPattern.stepCount();
+            const int firstStep = std::max(0, static_cast<int>(std::floor((visible.getX() - labelWidth) / stepWidth)));
+            const int lastStep = std::min(totalSteps - 1, static_cast<int>(std::floor((visible.getRight() - labelWidth) / stepWidth)));
+            for (int step = firstStep; step <= lastStep; ++step)
             {
                 const float x = labelWidth + step * stepWidth + 2.0f;
                 const bool active = (*grid)[static_cast<std::size_t>(step)];
@@ -696,7 +705,9 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         g.fillRoundedRectangle(preview, 4.0f);
         g.setColour(ch == selectedChannel ? palette.audio.withAlpha(0.55f) : palette.line);
         g.drawRoundedRectangle(preview.reduced(0.5f), 4.0f, 1.0f);
-        for (int bar = 1; bar < currentPattern.getBars(); ++bar)
+        const int firstBar = std::max(1, static_cast<int>(std::floor((visible.getX() - labelWidth) / (engine::ticksPerBar * tickWidth))));
+        const int lastBar = std::min(currentPattern.getBars() - 1, static_cast<int>(std::ceil((visible.getRight() - labelWidth) / (engine::ticksPerBar * tickWidth))));
+        for (int bar = firstBar; bar <= lastBar; ++bar)
         {
             const float x = labelWidth + bar * engine::ticksPerBar * tickWidth;
             g.drawVerticalLine(static_cast<int>(x), preview.getY() + 2.0f, preview.getBottom() - 2.0f);
@@ -730,9 +741,13 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         for (const auto& note : channel.notes)
             trace(note.noteNumber, note.start, note.duration);
         if (hasLegacySteps)
-            for (int step = 0; step < currentPattern.stepCount(); ++step)
+        {
+            const int firstStep = std::max(0, static_cast<int>(std::floor((visible.getX() - labelWidth) / stepWidth)));
+            const int lastStep = std::min(currentPattern.stepCount() - 1, static_cast<int>(std::floor((visible.getRight() - labelWidth) / stepWidth)));
+            for (int step = firstStep; step <= lastStep; ++step)
                 if (channel.steps[static_cast<std::size_t>(step)])
                     trace(engine::legacyStepPitch, step * engine::ticksPerStep, engine::ticksPerStep);
+        }
     }
     drawStepParameters(g);
     drawAudioRows(g);
@@ -740,6 +755,8 @@ void ChannelRackComponent::paint(juce::Graphics& g)
 
 void ChannelRackComponent::paintOverChildren(juce::Graphics& g)
 {
+    if (!project.hasActiveAutomation() && !flashState.target.has_value())
+        return;
     if (!queryAutomatedValue && !flashState.target.has_value())
         return;
 
@@ -769,10 +786,30 @@ void ChannelRackComponent::paintOverChildren(juce::Graphics& g)
     }
 }
 
+void ChannelRackComponent::repaintPlayhead(double prevBeat, double nextBeat)
+{
+    const int totalSteps = currentPattern.stepCount();
+    if (totalSteps <= 0)
+        return;
+    const float stepWidth = static_cast<float>(timelineWidth()) / static_cast<float>(totalSteps);
+    const auto dirtyFor = [&](double beat)
+    {
+        if (beat < 0.0)
+            return;
+        const int x = labelWidth + static_cast<int>(std::floor(beat * 4.0 * stepWidth));
+        repaint(x - 8, 18, 18, 18);
+    };
+    dirtyFor(prevBeat);
+    dirtyFor(nextBeat);
+}
+
 void ChannelRackComponent::drawStepParameters(juce::Graphics& g) const
 {
     const int y = parameterY();
     if (y < 0)
+        return;
+    const auto visible = g.getClipBounds();
+    if (y + parameterHeight <= visible.getY() || y >= visible.getBottom())
         return;
     const auto& palette = workspace::colours(*this);
     const auto& row = sequenceDrag && channelIndex(sequenceDrag->channelId) == selectedChannel
@@ -790,15 +827,19 @@ void ChannelRackComponent::drawStepParameters(juce::Graphics& g) const
     g.setColour(palette.muted);
     g.drawText(pan ? "Left / Centre / Right" : "0 to 127", nameX, top + 20, labelWidth - nameX - 6, 18,
                juce::Justification::centredLeft);
+    const int firstStep = std::max(0, static_cast<int>(std::floor((visible.getX() - labelWidth) / stepWidth)));
+    const int lastStep = std::min(currentPattern.stepCount() - 1, static_cast<int>(std::floor((visible.getRight() - labelWidth) / stepWidth)));
     const auto bar = [&](int step, float value, juce::Colour colour)
     {
+        if (step < firstStep || step > lastStep)
+            return;
         const float x = labelWidth + step * stepWidth + 3.0f;
         const float level = pan ? baseline + value * (bottom - baseline) : bottom - value * (bottom - top);
         g.setColour(colour);
         g.fillRect(x, std::min(level, static_cast<float>(baseline)), stepWidth - 6.0f,
                    std::max(2.0f, std::abs(level - baseline)));
     };
-    for (int step = 0; step < currentPattern.stepCount(); ++step)
+    for (int step = firstStep; step <= lastStep; ++step)
         if (row.steps[static_cast<std::size_t>(step)])
             bar(step, pan ? 0.0f : 1.0f, palette.muted);
     for (const auto& note : row.notes)
@@ -872,6 +913,10 @@ void ChannelRackComponent::showChannelMenu(int channelId, juce::Component* ancho
 
     menu.addItem(4, "Duplicate", static_cast<int>(project.channels.size()) < engine::maxChannels);
     menu.addItem(5, "Delete");
+    menu.addSeparator();
+    menu.addItem(6, "Copy pattern\tCtrl+C", onCopyChannelPattern != nullptr);
+    menu.addItem(7, "Paste pattern\tCtrl+V",
+                 onPasteChannelPattern != nullptr && (!canPasteChannelPattern || canPasteChannelPattern()));
 
     if (hasSteps)
     {
@@ -925,6 +970,16 @@ void ChannelRackComponent::showChannelMenu(int channelId, juce::Component* ancho
             {
                 if (safe->onRemoveChannel)
                     safe->onRemoveChannel(channelId);
+            }
+            else if (choice == 6)
+            {
+                if (safe->onCopyChannelPattern)
+                    safe->onCopyChannelPattern(ch);
+            }
+            else if (choice == 7)
+            {
+                if (safe->onPasteChannelPattern)
+                    safe->onPasteChannelPattern(ch);
             }
             else if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < replaceList.size())
             {
@@ -1123,6 +1178,9 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
         }
         else
         {
+            selectChannel(ch);
+            if (onChannelSelected)
+                onChannelSelected(ch);
             auto* ctrl = findCtrlForChannel(chObj.id);
             showChannelMenu(chObj.id, ctrl != nullptr ? &ctrl->actions : nullptr);
         }
@@ -1131,6 +1189,13 @@ void ChannelRackComponent::mouseDown(const juce::MouseEvent& e)
 
     if (e.x < labelWidth || e.x >= labelWidth + timelineWidth())
         return;
+
+    if (!graph && ch != selectedChannel)
+    {
+        selectChannel(ch);
+        if (onChannelSelected)
+            onChannelSelected(ch);
+    }
 
     const int rowY = e.y - instrumentRowY(ch);
     const auto tick = tickAt(e.x);

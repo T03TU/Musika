@@ -262,3 +262,52 @@ TEST_CASE("Moving a sequence past the destination note limit preserves both rows
     CHECK(pattern.moveChannelSequence(0, 1) == Pattern::MoveResult::noteLimit);
     CHECK(pattern == original);
 }
+
+TEST_CASE("Sequencer live atomic mix overrides apply immediately without republishing")
+{
+    auto project = oneShot();
+    project.channels.front().mix = { 1.0f, 0.0f, false };
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setLiveChannelMix(0, 0.5f, 0.0f, false);
+    sequencer.setLiveBusMix(0, 0.5f, 0.0f, false, 1.0f);
+    sequencer.togglePlay();
+    const auto audio = render(sequencer, 1);
+    CHECK(audio.getSample(0, 0) == Approx(0.0625f));
+}
+
+TEST_CASE("Sequencer preserves user start point across stop and resets on resetToStartOfProject")
+{
+    auto project = oneShot();
+    project.patterns.front().data.setBars(4);
+    project.clips = { { 1, 0, 0, 1 } };
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+
+    // Pattern mode start point
+    sequencer.seek(5.0, false);
+    CHECK(sequencer.startPosition(false) == Approx(5.0));
+    sequencer.togglePlay();
+    render(sequencer, 64);
+    sequencer.stop();
+    CHECK_FALSE(sequencer.isPlaying());
+    CHECK(sequencer.position() == Approx(5.0));
+    CHECK(sequencer.startPosition(false) == Approx(5.0));
+    sequencer.resetToStartOfProject();
+    CHECK(sequencer.position() == Approx(0.0));
+    CHECK(sequencer.startPosition(false) == Approx(0.0));
+
+    // Song mode start point
+    sequencer.seek(8.0, true);
+    CHECK(sequencer.startPosition(true) == Approx(8.0));
+    sequencer.togglePlay();
+    render(sequencer, 64);
+    sequencer.stop();
+    CHECK(sequencer.position() == Approx(8.0));
+    sequencer.resetToStartOfProject();
+    CHECK(sequencer.position() == Approx(0.0));
+    CHECK(sequencer.startPosition(true) == Approx(0.0));
+}

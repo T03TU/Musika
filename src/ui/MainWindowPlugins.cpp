@@ -136,7 +136,7 @@ int MainContentComponent::addInstrument(ProcessorSlot slot, bool commit)
     const auto index = project.addChannel(name, {}, slot.kind == ProcessorKind::tone ? makeTone() : nullptr);
     project.channels[static_cast<std::size_t>(index)].instrument = std::move(slot);
     workingPattern.addChannel(name);
-    channelPicker.addItem(name, index + 1);
+    refreshChannelPickers();
     selectChannel(index);
     if (rack.getFilter() == ChannelRackComponent::Filter::audio
         || rack.getFilter() == ChannelRackComponent::Filter::automation)
@@ -457,8 +457,9 @@ void MainContentComponent::openSampler(int channelIndex)
                 safe->mixer.refresh();
                 safe->refreshRouting();
             }
-            safe->publishEdit(commit);
-            safe->refreshChannel();
+            safe->publishEdit(commit, commit ? EditKind::full : EditKind::liveParam);
+            if (commit)
+                safe->refreshChannel();
         };
 
         editor->onLoadFile = [safe = SafePointer(this), epoch = projectEpoch, channelId](const juce::File& file)
@@ -658,7 +659,7 @@ void MainContentComponent::openAudioAssetInSampler(int assetId)
             const auto name = file.getFileNameWithoutExtension();
             const int index = safe->project.addChannel(name, file, sample);
             safe->workingPattern.addChannel(name);
-            safe->channelPicker.addItem(name, index + 1);
+            safe->refreshChannelPickers();
             safe->selectChannel(index);
             if (safe->rack.getFilter() == ChannelRackComponent::Filter::instruments
                 || safe->rack.getFilter() == ChannelRackComponent::Filter::automation)
@@ -711,7 +712,7 @@ void MainContentComponent::openHexion(int channelId, const juce::String& name, s
             if (channel == channels.end() || channel->instrument.kind != ProcessorKind::hexion)
                 return;
             channel->instrument.hexionPatch = std::move(current);
-            safe->publishEdit(commit);
+            safe->publishEdit(commit, commit ? EditKind::full : EditKind::liveParam);
         };
         editor->onPreview = [safe = SafePointer(this), channelId](int pitch, int velocity)
         {
@@ -1042,8 +1043,9 @@ void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
             effect->parameters = state.parameters;
             effect->mix = state.mix;
             effect->bypass = state.bypass;
-            safe->mixer.refreshEffects();
-            safe->publishEdit(commit);
+            if (commit)
+                safe->mixer.refreshEffects();
+            safe->publishEdit(commit, commit ? EditKind::full : EditKind::liveParam);
         }
     };
     panel->onCreateAutomationClip = [safe = SafePointer(this), epoch = projectEpoch](const AutomationTarget& target)
@@ -1284,9 +1286,7 @@ void MainContentComponent::removeChannelById(int channelId)
         return;
 
     workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
-    channelPicker.clear(juce::dontSendNotification);
-    for (const auto& ch : project.channels)
-        channelPicker.addItem(ch.name, channelPicker.getNumItems() + 1);
+    refreshChannelPickers();
     if (selectedChannel == idx)
         selectedChannel = project.channels.empty() ? -1 : std::min(idx, static_cast<int>(project.channels.size()) - 1);
     else if (selectedChannel > idx)
@@ -1350,9 +1350,7 @@ void MainContentComponent::duplicateChannelById(int channelId)
         return;
 
     workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
-    channelPicker.clear(juce::dontSendNotification);
-    for (const auto& ch : project.channels)
-        channelPicker.addItem(ch.name, channelPicker.getNumItems() + 1);
+    refreshChannelPickers();
     selectChannel(newIdx);
     refreshRouting();
     mixer.refresh();
@@ -1430,9 +1428,7 @@ void MainContentComponent::replaceChannelById(int channelId, const juce::String&
     project.renameChannel(idx, newName);
 
     workingPattern = project.patterns[static_cast<std::size_t>(activePattern)].data;
-    channelPicker.clear(juce::dontSendNotification);
-    for (const auto& item : project.channels)
-        channelPicker.addItem(item.name, channelPicker.getNumItems() + 1);
+    refreshChannelPickers();
     selectChannel(idx);
     refreshRouting();
     mixer.refresh();
@@ -1463,11 +1459,7 @@ void MainContentComponent::customizeChannelById(int channelId, const juce::Strin
     if (static_cast<std::size_t>(idx) < workingPattern.getChannels().size())
         workingPattern.getChannels()[static_cast<std::size_t>(idx)].name = ch.name;
 
-    channelPicker.clear(juce::dontSendNotification);
-    for (const auto& item : project.channels)
-        channelPicker.addItem(item.name, channelPicker.getNumItems() + 1);
-    channelPicker.setSelectedItemIndex(selectedChannel, juce::dontSendNotification);
-
+    refreshChannelPickers();
     if (selectedChannel == idx)
     {
         editorsWorkspace.setCaption(Pane::piano, "Piano Roll - " + ch.name);

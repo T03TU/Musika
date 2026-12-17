@@ -296,25 +296,62 @@ void PlaylistComponent::paint(juce::Graphics& g)
         if (pattern != nullptr && area.getWidth() > 18.0f)
         {
             const auto score = area.withTrimmedTop(23.0f).reduced(7.0f, 4.0f);
-            const auto& rows = pattern->data.getChannels();
-            const auto scale = score.getWidth() / static_cast<float>(pattern->data.length());
-            g.setColour(clipColour.withAlpha(0.7f));
-            for (std::size_t i = 0; i < std::min<std::size_t>(rows.size(), 4); ++i)
+            if (score.getWidth() > 2.0f && score.getHeight() > 2.0f)
             {
-                const auto& row = rows[i];
-                const auto y = score.getY() + static_cast<float>(i) * 4.0f;
-                const auto stepEnd = pattern->data.stepCount();
-                for (int step = 0; step < stepEnd; ++step)
-                    if (row.steps[static_cast<std::size_t>(step)])
-                        g.fillRect(score.getX() + static_cast<float>(step * ticksPerStep) * scale, y,
-                                   std::max(1.0f, static_cast<float>(ticksPerStep) * scale * 0.61f), 2.0f);
-                const auto noteCount = std::min<std::size_t>(row.notes.size(), 64);
-                for (std::size_t n = 0; n < noteCount; ++n)
+                const auto& rows = pattern->data.getChannels();
+                const auto scale = score.getWidth() / static_cast<float>(std::max(1, pattern->data.length()));
+                const float visLeft = static_cast<float>(visible.getX());
+                const float visRight = static_cast<float>(visible.getRight());
+                const int firstStep = std::max(0, static_cast<int>(std::floor((visLeft - score.getX()) / (static_cast<float>(ticksPerStep) * scale))));
+                const int lastStep = std::min(pattern->data.stepCount() - 1,
+                                              static_cast<int>(std::ceil((visRight - score.getX()) / (static_cast<float>(ticksPerStep) * scale))));
+
+                int minPitch = 127;
+                int maxPitch = 0;
+                int stepRowCount = 0;
+                for (const auto& row : rows)
                 {
-                    const auto& note = row.notes[n];
-                    g.fillRect(score.getX() + static_cast<float>(note.start) * scale,
-                               score.getBottom() - 2.0f - static_cast<float>(note.noteNumber % 12),
-                               std::max(1.0f, static_cast<float>(note.duration) * scale), 2.0f);
+                    if (row.steps.any())
+                        ++stepRowCount;
+                    for (const auto& note : row.notes)
+                    {
+                        minPitch = std::min(minPitch, note.noteNumber);
+                        maxPitch = std::max(maxPitch, note.noteNumber);
+                    }
+                }
+
+                const float usableH = std::max(2.0f, score.getHeight() - 2.0f);
+                const int pitchSpan = maxPitch - minPitch;
+                int activeStepRow = 0;
+                g.setColour(clipColour.withAlpha(0.75f));
+                for (const auto& row : rows)
+                {
+                    if (row.steps.any())
+                    {
+                        const float y = stepRowCount <= 1
+                            ? score.getCentreY() - 1.0f
+                            : score.getY() + usableH * (static_cast<float>(activeStepRow) / static_cast<float>(stepRowCount - 1));
+                        for (int step = firstStep; step <= lastStep; ++step)
+                        {
+                            if (!row.steps[static_cast<std::size_t>(step)])
+                                continue;
+                            const float nx = score.getX() + static_cast<float>(step * ticksPerStep) * scale;
+                            const float nw = std::max(1.0f, static_cast<float>(ticksPerStep) * scale * 0.61f);
+                            g.fillRect(nx, y, nw, 2.0f);
+                        }
+                        ++activeStepRow;
+                    }
+                    for (const auto& note : row.notes)
+                    {
+                        const float nx = score.getX() + static_cast<float>(note.start) * scale;
+                        const float nw = std::max(1.5f, static_cast<float>(note.duration) * scale);
+                        if (nx + nw < visLeft || nx > visRight)
+                            continue;
+                        const float ny = pitchSpan > 0
+                            ? score.getBottom() - 2.0f - usableH * static_cast<float>(note.noteNumber - minPitch) / static_cast<float>(pitchSpan)
+                            : score.getY() + usableH * 0.5f - usableH * 0.25f * (static_cast<float>((note.noteNumber % 12) - 6) / 6.0f);
+                        g.fillRect(nx, std::clamp(ny, score.getY(), score.getBottom() - 2.0f), nw, 2.0f);
+                    }
                 }
             }
         }
@@ -430,6 +467,21 @@ void PlaylistComponent::paint(juce::Graphics& g)
                    juce::Justification::centredLeft);
     }
 
+    if (startMarkerBeat > 0.0)
+    {
+        const auto sx = xAt(startMarkerBeat);
+        if (sx >= static_cast<float>(visible.getX() - 8) && sx <= static_cast<float>(visible.getRight() + 8))
+        {
+            g.setColour(accent);
+            g.drawVerticalLine(static_cast<int>(sx), static_cast<float>(rulerY), static_cast<float>(rulerY + rulerHeight));
+            juce::Path startMarker;
+            startMarker.addTriangle(sx - 4.0f, static_cast<float>(rulerY + rulerHeight),
+                                    sx + 4.0f, static_cast<float>(rulerY + rulerHeight),
+                                    sx, static_cast<float>(rulerY + rulerHeight - 6));
+            g.fillPath(startMarker);
+        }
+    }
+
     if (playhead >= 0.0)
     {
         const auto x = xAt(playhead);
@@ -439,6 +491,19 @@ void PlaylistComponent::paint(juce::Graphics& g)
         marker.addTriangle(x - 5.0f, static_cast<float>(rulerY), x + 5.0f, static_cast<float>(rulerY), x, rulerY + 8.0f);
         g.fillPath(marker);
     }
+}
+
+void PlaylistComponent::repaintPlayhead(double prevBeat, double nextBeat)
+{
+    const auto dirtyFor = [&](double beat)
+    {
+        if (beat < 0.0)
+            return;
+        const int x = static_cast<int>(xAt(beat));
+        repaint(x - 7, 0, 15, getHeight());
+    };
+    dirtyFor(prevBeat);
+    dirtyFor(nextBeat);
 }
 
 Clip* PlaylistComponent::clipById(int id)
@@ -949,6 +1014,10 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         else if (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2 && hit->isAudio() && onOpenAudioSampler)
         {
             onOpenAudioSampler(hit->assetId);
+        }
+        else if (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2 && hit->isPattern() && onOpenPattern)
+        {
+            onOpenPattern(hit->patternId);
         }
         else
         {

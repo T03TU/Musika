@@ -576,6 +576,39 @@ struct Project
         return found == patterns.end() ? nullptr : &*found;
     }
 
+    int countPatternClips(int patternId) const noexcept
+    {
+        int count = 0;
+        for (const auto& clip : clips)
+            if (clip.isPattern() && clip.patternId == patternId)
+                ++count;
+        return count;
+    }
+
+    bool removePattern(int patternId)
+    {
+        if (patterns.size() <= 1)
+            return false;
+        const auto found = std::find_if(patterns.begin(), patterns.end(),
+                                        [patternId](const auto& item) { return item.id == patternId; });
+        if (found == patterns.end())
+            return false;
+        std::erase_if(clips, [patternId](const auto& clip)
+        {
+            return clip.isPattern() && clip.patternId == patternId;
+        });
+        patterns.erase(found);
+        return true;
+    }
+
+    bool hasActiveAutomation() const noexcept
+    {
+        for (const auto& ch : channels)
+            if (ch.isAutomation() && ch.automation && !ch.automation->targets.empty())
+                return true;
+        return false;
+    }
+
     const AudioAsset* findAsset(int id) const noexcept
     {
         const auto found = std::find_if(assets.begin(), assets.end(), [id](const auto& item) { return item.id == id; });

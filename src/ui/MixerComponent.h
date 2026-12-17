@@ -40,6 +40,7 @@ public:
     void repaintAutomationIndicators();
 
     std::function<void(bool commit)> onEdit;
+    std::function<void()> onLiveMixEdit;
     std::function<void()> onSoloChange;
     std::function<void()> onArmChange;
     std::function<void()> onBusNameChanged;
@@ -55,8 +56,13 @@ public:
 private:
     struct Strip;
     struct Inspector;
+    struct StripContainer final : juce::Component
+    {
+        StripContainer() { setOpaque(true); }
+        void paint(juce::Graphics& g) override;
+    };
     void select(int index);
-    void bindSlider(juce::Slider&, std::function<bool(float)>);
+    void bindSlider(juce::Slider&, std::function<bool(float)>, bool isBusMix = false);
     void showRoutes(int source, int destination, juce::Component& anchor);
     void promptRenameBus(int busIndex);
     void showStripNameMenu(int busIndex, juce::Component& anchor);
@@ -66,7 +72,7 @@ private:
     void syncInspector();
     engine::Project& project;
     engine::Sequencer& sequencer;
-    juce::Component stripContents;
+    StripContainer stripContents;
     juce::Viewport stripView;
     std::unique_ptr<Inspector> inspector;
     std::vector<std::unique_ptr<Strip>> tracks;

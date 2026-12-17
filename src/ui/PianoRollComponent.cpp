@@ -628,6 +628,19 @@ void PianoRollComponent::paintRuler(juce::Graphics& g, int height) const
     g.drawVerticalLine(keyWidth - 1, 0.0f, static_cast<float>(height));
     g.setColour(palette.muted);
     g.drawText("Pitch", 8, 0, keyWidth - 8, height, juce::Justification::centredLeft);
+    if (startMarkerBeat > 0.0)
+    {
+        const auto sx = std::min(getWidth() - 1, static_cast<int>(xAt(toTicks(startMarkerBeat)))) - offset;
+        if (sx >= keyWidth && sx < width)
+        {
+            g.setColour(palette.accent);
+            g.drawVerticalLine(sx, 0.0f, static_cast<float>(height));
+            juce::Path startMarker;
+            startMarker.addTriangle(sx - 4.0f, static_cast<float>(height), sx + 4.0f, static_cast<float>(height),
+                                    static_cast<float>(sx), static_cast<float>(height - 6));
+            g.fillPath(startMarker);
+        }
+    }
     if (stepCursor || playhead >= 0.0)
     {
         const auto tick = stepCursor.value_or(playhead >= 0.0 ? toTicks(playhead) : 0);
@@ -641,6 +654,26 @@ void PianoRollComponent::paintRuler(juce::Graphics& g, int height) const
             g.fillPath(marker);
         }
     }
+}
+
+void PianoRollComponent::repaintPlayhead(double prevBeat, double nextBeat, juce::Component* ruler)
+{
+    const int offset = view.getViewPositionX();
+    const auto dirtyFor = [&](double beat)
+    {
+        if (beat < 0.0)
+            return;
+        const int x = static_cast<int>(xAt(toTicks(beat)));
+        repaint(x - 4, 0, 9, getHeight());
+        if (ruler != nullptr)
+        {
+            const int rx = std::min(getWidth() - 1, x) - offset;
+            if (rx + 7 >= keyWidth && rx - 7 < ruler->getWidth())
+                ruler->repaint(rx - 7, 0, 15, ruler->getHeight());
+        }
+    };
+    dirtyFor(prevBeat);
+    dirtyFor(nextBeat);
 }
 
 void PianoRollComponent::seekFromRuler(int x)

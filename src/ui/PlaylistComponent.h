@@ -32,6 +32,7 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&, int x, int y) override;
     void fit();
+    void repaintPlayhead(double prevBeat, double nextBeat);
     void clearSelection() noexcept;
     bool selectAutomationClip(int channelId);
     bool selectClipById(int clipId);
@@ -51,6 +52,7 @@ public:
     engine::Tick snap { engine::ticksPerBar };
     int pixelsPerBar { 108 };
     double playhead { -1.0 };
+    double startMarkerBeat { 0.0 };
     bool stepMode { false };
     bool slideMode { false };
     std::optional<std::pair<engine::Tick, engine::Tick>> timeSelection;
@@ -63,6 +65,7 @@ public:
     std::function<void(int channelId, int lane, engine::Tick tick)> onPlaceAutomation;
     std::function<void(int)> onRelink;
     std::function<void(int)> onOpenAudioSampler;
+    std::function<void(int patternId)> onOpenPattern;
     std::function<void(int channelId)> onOpenAutomationEditor;
     std::function<void(int clipId, int paramIndex)> onAutomateAudioClip;
     std::function<void(const juce::File&)> onOpenInExternalEditor;
