@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Performance & UI Responsiveness
+
+- Added lock-free atomic live mix override tables (`liveBusMix`, `liveChannelMix`, and `hasLiveMixOverride`) in `Sequencer` (`src/engine/Sequencer.h/.cpp`) so Mixer fader/pan/stereo-width and Channel Rack/Inspector volume/pan drags apply immediately on the audio thread without rebuilding `PlaybackSnapshot`.
+- Added a per-pattern compiled event cache (`PatternEventCache`, `std::shared_ptr<const std::vector<PlaybackEvent>>`) in `Sequencer` so unchanged patterns reuse sorted playback event vectors across snapshots, and added `activeAutomatedTargetCount` / `!hasAutomation` fast paths in `getAutomatedTargetValue()` and `evaluateAutomationSubBlock()`.
+- Scoped `MainContentComponent::publishEdit()` (`EditKind::full`, `liveMix`, `liveParam`) in `src/ui/MainWindow.h/.cpp` and `MainWindowPlugins.cpp` so continuous knob and fader drags skip Browser tree rebuilds (`syncBrowser()`), deep `ProjectHistory::dirty()` comparisons, and unrelated Rack/Playlist refreshes, while coalescing non-mix live parameter publishes to the 30 Hz timer tick.
+- Isolated Mixer strip peak meters into an opaque child `MixerComponent::Strip::MeterView` (`setOpaque(true)`) and marked `MixerComponent`, `Strip`, `StripContainer`, and `AudioMonitorComponent` opaque (`AudioMonitorComponent` also skips silent idle repaints) so 30 Hz meter updates and slider drags do not invalidate each other or ancestor panes.
+- Replaced 30 Hz full-canvas transport repaints with cached button/label states and narrow playhead dirty-rect updates (`repaintPlayhead()`) in `ChannelRackComponent`, `PianoRollComponent`, and `PlaylistComponent`, guarded `repaintAllAutomationIndicators()` with `Project::hasActiveAutomation()`, and added clip-bounds viewport culling to `ChannelRackComponent::paint()` and `drawStepParameters()`.
+
+### Pattern, Playlist, Channel Rack, Piano Roll & Transport Improvements
+
+- Added **pattern deletion** (`Project::removePattern()`, `Project::countPatternClips()`, Top Ribbon **Delete** button, and Browser context menu **Delete pattern**) with Playlist clip cleanup (prompting for confirmation when clips reference the pattern), last-pattern protection, and `Ctrl+Z` undo/redo support.
+- Removed the 16-bar pattern length limit (`maxPatternBars = 4096` matching `maxBars`), replaced the fixed `ChannelData::StepGrid` array with a dynamic `std::vector<std::uint8_t>` wrapper (`src/engine/Pattern.h/.cpp`), made the Top Ribbon **Pattern length** selector (`bars`) editable for arbitrary bar counts (presets `1, 2, 4, 8, 16, 32, 64` or any custom count `1–4096`), and updated `ProjectSerializer` for backward-compatible compact persistence.
+- Fixed missing **Playlist** pattern note previews for patterns whose notes reside on Channel 5 or higher (`PlaylistComponent::paint()`), removing the 4-channel and 64-note rendering caps while adding horizontal viewport culling.
+- Added **double-click pattern clip in Playlist** (`PlaylistComponent::onOpenPattern`) to select that pattern and open the **Channel Rack**.
+- Added persistent per-mode transport start points (`Sequencer::songStartBeat`, `patternStartBeat`, `startPosition()`, and `resetToStartOfProject()`) with ruler anchor markers: clicking/scrubbing the ruler sets the playback start point across **Pause** and **Stop**, and double-clicking **Stop** (or pressing **Stop** while already stopped) resets the start point and playhead to `1:1` (`time = 0`).
+- Added a **Channel switcher** `ComboBox` (`pianoChannelPicker`) directly in the **Piano Roll** toolbar (`MainWindowWorkspace.cpp`), kept synchronized across all channel add/remove/duplicate/replace/rename operations via `refreshChannelPickers()`.
+- Added **Channel Rack row copy/paste** (`Ctrl+C` / `Ctrl+V` when the Channel Rack is active, plus **Copy pattern** / **Paste pattern** in the row menu), auto-extending target pattern bars when within Playlist bounds or clipping to fit while preserving the destination channel name, and selecting a row when clicking its step grid.
+- Bound **Ctrl+D** to **Deselect notes** (`Shortcut::deselectNotes`) in the Piano Roll and moved **Duplicate notes** (`Shortcut::duplicateNotes`) to **Ctrl+B** in `src/ui/WorkspaceShortcuts.h`.
+
 ## 0.8.0
 
 *First downloadable GitHub release since `v0.6.0`; this installer also includes the `0.7.0` (File Settings, Autosave & Backups) and `0.6.1` (Hexion Performance & Stability) updates listed below.*

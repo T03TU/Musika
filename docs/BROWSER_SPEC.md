@@ -17,7 +17,7 @@ Musika's Library Browser is an owner-drawn, non-native 2D retained-mode widget m
 
 - **Live DAW State (`Current project`)**: Synchronized automatically on project edits, undo/redo, and plugin scans:
   - **History**: Live `ProjectHistory` revision stack (`Last reset`, undo states, current revision, redo states); double-click or context-menu to restore a revision.
-  - **Patterns**: Active patterns in the project (click/double-click to select or drag onto a Playlist lane), plus **Initialized controls** (`NodeKind::initializedControl`; right-click to delete individual controls or clear all).
+  - **Patterns**: Active patterns in the project (click/double-click to select, drag onto a Playlist lane, or right-click **Delete pattern** with Playlist clip cleanup confirmation when clips reference the pattern), plus **Initialized controls** (`NodeKind::initializedControl`; right-click to delete individual controls or clear all).
   - **Effects**: Loaded Mixer Master/Insert effect slots (double-click to open controls) with expandable automatable parameter trees (`NodeKind::automatableParam`; right-click **Create automation clip** / **Link to existing automation clip**).
   - **Generators**: Channel Rack samplers, instruments (with expandable `NodeKind::automatableParam` parameter trees), and automation clips (`PayloadKind::automationClip`; double-click or context menu **Open Automation Clip Editor...**, or drag onto a Playlist lane).
   - **Remote control**: Project automation links (double-click opens Automation Clip Editor) alongside project and global MIDI CC routes.

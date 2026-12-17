@@ -15,10 +15,11 @@ Musika's Piano Roll (`PianoRollComponent`, `PianoNoteLane`, `PianoRuler`, `Piano
 
 ## Compact Toolbar Layout (`Pane::piano`)
 
-The Piano Roll toolbar in `MainWindowWorkspace.cpp` compacts controls into **10 items**:
+The Piano Roll toolbar in `MainWindowWorkspace.cpp` compacts controls into **11 items**:
 
 | Control | Contents |
 | --- | --- |
+| **Channel** (`pianoChannelPicker`) | Direct Channel Rack switcher ComboBox synchronized with `MainContentComponent::refreshChannelPickers()` |
 | `Draw`, `Select`, `Split` | Direct primary editing tool icon buttons |
 | **Note** (`pianoNoteMenuButton`) | Secondary tools (`Paint`, `Drum Paint`, `Mute`, `Scrub`, `Zoom`), `Slide Mode`, `Portamento Mode`, and **Color Group** submenu (`Channel 1`–`Channel 16`) |
 | **View** (`pianoViewMenuButton`) | **Ghost Channels**, **Scale Lock**, **Show Control Lane** toggle, and **Control Lane** selector (`Velocity`, `Note Pan`, `Release`, `Mod X`, `Mod Y`, `Fine Pitch`) |
@@ -40,7 +41,9 @@ The Piano Roll toolbar in `MainWindowWorkspace.cpp` compacts controls into **10 
   - **Slide & Portamento Visuals**: Slide notes render a white bottom-right triangle and dashed Bézier trajectory curves to matching `colorGroup` parent notes; Portamento notes prefix `~` on pitch labels.
   - **Piano Key Audition**: Clicking keys in the vertical keyboard gutter triggers `LiveMidi::preview()` with velocity mapped to horizontal click position; `Sequencer::LiveVoice::auditionRemainingSeconds` (`0.24 s`) auto-releases audition notes so Hexion, VST3, and looping instruments never hang.
   - **Note Properties Popover**: Double-clicking any note opens a `CallOutBox` editor for Velocity, Pan, Release, Mod X, Mod Y, Fine Pitch (`-1.2..+1.2 st`), Slide, Portamento, and Color Group across the current selection.
-- **Keyboard Note Nudging (`PianoRollComponent::keyPressed`)**:
+- **Keyboard Selection & Note Nudging (`MainWindow.cpp`, `PianoRollComponent::keyPressed`)**:
+  - `Ctrl + A` / `Ctrl + D` / `Esc`: Select all notes / Deselect all notes (`Shortcut::deselectNotes`) / Clear selection.
+  - `Ctrl + B`: Duplicate selected notes (`Shortcut::duplicateNotes`).
   - `Ctrl + Up / Down`: Transpose selected notes `±1` octave (`±12` semitones).
   - `Shift + Up / Down`: Transpose selected notes `±1` semitone.
   - `Ctrl + Left / Right`: Shift selected notes `±1` bar (`±ticksPerBar`).

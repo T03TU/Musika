@@ -5,12 +5,12 @@ Musika's Channel Rack (`src/ui/ChannelRackComponent.h/.cpp`, `src/engine/Project
 ## Architecture & 4 Filter Views
 
 - **Filter Tabs**: `All`, `Instruments` (synths/VST3 generators), `Audio` (samplers plus deduplicated streamed Playlist audio sources via `isAssetVisibleInAudioRows`), and `Automation` (`ProcessorKind::automation` channels).
-- **Step Grid & Piano Roll Preview**: Toggle between the 16th-note step grid (with inline `Velocity` and `Pan` step parameter bars) and miniature Piano Roll note previews. Automation rows render an inline mini-spline preview (with Piano Roll note bars when note-gate notes exist).
+- **Step Grid & Piano Roll Preview**: Supports arbitrary pattern bar lengths up to `maxPatternBars = 4096` via a dynamic `StepGrid` (`src/engine/Pattern.h`) and editable Top Ribbon `bars` selector, toggling between the 16th-note step grid (with inline `Velocity` and `Pan` step parameter bars) and miniature Piano Roll note previews, with clip-bounds horizontal and vertical viewport culling in `ChannelRackComponent::paint()`. Automation rows render an inline mini-spline preview (with Piano Roll note bars when note-gate notes exist).
 - **Live Modulation Telemetry**: `ChannelRackComponent::paintOverChildren` renders 30 Hz live automation arcs (`AutomationUiHelper`) over modulated channel `Gain`, `Pan`, and `Mute` controls.
 
 ## Unified Channel Row Actions & Drag-to-Playlist
 
-- **Standard / Instrument Rows (`...` button or right-click)**: **Open Piano Roll...**, **Open Sampler...** / **Open Instrument...**, **Rename, color & icon...** (or `F2` shortcut), **Replace** submenu (`Sampler`, `Basic Synth`, `Hexion`, scanned VST3s), **Duplicate**, **Delete**, and **Steps** (`Fill every 2/4/8 steps`, `Rotate left`, `Rotate right`).
+- **Standard / Instrument Rows (`...` button or right-click)**: **Open Piano Roll...**, **Open Sampler...** / **Open Instrument...**, **Rename, color & icon...** (or `F2` shortcut), **Replace** submenu (`Sampler`, `Basic Synth`, `Hexion`, scanned VST3s), **Duplicate**, **Delete**, **Copy pattern** (`Ctrl+C`), **Paste pattern** (`Ctrl+V`, auto-extending target pattern bars when within Playlist bounds or clipping to fit while keeping the destination name), and **Steps** (`Fill every 2/4/8 steps`, `Rotate left`, `Rotate right`). Clicking a row's step grid selects that row automatically.
 - **Automation Rows (`...` button or right-click)**: **Open Channel Settings...**, **Rename, color & icon...**, **Open Piano Roll (Note Gate)...**, **Place in Playlist**, **Duplicate**, and **Delete Automation Channel**.
 - **Drag-to-Playlist**: Dragging channel rows places clips directly onto Playlist lanes using `musika-file:` (audio sampler), `musika-audio-source:` (streamed audio asset), or `musika-automation:` (automation channel).
 
