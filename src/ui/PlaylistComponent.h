@@ -47,6 +47,8 @@ public:
     void clearTimeSelection() noexcept;
     const std::set<int>& getSelectedAutomationNodes() const noexcept { return selectedAutoNodes; }
     void clearAutomationNodeSelection() noexcept { selectedAutoNodes.clear(); repaint(); }
+    const std::set<int>& getSelectedClips() const noexcept { return selectedClips; }
+    bool isClipSelected(int clipId) const noexcept { return clipId != 0 && (clipId == selected || selectedClips.count(clipId) > 0); }
 
     int patternId { 1 };
     engine::Tick snap { engine::ticksPerBar };
@@ -105,6 +107,8 @@ private:
     void promptNodeValueDialog(int clipId, int nodeIdx);
     void renameLane(int lane);
     void eraseSelected();
+    void setSingleSelection(int clipId) noexcept;
+    void syncPrimarySelection() noexcept;
     void commit();
 
     bool handleAutomationBodyMouseDown(const engine::Clip& clip, const juce::MouseEvent& e);
@@ -122,11 +126,17 @@ private:
     juce::Viewport& view;
     mutable std::vector<CachedWave> samplerPeaks;
     int selected {};
+    std::set<int> selectedClips;
     ClipFocus clipFocus { ClipFocus::pattern };
     bool seeking {};
     bool rulerSelecting {};
     engine::Tick rulerAnchorTick {};
+    bool clipMarquee {};
+    bool clipMarqueeAdditive {};
+    std::set<int> clipMarqueeBase;
+    juce::Rectangle<float> clipMarqueeRect;
     std::optional<engine::Clip> original, preview;
+    std::vector<engine::Clip> multiOriginal, multiPreview;
     Gesture gesture {};
 
     // Automation clip inline editing state

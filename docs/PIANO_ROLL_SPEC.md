@@ -32,7 +32,7 @@ The Piano Roll toolbar in `MainWindowWorkspace.cpp` compacts controls into **11 
 - **Editing Tools (`PianoRollComponent::Tool`)**:
   - `draw`: Click empty grid to plot notes (or active chord preset); click/drag existing notes to move or resize from the right edge. Chord stamps never overwrite or trigger on existing note hits.
   - `paint` / `drum`: Drag horizontally to paint consecutive `snap`-length notes or step-length drum hits without duplicating `(pitch, start)`.
-  - `select`: Drag marquee selection box or `Shift+Click` to toggle notes.
+  - `select`: Drag marquee selection box or `Shift+Click` to toggle notes. `Ctrl + Left-drag` starts a marquee selection regardless of the active tool (including when starting on top of an existing note), and `Ctrl + Shift + Left-drag` adds intersected notes to the current selection.
   - `split`: Click inside a note to split at snap/pointer, or drag across empty space to draw a vertical slice line (`applySliceLine`) cutting all intersected notes in one commit.
   - `mute` / `scrub` / `zoom`: Click notes to toggle `NoteFlags::muted`; drag horizontally in `scrub` to seek and audition notes under the cursor.
 - **Overlays & Popovers**:

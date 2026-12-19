@@ -1184,3 +1184,45 @@ TEST_CASE("Humanize transform is deterministic, respects distributions, clamps b
     CHECK(edits == 1);
     CHECK(*piano.activeNotes() == snapshot);
 }
+
+TEST_CASE("Piano Roll Ctrl+Drag selects multiple notes in Draw tool and Ctrl+Shift+Drag adds to selection")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    auto& notes = editor.pattern.getChannels().front().notes;
+    notes = { { 60, 240, 240, 0.7f }, { 64, 480, 240, 0.8f }, { 67, 1200, 240, 0.9f } };
+    piano.setTool(ui::PianoRollComponent::Tool::draw);
+
+    const int ctrlLeft = juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::ctrlModifier;
+    const int ctrlShiftLeft = ctrlLeft | juce::ModifierKeys::shiftModifier;
+
+    // 1. Ctrl+Drag from empty space across the first two notes
+    const auto p0 = editor.at(120, 66);
+    const auto p1 = editor.at(600, 58);
+    piano.mouseDown(editor.event(p0, p0, ctrlLeft));
+    piano.mouseDrag(editor.event(p1, p0, ctrlLeft, true));
+    piano.mouseUp(editor.event(p1, p0, juce::ModifierKeys::ctrlModifier, true));
+    CHECK(editor.edits == 0);
+    CHECK(notes.size() == 3);
+    CHECK(piano.activeSelection() == std::vector<int> { 0, 1 });
+
+    // 2. Ctrl+Shift+Drag adds the third note without clearing the first two
+    const auto q0 = editor.at(1150, 70);
+    const auto q1 = editor.at(1350, 65);
+    piano.mouseDown(editor.event(q0, q0, ctrlShiftLeft));
+    piano.mouseDrag(editor.event(q1, q0, ctrlShiftLeft, true));
+    piano.mouseUp(editor.event(q1, q0, juce::ModifierKeys::ctrlModifier, true));
+    CHECK(editor.edits == 0);
+    CHECK(piano.activeSelection() == std::vector<int> { 0, 1, 2 });
+
+    // 3. Ctrl+Drag starting directly on a note still marquee-selects instead of moving
+    const auto onNote = editor.at(260, 60);
+    const auto toSecond = editor.at(520, 64);
+    piano.mouseDown(editor.event(onNote, onNote, ctrlLeft));
+    piano.mouseDrag(editor.event(toSecond, onNote, ctrlLeft, true));
+    piano.mouseUp(editor.event(toSecond, onNote, juce::ModifierKeys::ctrlModifier, true));
+    CHECK(editor.edits == 0);
+    CHECK(piano.activeSelection() == std::vector<int> { 0, 1 });
+    CHECK(notes[0].start == 240);
+    CHECK(notes[0].noteNumber == 60);
+}

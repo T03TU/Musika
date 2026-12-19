@@ -736,6 +736,7 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
 
     const auto pitch = std::clamp(127 - e.y / rowHeight, 0, 127);
     const bool additive = e.mods.isShiftDown();
+    const bool ctrlMarquee = e.mods.isCtrlDown() && !e.mods.isAltDown();
 
     if (e.mods.isCtrlDown() && e.mods.isAltDown() && ghostChannels && onSwitchChannel)
     {
@@ -763,6 +764,15 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent& e)
     {
         if (hit >= 0)
             eraseNotes({ hit });
+        return;
+    }
+    if (ctrlMarquee)
+    {
+        if (!additive)
+            setSelection(hit >= 0 ? std::vector<int> { hit } : std::vector<int> {});
+        marqueeBase = additive ? selected : std::vector<int> {};
+        marquee = { e.x, e.y, 0, 0 };
+        gesture = Gesture::marquee;
         return;
     }
     if (tool == Tool::mute)

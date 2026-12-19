@@ -209,7 +209,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
                 }
 
                 const Tick clipEnd = clip.automationStart + clip.automationLength;
-                const bool clipIsSelected = (clip.id == selected);
+                const bool clipIsSelected = isClipSelected(clip.id);
                 for (std::size_t i = 0; i < data.nodes.size(); ++i)
                 {
                     const auto& n = data.nodes[i];
@@ -253,7 +253,7 @@ void PlaylistComponent::paint(juce::Graphics& g)
         g.setFont(font(11.5f, juce::Font::bold));
         g.drawFittedText(label, headerRect.toNearestInt().reduced(6, 1), juce::Justification::centredLeft, 1);
 
-        if (clip.id == selected)
+        if (isClipSelected(clip.id))
         {
             g.setColour(clipColour);
             g.drawRoundedRectangle(area, 5.0f, 1.5f);
@@ -415,17 +415,34 @@ void PlaylistComponent::paint(juce::Graphics& g)
         g.setFont(font(13.0f, juce::Font::bold));
         g.drawFittedText(missing ? "Missing: " + name : name, area.toNearestInt().withHeight(23).reduced(6, 2),
                          juce::Justification::centredLeft, 1);
-        if (clip.id == selected)
+        if (isClipSelected(clip.id))
         {
             g.setColour(clipColour);
             g.drawRoundedRectangle(area, 5.0f, 1.5f);
         }
     };
+    const auto isPreviewed = [&](int id)
+    {
+        if (preview && preview->id == id)
+            return true;
+        return std::any_of(multiPreview.begin(), multiPreview.end(),
+                           [id](const Clip& c) { return c.id == id; });
+    };
     for (const auto& clip : project.clips)
-        if (!preview || preview->id != clip.id)
+        if (!isPreviewed(clip.id))
             drawClip(clip);
     if (preview)
         drawClip(*preview);
+    for (const auto& clip : multiPreview)
+        drawClip(clip);
+
+    if (clipMarquee && !clipMarqueeRect.isEmpty())
+    {
+        g.setColour(accent.withAlpha(0.15f));
+        g.fillRect(clipMarqueeRect);
+        g.setColour(accent);
+        g.drawRect(clipMarqueeRect, 1.0f);
+    }
 
     if (project.clips.empty())
     {
@@ -931,6 +948,10 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         grabKeyboardFocus();
     original.reset();
     preview.reset();
+    multiOriginal.clear();
+    multiPreview.clear();
+    clipMarquee = false;
+    clipMarqueeRect = {};
     if (e.y < view.getViewPositionY() + rulerHeight)
     {
         if (e.mods.isPopupMenu() || (e.mods.isLeftButtonDown() && e.getNumberOfClicks() >= 2))
@@ -961,11 +982,53 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    if (const auto* hit = findHitClip(e.position))
+    const auto* hit = findHitClip(e.position);
+
+    if (e.mods.isLeftButtonDown() && e.mods.isCtrlDown())
     {
+        // Preserve Ctrl+Drag marquee node selection inside automation clip bodies.
+        if (hit != nullptr && hit->isAutomation())
+        {
+            const auto area = bounds(*hit);
+            const auto headerRect = area.withHeight(std::min(autoHeaderHeight, area.getHeight()));
+            const bool onHeader = headerRect.contains(e.position) || area.getHeight() <= autoHeaderHeight + 6.0f;
+            if (!onHeader)
+            {
+                if (!isClipSelected(hit->id))
+                {
+                    selectedAutoNodes.clear();
+                    setSingleSelection(hit->id);
+                }
+                if (handleAutomationBodyMouseDown(*hit, e))
+                    return;
+            }
+        }
+
+        clipMarquee = true;
+        clipMarqueeAdditive = e.mods.isShiftDown();
+        clipMarqueeBase = clipMarqueeAdditive ? selectedClips : std::set<int> {};
+        if (!clipMarqueeAdditive)
+        {
+            selectedAutoNodes.clear();
+            if (hit != nullptr)
+                setSingleSelection(hit->id);
+            else
+                setSingleSelection(0);
+        }
+        clipMarqueeRect = { e.position.x, e.position.y, 0.0f, 0.0f };
+        repaint();
+        return;
+    }
+
+    if (hit != nullptr)
+    {
+        const bool hitAlreadyInGroup = selectedClips.size() > 1 && isClipSelected(hit->id);
         if (selected != hit->id)
             selectedAutoNodes.clear();
-        selected = hit->id;
+        if (!hitAlreadyInGroup)
+            setSingleSelection(hit->id);
+        else
+            selected = hit->id;
 
         if (hit->isAutomation())
         {
@@ -1004,6 +1067,12 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
                     gesture = Gesture::trimLeft;
                 else if (right < edge)
                     gesture = Gesture::trimRight;
+                if (gesture == Gesture::move && selectedClips.size() > 1)
+                {
+                    for (const auto& c : project.clips)
+                        if (isClipSelected(c.id))
+                            multiOriginal.push_back(c);
+                }
             }
             repaint();
             return;
@@ -1038,6 +1107,12 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
                 else if (right < edge)
                     gesture = Gesture::trimRight;
             }
+            if (gesture == Gesture::move && selectedClips.size() > 1)
+            {
+                for (const auto& c : project.clips)
+                    if (isClipSelected(c.id))
+                        multiOriginal.push_back(c);
+            }
         }
         repaint();
         return;
@@ -1049,7 +1124,7 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
     if (e.mods.isLeftButtonDown() && pattern != nullptr && start + pattern->data.length() <= timelineLimit
         && project.clips.size() < maxClips)
     {
-        selected = nextId(project.clips);
+        setSingleSelection(nextId(project.clips));
         project.clips.push_back({ selected, lane, start, patternId });
         commit();
     }
@@ -1090,6 +1165,25 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
         seekFromRuler(e.x);
         return;
     }
+    if (clipMarquee)
+    {
+        const float minX = static_cast<float>(headerWidth);
+        const float minY = static_cast<float>(view.getViewPositionY() + rulerHeight);
+        const auto p0 = e.getMouseDownPosition().toFloat();
+        const auto p1 = e.position;
+        const float x0 = std::max(minX, std::min(p0.x, p1.x));
+        const float y0 = std::max(minY, std::min(p0.y, p1.y));
+        const float x1 = std::max(minX, std::max(p0.x, p1.x));
+        const float y1 = std::max(minY, std::max(p0.y, p1.y));
+        clipMarqueeRect = juce::Rectangle<float>::leftTopRightBottom(x0, y0, x1, y1);
+        selectedClips = clipMarqueeBase;
+        for (const auto& clip : project.clips)
+            if (bounds(clip).intersects(clipMarqueeRect))
+                selectedClips.insert(clip.id);
+        syncPrimarySelection();
+        repaint();
+        return;
+    }
     if (autoGesture != AutoGesture::none)
     {
         handleAutomationBodyMouseDrag(e);
@@ -1101,6 +1195,33 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
     const auto length = std::clamp(std::ceil(project.clipBeats(clip) * ticksPerBeat), 1.0, static_cast<double>(timelineLimit));
     const auto dx = (e.x - e.getMouseDownX()) * static_cast<double>(ticksPerBar) / pixelsPerBar;
     const auto delta = static_cast<Tick>(std::round(dx / snap)) * snap;
+    if (gesture == Gesture::move && multiOriginal.size() > 1)
+    {
+        Tick minDelta = -timelineLimit;
+        Tick maxDelta = timelineLimit;
+        int minLaneDelta = -project.lanes.size();
+        int maxLaneDelta = project.lanes.size();
+        for (const auto& c : multiOriginal)
+        {
+            const auto len = static_cast<Tick>(std::clamp(std::ceil(project.clipBeats(c) * ticksPerBeat),
+                                                          1.0, static_cast<double>(timelineLimit)));
+            minDelta = std::max(minDelta, -c.start);
+            maxDelta = std::min(maxDelta, timelineLimit - len - c.start);
+            minLaneDelta = std::max(minLaneDelta, -c.lane);
+            maxLaneDelta = std::min(maxLaneDelta, (project.lanes.size() - 1) - c.lane);
+        }
+        const Tick appliedDelta = std::clamp(delta, minDelta, std::max(minDelta, maxDelta));
+        const int rawLaneDelta = std::clamp(laneAt(e.y), 0, project.lanes.size() - 1) - original->lane;
+        const int appliedLaneDelta = std::clamp(rawLaneDelta, minLaneDelta, std::max(minLaneDelta, maxLaneDelta));
+        multiPreview = multiOriginal;
+        for (auto& c : multiPreview)
+        {
+            c.start += appliedDelta;
+            c.lane += appliedLaneDelta;
+        }
+        repaint();
+        return;
+    }
     if (gesture == Gesture::move)
     {
         clip.start = std::clamp(original->start + delta, 0, timelineLimit - static_cast<Tick>(length));
@@ -1174,9 +1295,41 @@ void PlaylistComponent::mouseUp(const juce::MouseEvent&)
 {
     seeking = false;
     rulerSelecting = false;
+    if (clipMarquee)
+    {
+        clipMarquee = false;
+        clipMarqueeRect = {};
+        clipMarqueeBase.clear();
+        repaint();
+        return;
+    }
     if (autoGesture != AutoGesture::none)
     {
         handleAutomationBodyMouseUp();
+        return;
+    }
+    if (!multiOriginal.empty() && multiPreview.size() == multiOriginal.size())
+    {
+        bool anyChanged = false;
+        for (std::size_t i = 0; i < multiOriginal.size(); ++i)
+        {
+            if (multiOriginal[i] != multiPreview[i])
+            {
+                if (auto* target = clipById(multiOriginal[i].id))
+                {
+                    *target = multiPreview[i];
+                    anyChanged = true;
+                }
+            }
+        }
+        original.reset();
+        preview.reset();
+        multiOriginal.clear();
+        multiPreview.clear();
+        if (anyChanged)
+            commit();
+        else
+            repaint();
         return;
     }
     if (original && preview && *original != *preview)
@@ -1187,6 +1340,8 @@ void PlaylistComponent::mouseUp(const juce::MouseEvent&)
         }
     original.reset();
     preview.reset();
+    multiOriginal.clear();
+    multiPreview.clear();
     repaint();
 }
 
@@ -1232,7 +1387,7 @@ bool PlaylistComponent::keyPressed(const juce::KeyPress& key)
 
 bool PlaylistComponent::deleteSelection()
 {
-    if (selected == 0 || original || autoGesture != AutoGesture::none)
+    if ((selected == 0 && selectedClips.empty()) || original || autoGesture != AutoGesture::none)
         return false;
 
     if (!selectedAutoNodes.empty())
@@ -1312,7 +1467,7 @@ void PlaylistComponent::showAutomationHeaderMenu(int id, Tick at)
             copy.id = nextId(state.clips);
             copy.start += length;
             state.clips.push_back(copy);
-            safe->selected = copy.id;
+            safe->setSingleSelection(copy.id);
             safe->selectedAutoNodes.clear();
         }
         else if (choice == 3)
@@ -1329,7 +1484,7 @@ void PlaylistComponent::showAutomationHeaderMenu(int id, Tick at)
         }
         else if (choice == 5)
         {
-            safe->selected = id;
+            safe->setSingleSelection(id);
             safe->selectedAutoNodes.clear();
             safe->eraseSelected();
             return;
@@ -1545,11 +1700,11 @@ void PlaylistComponent::showClipMenu(int id, Tick at)
             copy.id = nextId(state.clips);
             copy.start += static_cast<Tick>(length);
             state.clips.push_back(copy);
-            safe->selected = copy.id;
+            safe->setSingleSelection(copy.id);
         }
         else if (choice == 2)
         {
-            safe->selected = id;
+            safe->setSingleSelection(id);
             safe->eraseSelected();
             return;
         }
@@ -1673,10 +1828,10 @@ void PlaylistComponent::eraseSelected()
 {
     std::vector<int> deletedAudioClipIds;
     for (const auto& clip : project.clips)
-        if (clip.id == selected && clip.isAudio())
+        if (isClipSelected(clip.id) && clip.isAudio())
             deletedAudioClipIds.push_back(clip.id);
 
-    if (std::erase_if(project.clips, [this](const auto& clip) { return clip.id == selected; }) != 0)
+    if (std::erase_if(project.clips, [this](const auto& clip) { return isClipSelected(clip.id); }) != 0)
     {
         for (int clipId : deletedAudioClipIds)
         {
@@ -1689,18 +1844,39 @@ void PlaylistComponent::eraseSelected()
                     std::erase_if(ch.automation->targets, [&](const auto& link) { return matchesAudioClip(link.target); });
             std::erase_if(project.initializedControls, [&](const auto& ic) { return matchesAudioClip(ic.target); });
         }
-        selected = 0;
+        setSingleSelection(0);
         selectedAutoNodes.clear();
         commit();
     }
 }
 
+void PlaylistComponent::setSingleSelection(int clipId) noexcept
+{
+    selected = clipId;
+    selectedClips.clear();
+    if (clipId != 0)
+        selectedClips.insert(clipId);
+}
+
+void PlaylistComponent::syncPrimarySelection() noexcept
+{
+    if (selectedClips.empty())
+        selected = 0;
+    else if (selected == 0 || selectedClips.count(selected) == 0)
+        selected = *selectedClips.begin();
+}
+
 void PlaylistComponent::clearSelection() noexcept
 {
-    selected = 0;
+    setSingleSelection(0);
     selectedAutoNodes.clear();
+    clipMarquee = false;
+    clipMarqueeRect = {};
+    clipMarqueeBase.clear();
     original.reset();
     preview.reset();
+    multiOriginal.clear();
+    multiPreview.clear();
     autoGesture = AutoGesture::none;
     autoOriginalNodes.clear();
 }
@@ -1711,7 +1887,7 @@ bool PlaylistComponent::selectClipById(int clipId)
     if (clip == nullptr)
         return false;
 
-    selected = clip->id;
+    setSingleSelection(clip->id);
     selectedAutoNodes.clear();
     fit();
     const int targetX = std::max(0, static_cast<int>(std::floor(toBeats(clip->start) * pixelsPerBar / 4.0)) - 24);
