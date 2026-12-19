@@ -20,6 +20,7 @@
 - Added a **Channel switcher** `ComboBox` (`pianoChannelPicker`) directly in the **Piano Roll** toolbar (`MainWindowWorkspace.cpp`), kept synchronized across all channel add/remove/duplicate/replace/rename operations via `refreshChannelPickers()`.
 - Added **Channel Rack row copy/paste** (`Ctrl+C` / `Ctrl+V` when the Channel Rack is active, plus **Copy pattern** / **Paste pattern** in the row menu), auto-extending target pattern bars when within Playlist bounds or clipping to fit while preserving the destination channel name, and selecting a row when clicking its step grid.
 - Bound **Ctrl+D** to **Deselect notes** (`Shortcut::deselectNotes`) in the Piano Roll and moved **Duplicate notes** (`Shortcut::duplicateNotes`) to **Ctrl+B** in `src/ui/WorkspaceShortcuts.h`.
+- Added **Piano Roll Humanize** (`Score → Algorithmic Tools → Humanize`, `transforms::humanize()` in `src/engine/PianoRollTransforms.h`, `Transform::humanize` in `PianoRollComponent`, and the live-preview dialog panel with histogram/PDF curve and `Avg |Δ|` readout in `PianoRollTransformDialog.h`). Supports **Uniform**, **Triangular**, and **Quasi-normal** (Bates `n=3`) distributions, a deterministic seeded Mulberry32 PRNG with **Re-roll Seed**, beat-subdivision `Start Ref` (`1/4`–`1/32` beat at `960 PPQ`), independent **Range** and **Offset** controls for **Start Time**, **Duration**, and **Velocity**, selection scoping, and slide-note preservation.
 
 ## 0.8.0
 

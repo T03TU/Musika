@@ -15,7 +15,7 @@ class PianoRollComponent : public juce::Component
 public:
     enum class Tool { draw, select, split, paint, drum, mute, scrub, zoom };
     enum class NoteControl { velocity, pan, release, modX, modY, finePitch };
-    enum class Transform { quantize, arpeggiate, strumize, chop, randomize, flipVertical, legato, limitToScale };
+    enum class Transform { quantize, arpeggiate, strumize, chop, randomize, flipVertical, legato, limitToScale, humanize };
     explicit PianoRollComponent(engine::Pattern& pattern, juce::Viewport& viewport);
     void setChannelIndex(int channelIndex);
     void reveal(engine::Tick tick);

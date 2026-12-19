@@ -626,6 +626,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         menu.addItem(12, "Strumizer");
         menu.addItem(13, "Chopper");
         menu.addItem(14, "Randomizer");
+        menu.addItem(18, "Humanize");
         menu.addItem(15, "Flip Vertical");
         menu.addItem(16, "Legato");
         menu.addItem(17, "Limit to Scale");
@@ -644,11 +645,12 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
             if (result == 1) safe->piano.duplicateSelected();
             else if (result == 2) safe->piano.deleteSelected();
             else if (result == 3) safe->piano.selectAll();
-            else if (result >= 10 && result <= 17)
+            else if (result >= 10 && result <= 18)
             {
-                constexpr std::array<T, 8> kinds {{
+                constexpr std::array<T, 9> kinds {{
                     T::quantize, T::arpeggiate, T::strumize, T::chop,
-                    T::randomize, T::flipVertical, T::legato, T::limitToScale
+                    T::randomize, T::flipVertical, T::legato, T::limitToScale,
+                    T::humanize
                 }};
                 showPianoRollTransformDialog(safe->piano, kinds[static_cast<std::size_t>(result - 10)],
                                              &safe->pianoScoreMenuButton);

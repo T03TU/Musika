@@ -8,7 +8,9 @@
 #include "../engine/MidiScale.h"
 #include "../engine/PianoRollTransforms.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -35,7 +37,8 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
             applyButton.onClick = [this]
             {
                 applied = true;
-                editor.commitExternalEdit();
+                if (previewChanged)
+                    editor.commitExternalEdit();
                 if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
                     box->dismiss();
             };
@@ -49,6 +52,11 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
             addAndMakeVisible(resetButton);
             addAndMakeVisible(cancelButton);
             addAndMakeVisible(applyButton);
+
+            humanizeStatsLabel.setFont(workspace::font(11.0f));
+            humanizeStatsLabel.setJustificationType(juce::Justification::centredLeft);
+            addChildComponent(humanizeDistView);
+            addChildComponent(humanizeStatsLabel);
 
             buildControls();
             updatePreview();
@@ -299,9 +307,46 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
                                  [this](bool on) { limitParams.wrapOctaves = on; });
                     break;
                 }
+                case T::humanize:
+                {
+                    title.setText("Humanize", juce::dontSendNotification);
+                    static constexpr std::array<Tick, 4> refValues {{
+                        ticksPerBeat / 4, ticksPerBeat / 8, ticksPerBeat / 16, ticksPerBeat / 32
+                    }};
+                    addRowCombo("Distribution", { "Uniform", "Triangular", "Quasi-normal" }, 2,
+                                [this](int idx)
+                                {
+                                    humanizeParams.distribution = static_cast<HumanizeDistribution>(std::clamp(idx, 0, 2));
+                                });
+                    addRowCombo("Start Ref", { "1/4 beat", "1/8 beat", "1/16 beat", "1/32 beat" }, 1,
+                                [this](int idx)
+                                {
+                                    humanizeParams.startTimeRef = refValues[static_cast<std::size_t>(std::clamp(idx, 0, 3))];
+                                });
+                    addRowSlider("Time Range", 0, 100, 1, humanizeParams.timeRange * 100.0,
+                                 [this](double v) { humanizeParams.timeRange = static_cast<float>(v * 0.01); }, "%");
+                    addRowSlider("Time Offset", -100, 100, 1, humanizeParams.timeOffset * 100.0,
+                                 [this](double v) { humanizeParams.timeOffset = static_cast<float>(v * 0.01); }, "%");
+                    addRowSlider("Dur Range", 0, 100, 1, humanizeParams.durRange * 100.0,
+                                 [this](double v) { humanizeParams.durRange = static_cast<float>(v * 0.01); }, "%");
+                    addRowSlider("Dur Offset", -100, 100, 1, humanizeParams.durOffset * 100.0,
+                                 [this](double v) { humanizeParams.durOffset = static_cast<float>(v * 0.01); }, "%");
+                    addRowSlider("Vel Range", 0, 100, 1, humanizeParams.velRange * 100.0,
+                                 [this](double v) { humanizeParams.velRange = static_cast<float>(v * 0.01); }, "%");
+                    addRowSlider("Vel Offset", -100, 100, 1, humanizeParams.velOffset * 100.0,
+                                 [this](double v) { humanizeParams.velOffset = static_cast<float>(v * 0.01); }, "%");
+                    addActionButton("Re-roll Seed", [this]
+                    {
+                        humanizeParams.seed = humanizeParams.seed * 1664525u + 1013904223u;
+                    });
+                    humanizeDistView.setVisible(true);
+                    humanizeStatsLabel.setVisible(true);
+                    break;
+                }
             }
 
-            setSize(330, 68 + static_cast<int>(rows.size()) * 28);
+            const int extraHeight = transformKind == T::humanize ? 108 : 0;
+            setSize(330, 74 + static_cast<int>(rows.size()) * 28 + extraHeight);
         }
 
         void resetDefaults()
@@ -314,6 +359,8 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
             flipParams = {};
             legatoParams = {};
             limitParams = {};
+            humanizeParams = {};
+            lastHumanizeStats = {};
             rows.clear();
             labels.clear();
             sliders.clear();
@@ -359,7 +406,24 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
                 case T::limitToScale:
                     engine::transforms::limitToScale(preview, originalSelection, limitParams);
                     break;
+                case T::humanize:
+                    engine::transforms::humanize(preview, originalSelection, humanizeParams, len, &lastHumanizeStats);
+                    if (humanizeDistView.distribution != humanizeParams.distribution
+                        || humanizeDistView.seed != humanizeParams.seed)
+                    {
+                        humanizeDistView.distribution = humanizeParams.distribution;
+                        humanizeDistView.seed = humanizeParams.seed;
+                        humanizeDistView.repaint();
+                    }
+                    humanizeStatsLabel.setText(
+                        juce::String::formatted("Avg |d|: %.1f t / %.1f t dur / %.1f%% vel",
+                                                lastHumanizeStats.avgAbsTimeTicks,
+                                                lastHumanizeStats.avgAbsDurationTicks,
+                                                lastHumanizeStats.avgAbsVelocity * 100.0),
+                        juce::dontSendNotification);
+                    break;
             }
+            previewChanged = (preview != originalNotes);
             editor.restorePreviewState(preview, clearsSelection ? std::vector<int> {} : originalSelection);
         }
 
@@ -368,6 +432,15 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
             auto area = getLocalBounds().reduced(10);
             title.setBounds(area.removeFromTop(22));
             area.removeFromTop(6);
+            auto footer = area.removeFromBottom(26);
+            if (transformKind == PianoRollComponent::Transform::humanize)
+            {
+                area.removeFromBottom(6);
+                humanizeStatsLabel.setBounds(area.removeFromBottom(18));
+                area.removeFromBottom(6);
+                humanizeDistView.setBounds(area.removeFromBottom(72));
+                area.removeFromBottom(6);
+            }
             for (const auto& r : rows)
             {
                 auto line = area.removeFromTop(26);
@@ -386,12 +459,93 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
                 }
                 area.removeFromTop(2);
             }
-            auto footer = area.removeFromBottom(26);
             resetButton.setBounds(footer.removeFromLeft(66));
             applyButton.setBounds(footer.removeFromRight(72));
             footer.removeFromRight(6);
             cancelButton.setBounds(footer.removeFromRight(72));
         }
+
+        struct HumanizeDistributionView final : juce::Component
+        {
+            engine::transforms::HumanizeDistribution distribution { engine::transforms::HumanizeDistribution::quasiNormal };
+            std::uint32_t seed { 0x4A9F2Cu };
+
+            void paint(juce::Graphics& g) override
+            {
+                const auto& pal = workspace::colours(*this);
+                auto bounds = getLocalBounds().toFloat();
+                g.setColour(pal.canvas);
+                g.fillRoundedRectangle(bounds, 4.0f);
+                g.setColour(pal.line);
+                g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
+
+                const auto plot = bounds.reduced(8.0f, 6.0f);
+                constexpr int bins = 24;
+                constexpr int samples = 1000;
+                std::array<int, bins> counts {};
+                std::uint32_t rng = seed ^ 0x9E3779B9u;
+                if (rng == 0u)
+                    rng = 1u;
+                for (int i = 0; i < samples; ++i)
+                {
+                    const float s = engine::transforms::sampleHumanizeDistribution(distribution, rng);
+                    const int b = std::clamp(static_cast<int>(((s + 1.0f) * 0.5f) * bins), 0, bins - 1);
+                    ++counts[static_cast<std::size_t>(b)];
+                }
+
+                constexpr float yMax = 1.25f;
+                const auto barColour = distribution == engine::transforms::HumanizeDistribution::quasiNormal
+                    ? pal.audio : pal.accent;
+                const float barW = plot.getWidth() / static_cast<float>(bins);
+                for (int i = 0; i < bins; ++i)
+                {
+                    const float density = static_cast<float>(counts[static_cast<std::size_t>(i)])
+                        / static_cast<float>(samples) * (static_cast<float>(bins) * 0.5f);
+                    const float bh = std::min(plot.getHeight(), (density / yMax) * plot.getHeight());
+                    const juce::Rectangle<float> bar(plot.getX() + static_cast<float>(i) * barW + 1.0f,
+                                                     plot.getBottom() - bh,
+                                                     std::max(1.0f, barW - 2.0f),
+                                                     bh);
+                    g.setColour(barColour.withAlpha(0.32f));
+                    g.fillRect(bar);
+                    g.setColour(barColour.withAlpha(0.85f));
+                    g.drawRect(bar, 0.8f);
+                }
+
+                juce::Path pdfPath;
+                const int steps = std::max(2, static_cast<int>(plot.getWidth()));
+                for (int px = 0; px <= steps; ++px)
+                {
+                    const float t = static_cast<float>(px) / static_cast<float>(steps);
+                    const float r = t * 2.0f - 1.0f;
+                    float pdf = 0.5f;
+                    if (distribution == engine::transforms::HumanizeDistribution::triangular)
+                    {
+                        pdf = std::max(0.0f, 1.0f - std::abs(r));
+                    }
+                    else if (distribution == engine::transforms::HumanizeDistribution::quasiNormal)
+                    {
+                        const float s = (r + 1.0f) * 1.5f;
+                        float ih = 0.0f;
+                        if (s < 1.0f)
+                            ih = 0.5f * s * s;
+                        else if (s < 2.0f)
+                            ih = 0.5f * (-2.0f * s * s + 6.0f * s - 3.0f);
+                        else
+                            ih = 0.5f * (3.0f - s) * (3.0f - s);
+                        pdf = 1.5f * ih;
+                    }
+                    const float x = plot.getX() + t * plot.getWidth();
+                    const float y = plot.getBottom() - std::clamp(pdf / yMax, 0.0f, 1.0f) * plot.getHeight();
+                    if (px == 0)
+                        pdfPath.startNewSubPath(x, y);
+                    else
+                        pdfPath.lineTo(x, y);
+                }
+                g.setColour(pal.text.withAlpha(0.92f));
+                g.strokePath(pdfPath, juce::PathStrokeType(1.5f));
+            }
+        };
 
         struct Row
         {
@@ -405,6 +559,7 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
         std::vector<engine::MidiNoteEvent> originalNotes;
         std::vector<int> originalSelection;
         bool applied { false };
+        bool previewChanged { false };
 
         engine::transforms::ArpParams arpParams;
         engine::transforms::QuantizeParams quantizeParams;
@@ -414,6 +569,10 @@ inline void showPianoRollTransformDialog(PianoRollComponent& piano,
         engine::transforms::FlipParams flipParams;
         engine::transforms::LegatoParams legatoParams;
         engine::transforms::LimitParams limitParams;
+        engine::transforms::HumanizeParams humanizeParams;
+        engine::transforms::HumanizeStats lastHumanizeStats {};
+        HumanizeDistributionView humanizeDistView;
+        juce::Label humanizeStatsLabel;
 
         juce::Label title;
         juce::TextButton resetButton { "Reset" }, cancelButton { "Cancel" }, applyButton { "Apply" };

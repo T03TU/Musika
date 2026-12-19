@@ -612,4 +612,142 @@ inline bool limitToScale(std::vector<MidiNoteEvent>& notes, std::span<const int>
 {
     return limitToScale(notes, selection, LimitParams { scaleRoot, scaleMask, minPitch, maxPitch, false });
 }
+
+enum class HumanizeDistribution
+{
+    uniform,
+    triangular,
+    quasiNormal
+};
+
+struct HumanizeParams
+{
+    HumanizeDistribution distribution { HumanizeDistribution::quasiNormal };
+    Tick startTimeRef { ticksPerBeat / 8 }; // default 120 ticks at 960 PPQ
+    float timeRange { 0.45f };
+    float timeOffset { 0.0f };
+    float durRange { 0.25f };
+    float durOffset { 0.0f };
+    float velRange { 0.30f };
+    float velOffset { 0.0f };
+    Tick minDuration { 20 };
+    float minVelocity { 0.05f };
+    bool skipSlides { true };
+    std::uint32_t seed { 0x4A9F2Cu };
+};
+
+struct HumanizeStats
+{
+    double avgAbsTimeTicks { 0.0 };
+    double avgAbsDurationTicks { 0.0 };
+    double avgAbsVelocity { 0.0 };
+    int affectedNotes { 0 };
+};
+
+inline float nextMulberry32(std::uint32_t& state) noexcept
+{
+    state += 0x6D2B79F5u;
+    std::uint32_t t = state;
+    t = (t ^ (t >> 15)) * (t | 1u);
+    t ^= t + (t ^ (t >> 7)) * (t | 61u);
+    t = t ^ (t >> 14);
+    return static_cast<float>(t >> 8) * (1.0f / 16777216.0f);
+}
+
+inline float sampleHumanizeDistribution(HumanizeDistribution dist, std::uint32_t& rng) noexcept
+{
+    const auto u = [&rng]() noexcept -> float
+    {
+        return nextMulberry32(rng) * 2.0f - 1.0f;
+    };
+    switch (dist)
+    {
+        case HumanizeDistribution::uniform:
+            return u();
+        case HumanizeDistribution::triangular:
+            return (u() + u()) * 0.5f;
+        case HumanizeDistribution::quasiNormal:
+        default:
+            return (u() + u() + u()) / 3.0f;
+    }
+}
+
+inline bool humanize(std::vector<MidiNoteEvent>& notes, std::span<const int> selection,
+                     const HumanizeParams& params, Tick patternLength = ticksPerBar,
+                     HumanizeStats* outStats = nullptr)
+{
+    if (outStats != nullptr)
+        *outStats = HumanizeStats {};
+    if (notes.empty() || patternLength <= 0)
+        return false;
+
+    std::uint32_t rng = params.seed;
+    auto clampFinite = [](float v, float lo, float hi) noexcept
+    {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : 0.0f;
+    };
+    const float tRng = clampFinite(params.timeRange, 0.0f, 1.0f);
+    const float tOff = clampFinite(params.timeOffset, -1.0f, 1.0f);
+    const float dRng = clampFinite(params.durRange, 0.0f, 1.0f);
+    const float dOff = clampFinite(params.durOffset, -1.0f, 1.0f);
+    const float vRng = clampFinite(params.velRange, 0.0f, 1.0f);
+    const float vOff = clampFinite(params.velOffset, -1.0f, 1.0f);
+    const float minVel = clampFinite(params.minVelocity, 0.0f, 1.0f);
+    const Tick refTicks = std::max<Tick>(1, params.startTimeRef);
+    const Tick minDur = std::max<Tick>(1, params.minDuration);
+
+    bool changed = false;
+    double sumAbsTime = 0.0;
+    double sumAbsDur = 0.0;
+    double sumAbsVel = 0.0;
+    int affected = 0;
+
+    const auto maxStart64 = static_cast<std::int64_t>(std::max<Tick>(0, patternLength - 1));
+    for (const int idx : effectiveIndices(notes, selection))
+    {
+        if (idx < 0 || static_cast<std::size_t>(idx) >= notes.size())
+            continue;
+        auto& n = notes[static_cast<std::size_t>(idx)];
+        if (params.skipSlides && n.isSlide())
+            continue;
+
+        const float rTime = sampleHumanizeDistribution(params.distribution, rng);
+        const float rDur = sampleHumanizeDistribution(params.distribution, rng);
+        const float rVel = sampleHumanizeDistribution(params.distribution, rng);
+
+        const auto dt64 = static_cast<std::int64_t>(std::llround((static_cast<double>(tOff) + static_cast<double>(tRng) * rTime)
+                                                                 * static_cast<double>(refTicks)));
+        const Tick nextStart = static_cast<Tick>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(n.start) + dt64, 0, maxStart64));
+
+        const double lenFactor = 1.0 + static_cast<double>(dOff) + static_cast<double>(dRng) * rDur;
+        const auto scaledDur64 = static_cast<std::int64_t>(std::llround(static_cast<double>(n.duration) * lenFactor));
+        const auto maxDur64 = static_cast<std::int64_t>(std::max<Tick>(1, patternLength - nextStart));
+        const Tick nextDur = static_cast<Tick>(std::clamp<std::int64_t>(
+            std::max<std::int64_t>(minDur, scaledDur64), 1, maxDur64));
+
+        const float nextVel = std::clamp(n.velocity + vOff + vRng * rVel, minVel, 1.0f);
+
+        sumAbsTime += std::abs(static_cast<double>(nextStart - n.start));
+        sumAbsDur += std::abs(static_cast<double>(nextDur - n.duration));
+        sumAbsVel += std::abs(static_cast<double>(nextVel - n.velocity));
+        ++affected;
+
+        changed |= (n.start != nextStart || n.duration != nextDur || n.velocity != nextVel);
+        n.start = nextStart;
+        n.duration = nextDur;
+        n.velocity = nextVel;
+    }
+
+    if (outStats != nullptr && affected > 0)
+    {
+        const double invCount = 1.0 / static_cast<double>(affected);
+        outStats->avgAbsTimeTicks = sumAbsTime * invCount;
+        outStats->avgAbsDurationTicks = sumAbsDur * invCount;
+        outStats->avgAbsVelocity = sumAbsVel * invCount;
+        outStats->affectedNotes = affected;
+    }
+
+    return changed;
+}
 }

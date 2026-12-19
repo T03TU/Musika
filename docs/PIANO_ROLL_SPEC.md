@@ -24,7 +24,7 @@ The Piano Roll toolbar in `MainWindowWorkspace.cpp` compacts controls into **11 
 | **Note** (`pianoNoteMenuButton`) | Secondary tools (`Paint`, `Drum Paint`, `Mute`, `Scrub`, `Zoom`), `Slide Mode`, `Portamento Mode`, and **Color Group** submenu (`Channel 1`–`Channel 16`) |
 | **View** (`pianoViewMenuButton`) | **Ghost Channels**, **Scale Lock**, **Show Control Lane** toggle, and **Control Lane** selector (`Velocity`, `Note Pan`, `Release`, `Mod X`, `Mod Y`, `Fine Pitch`) |
 | **Insert** (`pianoInsertMenuButton`) | **Step Entry** (`Arm / Disarm`, `Step Back`, `Step Forward / Tie`) and **Chord Stamp** submenu (`chords::presets`) |
-| **Score** (`pianoScoreMenuButton`) | **Selection** (`Duplicate`, `Delete`, `Select All`), **Algorithmic Tools** (`Quick Quantize`, `Arpeggiator`, `Strumizer`, `Chopper`, `Randomizer`, `Flip Vertical`, `Legato`, `Limit to Scale`), and **Channel** (`+ Add Instrument...`, `Move Sequence...`, `MIDI Mappings...`) |
+| **Score** (`pianoScoreMenuButton`) | **Selection** (`Duplicate`, `Delete`, `Select All`), **Algorithmic Tools** (`Quick Quantize`, `Arpeggiator`, `Strumizer`, `Chopper`, `Randomizer`, `Humanize`, `Flip Vertical`, `Legato`, `Limit to Scale`), and **Channel** (`+ Add Instrument...`, `Move Sequence...`, `MIDI Mappings...`) |
 | `Snap`, `Zoom`, `Selection` | Direct grid snap selector, horizontal zoom selector, and live selected note count |
 
 ## Tools, Visual Overlays & Interactions
@@ -68,6 +68,7 @@ The Piano Roll toolbar in `MainWindowWorkspace.cpp` compacts controls into **11 
     - **Strumizer**: Direction (`Up`, `Down`, `Alternate`), Time Spread, Tension, Velocity Ramp, Preserve Chord End Times.
     - **Chopper**: Division, Acceleration (`50–200%`), Gate, Velocity Ramp, Pan Spread.
     - **Randomizer**: Velocity, Pan, Mod X, Mod Y, Timing Jitter, Pitch Range, Scale Lock, Re-roll Seed.
+    - **Humanize**: Stochastic FL-style humanizer using a deterministic Mulberry32 PRNG across **Uniform**, **Triangular** `(U₁+U₂)/2`, and **Quasi-normal** `(U₁+U₂+U₃)/3` (Bates `n=3`) distributions with a live histogram + analytical PDF preview and `Avg |Δ|` stats readout. Mutates **Start Time** (`startTimeRef`: `1/4`, `1/8`, `1/16`, `1/32` beat scaled to `ticksPerBeat = 960`), **Duration** (proportional scaling with `minDuration = 20` tick floor), and **Velocity** (clamped to `[0.05, 1.0]`), each with independent **Range** (`0–100%`) and **Offset** (`-100..+100%`). Skips `NoteFlags::slide` notes by default and respects the active selection (or all notes on the active channel when nothing is selected).
     - **Flip Score**: Vertical (Pitch), Horizontal (Time), Preserve Scale, Custom Pivot.
     - **Legato / Articulate**: Gap/Overlap, Preserve Chords, Extend Last Note to Pattern End.
     - **Limit to Scale & Range**: Root, Scale, Min/Max Pitch, Wrap Out-of-Range by Octaves.
