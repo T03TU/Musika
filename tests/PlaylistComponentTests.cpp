@@ -129,3 +129,74 @@ TEST_CASE("Playlist double-clicking a pattern clip invokes onOpenPattern and pai
     CHECK(openedPatternId == 3);
     view.setViewedComponent(nullptr, false);
 }
+
+TEST_CASE("Playlist Ctrl+Drag selects multiple clips, moves them together, and deletes them")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    engine::Project project;
+    engine::NamedPattern p1 { 1, engine::Pattern("Pattern 1") };
+    project.patterns.push_back(std::move(p1));
+    project.clips.push_back({ 10, 0, 0, 1 });
+    project.clips.push_back({ 11, 1, engine::ticksPerBar, 1 });
+    project.clips.push_back({ 12, 2, 4 * engine::ticksPerBar, 1 });
+
+    juce::Viewport view;
+    ui::PlaylistComponent playlist(project, view);
+    view.setSize(900, 320);
+    view.setViewedComponent(&playlist, false);
+    playlist.fit();
+
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto makeEvent = [&](juce::Point<float> pos, juce::Point<float> down, int mods, bool dragging)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, pos, juce::ModifierKeys(mods), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                &playlist, &playlist, now, down, now, 1, dragging);
+    };
+    const int left = juce::ModifierKeys::leftButtonModifier;
+    const int ctrlLeft = left | juce::ModifierKeys::ctrlModifier;
+    const int ctrlShiftLeft = ctrlLeft | juce::ModifierKeys::shiftModifier;
+
+    // 1. Ctrl+Drag across clips 10 and 11 (without placing a new pattern clip)
+    const juce::Point<float> start(120.0f, 40.0f);
+    const juce::Point<float> end(260.0f, 130.0f);
+    playlist.mouseDown(makeEvent(start, start, ctrlLeft, false));
+    playlist.mouseDrag(makeEvent(end, start, ctrlLeft, true));
+    playlist.mouseUp(makeEvent(end, start, juce::ModifierKeys::ctrlModifier, true));
+    REQUIRE(project.clips.size() == 3);
+    REQUIRE(playlist.getSelectedClips() == std::set<int> { 10, 11 });
+    CHECK(playlist.isClipSelected(10));
+    CHECK(playlist.isClipSelected(11));
+    CHECK_FALSE(playlist.isClipSelected(12));
+
+    // 2. Ctrl+Shift+Drag adds clip 12 to the selection
+    const juce::Point<float> addStart(550.0f, 165.0f);
+    const juce::Point<float> addEnd(600.0f, 195.0f);
+    playlist.mouseDown(makeEvent(addStart, addStart, ctrlShiftLeft, false));
+    playlist.mouseDrag(makeEvent(addEnd, addStart, ctrlShiftLeft, true));
+    playlist.mouseUp(makeEvent(addEnd, addStart, juce::ModifierKeys::ctrlModifier, true));
+    REQUIRE(playlist.getSelectedClips() == std::set<int> { 10, 11, 12 });
+
+    // 3. Re-select only 10 and 11, then drag clip 10 right by 1 bar -> both move by 1 bar
+    playlist.mouseDown(makeEvent(start, start, ctrlLeft, false));
+    playlist.mouseDrag(makeEvent(end, start, ctrlLeft, true));
+    playlist.mouseUp(makeEvent(end, start, juce::ModifierKeys::ctrlModifier, true));
+    REQUIRE(playlist.getSelectedClips() == std::set<int> { 10, 11 });
+
+    const juce::Point<float> grabClip10(150.0f, 60.0f);
+    const juce::Point<float> dropClip10(150.0f + static_cast<float>(playlist.pixelsPerBar), 60.0f);
+    playlist.mouseDown(makeEvent(grabClip10, grabClip10, left, false));
+    playlist.mouseDrag(makeEvent(dropClip10, grabClip10, left, true));
+    playlist.mouseUp(makeEvent(dropClip10, grabClip10, 0, true));
+    CHECK(project.clips[0].start == engine::ticksPerBar);
+    CHECK(project.clips[1].start == 2 * engine::ticksPerBar);
+    CHECK(project.clips[2].start == 4 * engine::ticksPerBar);
+
+    // 4. Delete removes both selected clips
+    REQUIRE(playlist.deleteSelection());
+    REQUIRE(project.clips.size() == 1);
+    CHECK(project.clips[0].id == 12);
+    CHECK(playlist.getSelectedClips().empty());
+
+    view.setViewedComponent(nullptr, false);
+}
