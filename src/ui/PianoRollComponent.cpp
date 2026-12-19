@@ -1180,6 +1180,13 @@ bool PianoRollComponent::applyTransform(Transform kind)
         case Transform::limitToScale:
             changedAny = transforms::limitToScale(*list, selected, scaleRoot, scaleMask);
             break;
+        case Transform::humanize:
+        {
+            transforms::HumanizeParams hp;
+            hp.seed = static_cast<std::uint32_t>(juce::Time::getMillisecondCounter());
+            changedAny = transforms::humanize(*list, selected, hp, currentPattern.length());
+            break;
+        }
     }
     if (changedAny)
         commit();

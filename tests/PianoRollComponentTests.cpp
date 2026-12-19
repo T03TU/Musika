@@ -9,6 +9,7 @@
 #include "engine/ProjectHistory.h"
 #include "engine/Sequencer.h"
 #include "plugins/HostedProcessor.h"
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -1013,4 +1014,173 @@ TEST_CASE("Duplicating Hexion and Basic Synth channels preserves independent run
     juce::AudioBuffer<float> buf(2, 64);
     seq.render(buf.getArrayOfWritePointers(), 2, 64, 4000.0);
     CHECK(buf.getNumSamples() == 64);
+}
+
+TEST_CASE("Humanize transform is deterministic, respects distributions, clamps bounds, and scopes selection")
+{
+    using namespace transforms;
+
+    // 1. Empty safety and stats zeroing
+    std::vector<MidiNoteEvent> empty;
+    HumanizeStats emptyStats;
+    emptyStats.affectedNotes = 99;
+    CHECK_FALSE(humanize(empty, {}, HumanizeParams {}, ticksPerBar, &emptyStats));
+    CHECK(emptyStats.affectedNotes == 0);
+
+    // 2. Determinism & seed sensitivity
+    const std::vector<MidiNoteEvent> base {
+        { 60, 0, ticksPerBeat, 0.75f },
+        { 64, ticksPerBeat, ticksPerBeat, 0.70f },
+        { 67, ticksPerBeat * 2, ticksPerBeat, 0.80f },
+        { 71, ticksPerBeat * 3, ticksPerBeat / 2, 0.65f }
+    };
+    HumanizeParams hp;
+    hp.seed = 0x123456u;
+    auto a = base;
+    auto b = base;
+    auto c = base;
+    HumanizeStats statsA;
+    REQUIRE(humanize(a, {}, hp, ticksPerBar, &statsA));
+    REQUIRE(humanize(b, {}, hp, ticksPerBar));
+    CHECK(a == b);
+    CHECK(statsA.affectedNotes == static_cast<int>(base.size()));
+    hp.seed = 0x654321u;
+    REQUIRE(humanize(c, {}, hp, ticksPerBar));
+    CHECK(a != c);
+
+    // 3. Distribution spread ordering: Uniform > Triangular > Quasi-normal
+    auto stddevFor = [](HumanizeDistribution dist)
+    {
+        constexpr int samples = 2000;
+        std::uint32_t rng = 0xA1B2C3u;
+        double sum = 0.0, sumSq = 0.0;
+        for (int i = 0; i < samples; ++i)
+        {
+            const double v = sampleHumanizeDistribution(dist, rng);
+            sum += v;
+            sumSq += v * v;
+        }
+        const double mean = sum / samples;
+        return std::sqrt(std::max(0.0, sumSq / samples - mean * mean));
+    };
+    const double sdUniform = stddevFor(HumanizeDistribution::uniform);
+    const double sdTri = stddevFor(HumanizeDistribution::triangular);
+    const double sdQuasi = stddevFor(HumanizeDistribution::quasiNormal);
+    CHECK(sdUniform > sdTri);
+    CHECK(sdTri > sdQuasi);
+
+    // 4. Axis independence (time only leaves duration & velocity untouched)
+    HumanizeParams timeOnly;
+    timeOnly.timeRange = 0.8f;
+    timeOnly.durRange = 0.0f;
+    timeOnly.durOffset = 0.0f;
+    timeOnly.velRange = 0.0f;
+    timeOnly.velOffset = 0.0f;
+    auto tNotes = base;
+    REQUIRE(humanize(tNotes, {}, timeOnly, ticksPerBar));
+    for (std::size_t i = 0; i < base.size(); ++i)
+    {
+        CHECK(tNotes[i].duration == base[i].duration);
+        CHECK(tNotes[i].velocity == base[i].velocity);
+    }
+
+    // 5. Offset bias determinism with range = 0
+    HumanizeParams biasOnly;
+    biasOnly.startTimeRef = 100;
+    biasOnly.timeRange = 0.0f;
+    biasOnly.timeOffset = 0.5f;   // +50 ticks
+    biasOnly.durRange = 0.0f;
+    biasOnly.durOffset = 0.0f;
+    biasOnly.velRange = 0.0f;
+    biasOnly.velOffset = -0.1f;
+    auto bNotes = base;
+    REQUIRE(humanize(bNotes, {}, biasOnly, ticksPerBar));
+    CHECK(bNotes[0].start == 50);
+    CHECK(bNotes[1].start == ticksPerBeat + 50);
+    CHECK(bNotes[0].velocity == Catch::Approx(0.65f).margin(1e-5f));
+
+    // 6. Boundary clamping, seed == 0, patternLength <= 1, and slide preservation
+    MidiNoteEvent slideNote { 64, 0, ticksPerStep, 0.8f };
+    slideNote.flags = static_cast<std::uint16_t>(NoteFlags::slide);
+    std::vector<MidiNoteEvent> edgeNotes {
+        { 60, 0, 100, 0.1f },
+        { 62, ticksPerBar - 10, 100, 0.95f },
+        slideNote
+    };
+    const auto origSlide = edgeNotes[2];
+    HumanizeParams extreme;
+    extreme.startTimeRef = 500;
+    extreme.timeRange = 0.0f;
+    extreme.timeOffset = -1.0f;
+    extreme.durRange = 0.0f;
+    extreme.durOffset = -1.0f;
+    extreme.velRange = 0.0f;
+    extreme.velOffset = -1.0f;
+    extreme.minDuration = 20;
+    extreme.minVelocity = 0.05f;
+    extreme.skipSlides = true;
+    REQUIRE(humanize(edgeNotes, {}, extreme, ticksPerBar));
+    CHECK(edgeNotes[0].start == 0);
+    CHECK(edgeNotes[0].duration == 20);
+    CHECK(edgeNotes[0].velocity == Catch::Approx(0.05f).margin(1e-5f));
+    CHECK(edgeNotes[1].start == ticksPerBar - 510);
+    CHECK(edgeNotes[1].duration == 20);
+    CHECK(edgeNotes[1].velocity == Catch::Approx(0.05f).margin(1e-5f));
+    CHECK(edgeNotes[2] == origSlide);
+
+    // Positive extreme end-of-bar clamping
+    auto posEdge = edgeNotes;
+    HumanizeParams posExtreme = extreme;
+    posExtreme.timeOffset = 1.0f;
+    posExtreme.durOffset = 1.0f;
+    posExtreme.velOffset = 1.0f;
+    REQUIRE(humanize(posEdge, {}, posExtreme, ticksPerBar));
+    CHECK(posEdge[1].start + posEdge[1].duration <= ticksPerBar);
+    CHECK(posEdge[1].velocity == Catch::Approx(1.0f).margin(1e-5f));
+    CHECK(posEdge[2] == origSlide);
+
+    // patternLength <= 1 safety
+    auto tiny = base;
+    CHECK_FALSE(humanize(tiny, {}, extreme, 0));
+    REQUIRE(humanize(tiny, {}, hp, 1));
+    CHECK(tiny[0].start == 0);
+    CHECK(tiny[0].duration == 1);
+
+    // seed == 0 produces distinct stream from seed == 1
+    auto s0 = base;
+    auto s1 = base;
+    HumanizeParams sp = hp;
+    sp.seed = 0u;
+    REQUIRE(humanize(s0, {}, sp, ticksPerBar));
+    sp.seed = 1u;
+    REQUIRE(humanize(s1, {}, sp, ticksPerBar));
+    CHECK(s0 != s1);
+
+    // 7. Selection scoping
+    auto selNotes = base;
+    const std::array<int, 1> sel {{ 1 }};
+    REQUIRE(humanize(selNotes, sel, biasOnly, ticksPerBar));
+    CHECK(selNotes[0] == base[0]);
+    CHECK(selNotes[1] != base[1]);
+    CHECK(selNotes[2] == base[2]);
+    CHECK(selNotes[3] == base[3]);
+
+    // 8. PianoRollComponent integration & single-edit commit atomicity
+    juce::ScopedJuceInitialiser_GUI guiInit;
+    Pattern pat;
+    const int ch = pat.addChannel("Keys");
+    for (const auto& n : base)
+        pat.addNote(ch, n);
+    juce::Viewport vp;
+    ui::PianoRollComponent piano(pat, vp);
+    piano.setChannelIndex(ch);
+    int edits = 0;
+    piano.onEdit = [&edits] { ++edits; };
+    const auto snapshot = *piano.activeNotes();
+    REQUIRE(piano.applyTransform(ui::PianoRollComponent::Transform::humanize));
+    CHECK(edits == 1);
+    CHECK(*piano.activeNotes() != snapshot);
+    piano.restorePreviewState(snapshot, {});
+    CHECK(edits == 1);
+    CHECK(*piano.activeNotes() == snapshot);
 }
