@@ -1377,7 +1377,8 @@ std::vector<BrowserNode> BrowserTreeBuilder::buildRoots(const storage::Directory
         synth.metadata = {
             synth.label,
             "Built-in Instrument",
-            generator.kind == engine::ProcessorKind::hexion ? "Six-operator synthesizer" : "Internal DSP",
+            generator.kind == engine::ProcessorKind::octaform ? "GM1 physical-modeling workstation"
+                : generator.kind == engine::ProcessorKind::hexion ? "Six-operator synthesizer" : "Internal DSP",
             "DAW://Plugins/Generators/" + synth.label,
             WatermarkType::synthPlugin,
             std::nullopt

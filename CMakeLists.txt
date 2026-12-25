@@ -30,6 +30,14 @@ add_library(MusikaCore STATIC
     src/hexion/Patch.cpp
     src/hexion/Engine.cpp
     src/hexion/Effects.cpp
+    src/octaform/Catalog.h
+    src/octaform/Catalog.cpp
+    src/octaform/Patch.h
+    src/octaform/Patch.cpp
+    src/octaform/Effects.h
+    src/octaform/Effects.cpp
+    src/octaform/Engine.h
+    src/octaform/Engine.cpp
     src/engine/TransportController.cpp
     src/engine/TransportController.h
     src/engine/Metronome.cpp
@@ -77,6 +85,8 @@ add_library(MusikaCore STATIC
     src/storage/NfoSidecar.h
     src/storage/ProjectSerializer.cpp
     src/storage/ProjectSerializer.h
+    src/storage/MidiImporter.cpp
+    src/storage/MidiImporter.h
     src/storage/WavExport.cpp
     src/storage/WavExport.h
     src/plugins/HostedProcessor.cpp
@@ -194,6 +204,8 @@ target_sources(Musika PRIVATE
     src/ui/EffectEditor.h
     src/ui/HexionEditor.cpp
     src/ui/HexionEditor.h
+    src/ui/OctaformEditor.cpp
+    src/ui/OctaformEditor.h
     src/ui/ChannelSamplerEditor.cpp
     src/ui/ChannelSamplerEditor.h
     src/ui/AutomationClipEditor.cpp
@@ -232,6 +244,8 @@ add_executable(MusikaTests
     tests/ProductionWorkflowTests.cpp
     tests/EffectTests.cpp
     tests/HexionTests.cpp
+    tests/OctaformTests.cpp
+    tests/MidiImporterTests.cpp
     tests/PianoRollComponentTests.cpp
     tests/PlaylistComponentTests.cpp
     tests/WorkspaceTests.cpp
@@ -240,6 +254,8 @@ add_executable(MusikaTests
     tests/ChannelSamplerTests.cpp
     tests/AutomationClipTests.cpp
     src/ui/HexionEditor.cpp
+    src/ui/OctaformEditor.cpp
+    src/ui/OctaformEditor.h
     src/ui/ChannelSamplerEditor.cpp
     src/ui/AutomationClipEditor.cpp
     src/ui/BrowserModel.cpp

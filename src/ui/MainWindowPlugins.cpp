@@ -3,6 +3,7 @@
 
 #include "MainWindow.h"
 #include "../engine/SamplerCache.h"
+#include "../storage/MidiImporter.h"
 #include <set>
 
 #if JUCE_WINDOWS
@@ -38,6 +39,8 @@ ProcessorSlot builtInSlot(const BuiltInGenerator& generator)
     slot.name = generator.name;
     if (slot.kind == ProcessorKind::hexion)
         slot.hexionPatch = hexion::compile(hexion::factoryPatch(0));
+    else if (slot.kind == ProcessorKind::octaform)
+        slot.octaformPatch = octaform::compile(octaform::defaultPatch());
     return slot;
 }
 
@@ -171,7 +174,7 @@ void MainContentComponent::addBrowserInstrument(const juce::String& payload)
                 juce::Time::getCurrentTime()
             });
             showEditor(Pane::rack);
-            if (builtIn->kind == ProcessorKind::hexion)
+            if (builtIn->kind == ProcessorKind::hexion || builtIn->kind == ProcessorKind::octaform)
                 openInstrument();
         }
         return;
@@ -298,6 +301,7 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
     juce::PopupMenu menu;
     menu.addItem(1, basicSynth.name);
     menu.addItem(4, hexionSynth.name);
+    menu.addItem(5, octaformSynth.name);
     const auto descriptions = pluginManager.getInstruments();
     juce::PopupMenu vst;
     for (std::size_t i = 0; i < descriptions.size(); ++i)
@@ -318,6 +322,11 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
             else if (id == 4)
             {
                 if (safe->addInstrument(builtInSlot(hexionSynth), true) >= 0)
+                    safe->openInstrument();
+            }
+            else if (id == 5)
+            {
+                if (safe->addInstrument(builtInSlot(octaformSynth), true) >= 0)
                     safe->openInstrument();
             }
             else if (id >= 100 && static_cast<std::size_t>(id - 100) < descriptions.size())
@@ -346,6 +355,8 @@ void MainContentComponent::openInstrument()
     }
     if (slot.kind == ProcessorKind::hexion)
         openHexion(channel.id, channel.name, slot.hexionPatch);
+    else if (slot.kind == ProcessorKind::octaform)
+        openOctaform(channel.id, channel.name, slot.octaformPatch);
     else
         showPluginEditor(slot);
 }
@@ -746,6 +757,232 @@ void MainContentComponent::openHexion(int channelId, const juce::String& name, s
     hexionWindow->toFront(true);
 }
 
+void MainContentComponent::openOctaform(int channelId, const juce::String& name,
+                                        std::shared_ptr<const octaform::Patch> patch)
+{
+    if (!patch)
+        patch = octaform::compile(octaform::defaultPatch());
+    if (!octaformWindow || editingOctaformChannel != channelId)
+    {
+        if (octaformWindow)
+            octaformWindow->editor().finishGesture();
+        octaformWindow.reset();
+        editingOctaformChannel = channelId;
+        auto editor = std::make_unique<OctaformEditor>(std::move(patch), deviceRate());
+        editor->setChannelId(channelId);
+        editor->onEdit = [safe = SafePointer(this), epoch = projectEpoch, channelId](
+            std::shared_ptr<const octaform::Patch> current, bool commit)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || channel->instrument.kind != ProcessorKind::octaform)
+                return;
+            channel->instrument.octaformPatch = std::move(current);
+            safe->publishEdit(commit, commit ? EditKind::full : EditKind::liveParam);
+        };
+        editor->onPreview = [safe = SafePointer(this), channelId](int pitch, int velocity)
+        {
+            if (safe)
+                safe->audioEngine.getLiveMidi().preview(channelId, pitch, velocity);
+        };
+        editor->onPanic = [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->audioEngine.getLiveMidi().reset();
+        };
+        editor->readScope = [safe = SafePointer(this), channelId](float* left, float* right, std::size_t maxFrames) -> std::size_t
+        {
+            if (!safe)
+                return 0;
+            const auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || !channel->instrument.runtime)
+                return 0;
+            return channel->instrument.runtime->copyOctaformScope(left, right, maxFrames);
+        };
+        editor->readTelemetry = [safe = SafePointer(this), channelId]() -> const octaform::EngineTelemetry*
+        {
+            if (!safe)
+                return nullptr;
+            const auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || !channel->instrument.runtime)
+                return nullptr;
+            return channel->instrument.runtime->octaformTelemetry();
+        };
+        editor->onSendNotesToPianoRoll = [safe = SafePointer(this), epoch = projectEpoch, channelId](
+            std::vector<MidiNoteEvent> notes, bool isDrum)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            if (!juce::isPositiveAndBelow(safe->activePattern, static_cast<int>(safe->project.patterns.size())))
+                return;
+            int chIdx = -1;
+            for (int i = 0; i < static_cast<int>(safe->project.channels.size()); ++i)
+            {
+                if (safe->project.channels[static_cast<std::size_t>(i)].id == channelId)
+                {
+                    chIdx = i;
+                    break;
+                }
+            }
+            if (chIdx < 0)
+                return;
+
+            auto& pat = safe->project.patterns[static_cast<std::size_t>(safe->activePattern)].data;
+            while (static_cast<int>(pat.getChannels().size()) <= chIdx)
+                pat.addChannel(safe->project.channels[pat.getChannels().size()].name);
+
+            Tick maxEnd = ticksPerBar;
+            for (const auto& n : notes)
+                maxEnd = std::max(maxEnd, n.start + std::max(1, n.duration));
+            const int neededBars = std::clamp((maxEnd + ticksPerBar - 1) / ticksPerBar, 1, maxPatternBars);
+            if (neededBars > pat.getBars())
+                pat.setBars(neededBars);
+
+            auto& row = pat.getChannels()[static_cast<std::size_t>(chIdx)];
+            if (notes.size() > static_cast<std::size_t>(maxNotesPerChannel))
+                notes.resize(static_cast<std::size_t>(maxNotesPerChannel));
+            const auto count = static_cast<int>(notes.size());
+            row.steps.fill(false);
+            row.notes = std::move(notes);
+
+            safe->workingPattern = pat;
+            const int barCount = safe->workingPattern.getBars();
+            if (safe->bars.indexOfItemId(barCount) >= 0)
+                safe->bars.setSelectedId(barCount, juce::dontSendNotification);
+            else
+                safe->bars.setText(juce::String(barCount) + (barCount == 1 ? " bar" : " bars"), juce::dontSendNotification);
+            safe->refreshChannelPickers();
+            safe->selectChannel(chIdx);
+            safe->publishEdit(true);
+            safe->setStatus("Sent " + juce::String(count) + (isDrum ? " drum" : " 808")
+                            + " note(s) to " + pat.getName() + " Piano Roll.");
+        };
+
+        octaformWindow = std::make_unique<OctaformWindow>(L"OCTAFORM  \u00b7  " + name, std::move(editor));
+        octaformWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+        {
+            if (!safe)
+                return false;
+            if (key == juce::KeyPress::escapeKey)
+            {
+                if (safe->octaformWindow)
+                    safe->octaformWindow->closeButtonPressed();
+                return true;
+            }
+            return safe->keyPressed(key);
+        };
+    }
+    octaformWindow->setVisible(true);
+    octaformWindow->toFront(true);
+}
+
+void MainContentComponent::importMidiFile()
+{
+    if (mediaBusy || chooser != nullptr)
+        return;
+    chooser = std::make_unique<juce::FileChooser>("Import Standard MIDI File", projectFolder(), "*.mid;*.midi");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = SafePointer(this), epoch = projectEpoch](const juce::FileChooser& dialog)
+        {
+            if (!safe)
+                return;
+            const auto file = dialog.getResult();
+            safe->chooser.reset();
+            if (!file.existsAsFile() || safe->projectEpoch != epoch)
+                return;
+
+            const auto result = storage::parseMidiFile(file, safe->project.bpm);
+            if (!result.ok)
+            {
+                safe->setStatus("MIDI import failed: " + result.error);
+                return;
+            }
+
+            bool projectIsEmpty = safe->project.clips.empty();
+            if (projectIsEmpty)
+            {
+                for (const auto& pat : safe->project.patterns)
+                {
+                    for (const auto& chData : pat.data.getChannels())
+                    {
+                        if (chData.hasSequence())
+                        {
+                            projectIsEmpty = false;
+                            break;
+                        }
+                    }
+                    if (!projectIsEmpty)
+                        break;
+                }
+            }
+
+            const bool applyBpm = projectIsEmpty && result.hasTempoEvent;
+            std::vector<int> createdIds;
+            if (!storage::applyMidiImport(safe->project, result, applyBpm, createdIds))
+            {
+                safe->setStatus("Could not import MIDI file (check channel limit of 128).");
+                return;
+            }
+
+            safe->hydrateProcessors();
+            if (!safe->project.patterns.empty())
+            {
+                // applyMidiImport() always writes imported notes into patterns.front().
+                safe->activePattern = 0;
+                safe->workingPattern = safe->project.patterns[0].data;
+                safe->refreshPatterns();
+                const int barCount = safe->workingPattern.getBars();
+                if (safe->bars.indexOfItemId(barCount) >= 0)
+                    safe->bars.setSelectedId(barCount, juce::dontSendNotification);
+                else
+                    safe->bars.setText(juce::String(barCount) + (barCount == 1 ? " bar" : " bars"),
+                                       juce::dontSendNotification);
+                safe->playlist.patternId = safe->project.patterns[0].id;
+            }
+            safe->refreshChannelPickers();
+            if (!createdIds.empty())
+            {
+                for (int i = 0; i < static_cast<int>(safe->project.channels.size()); ++i)
+                {
+                    if (safe->project.channels[static_cast<std::size_t>(i)].id == createdIds.front())
+                    {
+                        safe->selectChannel(i);
+                        break;
+                    }
+                }
+            }
+            safe->bpm.setValue(safe->project.bpm, juce::dontSendNotification);
+            safe->refreshRouting();
+            safe->mixer.refresh();
+            safe->publishEdit(true);
+            safe->rack.repaint();
+            safe->playlist.repaint();
+            safe->piano.repaint();
+
+            int melodicCount = 0;
+            int drumCount = 0;
+            for (const auto& t : result.tracks)
+                (t.isDrum ? drumCount : melodicCount)++;
+            const int skipped = static_cast<int>(result.tracks.size()) - static_cast<int>(createdIds.size());
+            juce::String msg = "Imported " + file.getFileName() + ": "
+                             + juce::String(melodicCount) + " melodic, "
+                             + juce::String(drumCount) + " drum track(s)";
+            if (skipped > 0)
+                msg += " (" + juce::String(skipped) + " skipped — channel limit reached)";
+            if (result.hasTempoEvent)
+                msg += applyBpm ? (" · BPM set to " + juce::String(safe->project.bpm, 1))
+                                : (" · BPM preserved (" + juce::String(safe->project.bpm, 1) + ")");
+            safe->setStatus(msg + ".");
+        });
+}
+
 void MainContentComponent::showPluginEditor(ProcessorSlot& slot)
 {
     if (!slot.runtime || !slot.runtime->plugin())
@@ -765,6 +1002,8 @@ void MainContentComponent::capturePluginState()
 {
     if (hexionWindow && hexionWindow->editor().isEditing())
         hexionWindow->editor().finishGesture();
+    if (octaformWindow && octaformWindow->editor().isEditing())
+        octaformWindow->editor().finishGesture();
     if (!editingPlugin)
         return;
     const auto capture = [&](ProcessorSlot& slot)
@@ -1235,6 +1474,12 @@ void MainContentComponent::closeChannelEditorWindows(int channelId)
         hexionWindow.reset();
         editingHexionChannel = 0;
     }
+    if (octaformWindow && editingOctaformChannel == channelId)
+    {
+        octaformWindow->editor().finishGesture();
+        octaformWindow.reset();
+        editingOctaformChannel = 0;
+    }
     if (automationWindow && editingAutomationChannel == channelId)
     {
         automationWindow->finishGesture();
@@ -1257,6 +1502,7 @@ std::vector<std::pair<juce::String, juce::String>> MainContentComponent::listRep
     std::vector<std::pair<juce::String, juce::String>> items;
     items.emplace_back(basicSynth.name, basicSynth.payload);
     items.emplace_back(hexionSynth.name, hexionSynth.payload);
+    items.emplace_back(octaformSynth.name, octaformSynth.payload);
     items.emplace_back("Sampler", "builtin:sampler");
     for (const auto& desc : pluginManager.getInstruments())
         items.emplace_back(desc.name + " (VST3)", "vst3:" + desc.createIdentifierString());
@@ -1337,6 +1583,15 @@ void MainContentComponent::duplicateChannelById(int channelId)
         clone.instrument.hexionPatch = clone.instrument.hexionPatch
             ? std::make_shared<const hexion::Patch>(*clone.instrument.hexionPatch)
             : hexion::compile(hexion::Patch {});
+        if (!loadProcessor(clone.instrument))
+            return;
+    }
+    else if (clone.instrument.kind == ProcessorKind::octaform)
+    {
+        clone.instrument.runtime.reset();
+        clone.instrument.octaformPatch = clone.instrument.octaformPatch
+            ? std::make_shared<const octaform::Patch>(*clone.instrument.octaformPatch)
+            : octaform::compile(octaform::defaultPatch());
         if (!loadProcessor(clone.instrument))
             return;
     }
@@ -1470,6 +1725,8 @@ void MainContentComponent::customizeChannelById(int channelId, const juce::Strin
         samplerWindow->updateTitle(ch.name, ch.destination, project.busDisplayName(ch.destination));
     if (hexionWindow && editingHexionChannel == channelId)
         hexionWindow->setName(L"HEXION  \u00b7  " + ch.name);
+    if (octaformWindow && editingOctaformChannel == channelId)
+        octaformWindow->setName(L"OCTAFORM  \u00b7  " + ch.name);
     if (automationWindow && editingAutomationChannel == channelId)
         automationWindow->updateTitle(ch.name);
 

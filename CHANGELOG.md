@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### OCTAFORM Workstation & MIDI Import
+
+- Added **OCTAFORM** (`ProcessorKind::octaform = 10`, `src/octaform/{Catalog,Patch,Effects,Engine}.{h,cpp}`, `src/ui/OctaformEditor.{h,cpp}`), a built-in zero-dependency physical-modeling GM1 workstation with **148 factory presets** (`128` GM1 melodic programs across 16 families, `8` Studio Drum Kits, and `12` 808 Sub presets).
+- Implemented fixed real-time zero-allocation voice pools (`32` melodic voices with `4 ms` de-click steal, `32` drum voices across the complete 47-key GM1 percussion map `35–81` with `14 ms` `CH1–CH4` choke groups and stereo drum bus room/tape glue, and `1` mono bridged-T 808 voice with `4 ms` cut-itself fade and `90 Hz` sub-safe crossover), a toggleable **GM 11 kHz Cutout** RBJ notch filter, dual AHDSR envelopes (with Hold before Decay), master FX rack (Saturation, Chorus, Tempo Echo, Hadamard Concert Hall Reverb, Soft Limiter), lock-free `4096`-frame `ScopeRingBuffer`, and `EngineTelemetry` atomics.
+- Added the 5-view `OctaformEditor` / `OctaformWindow` UI (**Workstation**, **GM1 Bank (128)**, **Drums & Percussion**, **808 Sub Lab**, **Architecture & Spec**) featuring a 4-mode analyzer (`Waveform`, 1024-pt FFT `Spectrum` with live amber **GM 11 kHz Cutout** curve, `Stereo`, `Vector`), 8 context-aware macro faders, 2-octave playable keyboard (with QWERTY mapping and Sustain), 6-lane 16-step drum sequencer with Swing and 6 genre presets, 16-step 808 sequencer with Slide and 4 genre presets, and **Send to Piano Roll** export helpers (`drumPatternToMidiNotes`, `sub808PatternToMidiNotes`).
+- Integrated OCTAFORM into the Browser (`builtInGenerators`, procedural thumbnail), Channel Rack (`+ Instrument`, **Replace**, **Duplicate**, **Customize**), `Sequencer` (live/audition `0.24 s` auto-release, Color-Group Slide & Portamento, panic/recovery, tail retention), and offline `WavExport` parity.
+- Added Standard MIDI File (`.mid`) import via **File → Import MIDI (.mid)...** (`src/storage/MidiImporter.{h,cpp}`) with strict safety bounds (`<= 16 MB`, `1–128` tracks, `<= 200,000` notes), tempo extraction (`20–400 BPM`), PPQ/SMPTE conversion to `960 PPQ`, FIFO overlapping-note pairing, `CC64` sustain extension, Ch.10 drum mapping (`35–81`), and single-undo `applyMidiImport()` creating OCTAFORM tracks in `patterns.front().data`.
+- Added backward-compatible project **schema v13** serialization (`ProjectSerializer`, retaining `<= v12` when no channel uses OCTAFORM), added [OCTAFORM_SPEC.md](docs/OCTAFORM_SPEC.md), updated [README.md](README.md), [USER_GUIDE.md](docs/USER_GUIDE.md), and [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md), and added Catch2 unit tests in `tests/OctaformTests.cpp` and `tests/MidiImporterTests.cpp`.
+
 ### Performance & UI Responsiveness
 
 - Added lock-free atomic live mix override tables (`liveBusMix`, `liveChannelMix`, and `hasLiveMixOverride`) in `Sequencer` (`src/engine/Sequencer.h/.cpp`) so Mixer fader/pan/stereo-width and Channel Rack/Inspector volume/pan drags apply immediately on the audio thread without rebuilding `PlaybackSnapshot`.

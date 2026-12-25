@@ -90,6 +90,59 @@ void paintProceduralCard(juce::Graphics& g,
         g.drawText(key == hexionSynth.thumbnail ? "HEXION" : "BASIC SYNTH",
                    header.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
     }
+    else if (key == octaformSynth.thumbnail)
+    {
+        g.setColour(juce::Colour(0xff0b0d11));
+        g.fillRect(b);
+
+        auto body = b.reduced(5.0f, 4.0f);
+        auto keys = body.removeFromBottom(10.0f);
+        body.removeFromBottom(3.0f);
+
+        // Amber "OF" badge
+        auto badge = body.removeFromLeft(22.0f).withSizeKeepingCentre(20.0f, 20.0f);
+        g.setColour(juce::Colour(0xfff59e0b));
+        g.fillRoundedRectangle(badge, 3.0f);
+        g.setColour(juce::Colour(0xff0b0d11));
+        g.setFont(workspace::font(9.0f, juce::Font::bold));
+        g.drawText("OF", badge, juce::Justification::centred);
+
+        body.removeFromLeft(5.0f);
+        // Dark surface panel with cyan waveform trace
+        g.setColour(juce::Colour(0xff12151c));
+        g.fillRoundedRectangle(body, 2.5f);
+        g.setColour(juce::Colour(0x28ffffff));
+        g.drawRoundedRectangle(body, 2.5f, 0.8f);
+
+        juce::Path wave;
+        const float wy = body.getCentreY();
+        const float wx0 = body.getX() + 4.0f;
+        const float ww = juce::jmax(1.0f, body.getWidth() - 8.0f);
+        const int segs = 28;
+        for (int i = 0; i <= segs; ++i)
+        {
+            const float t = static_cast<float>(i) / static_cast<float>(segs);
+            const float env = std::sin(t * juce::MathConstants<float>::pi);
+            const float y = wy - std::sin(t * juce::MathConstants<float>::twoPi * 3.0f) * env * (body.getHeight() * 0.34f);
+            const float x = wx0 + t * ww;
+            if (i == 0)
+                wave.startNewSubPath(x, y);
+            else
+                wave.lineTo(x, y);
+        }
+        g.setColour(juce::Colour(0xff38bdf8));
+        g.strokePath(wave, juce::PathStrokeType(1.4f));
+
+        // Amber 11 kHz marker dot
+        g.setColour(juce::Colour(0xfff59e0b));
+        g.fillEllipse(body.getRight() - 9.0f, body.getY() + 3.0f, 4.0f, 4.0f);
+
+        paintMiniKeyboard(g, keys);
+
+        g.setColour(juce::Colour(0xfff3f5f8));
+        g.setFont(workspace::font(8.5f, juce::Font::bold));
+        g.drawText("OCTAFORM", header.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
+    }
     else if (key == "builtin:equalizer")
     {
         auto graph = b.reduced(5.0f, 4.0f);

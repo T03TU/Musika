@@ -49,6 +49,15 @@ std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::Processor
         }
         runtime->hexionInstrument = std::make_unique<HexionRuntime>();
     }
+    if (slot.kind == ProcessorKind::octaform)
+    {
+        if (!slot.octaformPatch)
+        {
+            error = "Missing Octaform patch.";
+            return {};
+        }
+        runtime->octaformInstrument = std::make_unique<OctaformRuntime>();
+    }
     if (slot.kind == ProcessorKind::vst3)
     {
         auto xml = juce::parseXML(slot.description);
@@ -145,6 +154,13 @@ void HostedProcessor::prepare(double rate)
         if (preparedRate > 0.0)
             reprepareMidi.store(true, std::memory_order_release);
     }
+    else if (octaformInstrument)
+    {
+        octaformInstrument->synth.prepare(rate, blockSize);
+        octaformActive.store(false, std::memory_order_relaxed);
+        if (preparedRate > 0.0)
+            reprepareMidi.store(true, std::memory_order_release);
+    }
     preparedRate = rate;
 }
 
@@ -196,6 +212,14 @@ bool HostedProcessor::beginMidi(bool panic)
         hexionInstrument->panic = panic || wasReprepared || recovering;
         return hexionInstrument->panic;
     }
+    if (octaformInstrument)
+    {
+        octaformInstrument->count = 0;
+        const auto wasReprepared = reprepareMidi.exchange(false, std::memory_order_acquire);
+        const auto recovering = std::exchange(recoverMidi, false);
+        octaformInstrument->panic = panic || wasReprepared || recovering;
+        return octaformInstrument->panic;
+    }
     midi.clear();
     midiEvents = 0;
     const bool recover = std::exchange(recoverMidi, false);
@@ -243,6 +267,37 @@ void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t i
         }
         return;
     }
+    if (octaformInstrument)
+    {
+        auto& o = *octaformInstrument;
+        if (o.count < o.queue.size())
+        {
+            octaform::NoteEvent ev;
+            ev.id = id != 0 ? id : static_cast<std::uint32_t>(pitch + 1);
+            ev.pitch = pitch;
+            ev.frame = frame;
+            ev.velocity = velocity;
+            ev.pan = pan;
+            ev.elapsedBeats = elapsedBeats;
+            ev.modX = modX;
+            ev.modY = modY;
+            ev.release = release;
+            ev.colorGroup = static_cast<std::uint8_t>(std::clamp(midiChannel - 1, 0, 15));
+            ev.finePitchSemi = finePitchSemi;
+            ev.isSlide = false;
+            ev.isPortamento = isPortamento;
+            ev.portaFromPitch = portaFromPitch;
+            ev.slideDurationSec = 0.055;
+            o.queue[o.count++] = ev;
+        }
+        else
+        {
+            o.count = 0;
+            o.panic = true;
+            recoverMidi = true;
+        }
+        return;
+    }
     const int ch = std::clamp(midiChannel, 1, 16);
     if (++midiEvents <= 2400)
         midi.addEvent(velocity > 0.0f ? juce::MidiMessage::noteOn(ch, pitch, velocity)
@@ -252,34 +307,67 @@ void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t i
 void HostedProcessor::slide(int pitch, float finePitchSemi, float pan, float modX, float modY,
                             std::uint8_t colorGroup, double durationSec, int frame)
 {
-    if (!hexionInstrument)
-        return;
-    auto& h = *hexionInstrument;
-    if (h.count < h.queue.size())
+    if (hexionInstrument)
     {
-        hexion::NoteEvent ev;
-        ev.pitch = pitch;
-        ev.frame = frame;
-        ev.pan = pan;
-        ev.modX = modX;
-        ev.modY = modY;
-        ev.colorGroup = static_cast<std::uint8_t>(colorGroup & 0x0f);
-        ev.finePitchSemi = finePitchSemi;
-        ev.isSlide = true;
-        ev.slideDurationSec = std::max(0.005, durationSec);
-        h.queue[h.count++] = ev;
+        auto& h = *hexionInstrument;
+        if (h.count < h.queue.size())
+        {
+            hexion::NoteEvent ev;
+            ev.pitch = pitch;
+            ev.frame = frame;
+            ev.pan = pan;
+            ev.modX = modX;
+            ev.modY = modY;
+            ev.colorGroup = static_cast<std::uint8_t>(colorGroup & 0x0f);
+            ev.finePitchSemi = finePitchSemi;
+            ev.isSlide = true;
+            ev.slideDurationSec = std::max(0.005, durationSec);
+            h.queue[h.count++] = ev;
+        }
+        return;
+    }
+    if (octaformInstrument)
+    {
+        auto& o = *octaformInstrument;
+        if (o.count < o.queue.size())
+        {
+            octaform::NoteEvent ev;
+            ev.pitch = pitch;
+            ev.frame = frame;
+            ev.pan = pan;
+            ev.modX = modX;
+            ev.modY = modY;
+            ev.colorGroup = static_cast<std::uint8_t>(colorGroup & 0x0f);
+            ev.finePitchSemi = finePitchSemi;
+            ev.isSlide = true;
+            ev.slideDurationSec = std::max(0.005, durationSec);
+            o.queue[o.count++] = ev;
+        }
     }
 }
 
 void HostedProcessor::pitchBend(int midiChannel, float semitones, int frame)
 {
-    if (hexionInstrument || !instance)
+    if (hexionInstrument || octaformInstrument || !instance)
         return;
     const int ch = std::clamp(midiChannel, 1, 16);
     const float norm = std::clamp(semitones / 12.0f, -1.0f, 1.0f);
     const int wheel = std::clamp(static_cast<int>(std::lround((norm * 0.5f + 0.5f) * 16383.0f)), 0, 16383);
     if (++midiEvents <= 2400)
         midi.addEvent(juce::MidiMessage::pitchWheel(ch, wheel), frame);
+}
+
+std::size_t HostedProcessor::copyOctaformScope(float* left, float* right, std::size_t maxFrames) const noexcept
+{
+    if (!octaformInstrument || left == nullptr || right == nullptr || maxFrames == 0)
+        return 0;
+    const auto limit = static_cast<int>(std::min<std::size_t>(maxFrames, static_cast<std::size_t>(octaform::scopeCapacity)));
+    return static_cast<std::size_t>(octaformInstrument->synth.scope().copyLatest(left, right, limit));
+}
+
+const octaform::EngineTelemetry* HostedProcessor::octaformTelemetry() const noexcept
+{
+    return octaformInstrument ? &octaformInstrument->synth.telemetry() : nullptr;
 }
 
 void HostedProcessor::process(float* left, float* right, int frames, double rate, double bpm,
@@ -289,7 +377,7 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
     const juce::ScopedTryLock lock(configuration);
     if (!lock.isLocked() || preparedRate != rate || frames <= 0)
     {
-        recoverMidi = instance != nullptr || hexionInstrument != nullptr;
+        recoverMidi = instance != nullptr || hexionInstrument != nullptr || octaformInstrument != nullptr;
         return;
     }
 
@@ -334,6 +422,14 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
         h.synth.render(left, right, frames, bpm, *slot.hexionPatch, offlineInstance,
                        std::span(h.queue.data(), h.count), h.panic);
         hexionActive.store(h.synth.sounding(), std::memory_order_relaxed);
+        return;
+    }
+    if (octaformInstrument && slot.octaformPatch)
+    {
+        auto& o = *octaformInstrument;
+        o.synth.render(left, right, frames, bpm, *slot.octaformPatch, offlineInstance,
+                       std::span(o.queue.data(), o.count), o.panic);
+        octaformActive.store(o.synth.sounding(), std::memory_order_relaxed);
         return;
     }
     if (builtIn)

@@ -20,6 +20,7 @@
 #include "PianoRollComponent.h"
 #include "EffectEditor.h"
 #include "HexionEditor.h"
+#include "OctaformEditor.h"
 #include "ChannelSamplerEditor.h"
 #include "AutomationClipEditor.h"
 #include "AutomationUiHelper.h"
@@ -142,6 +143,8 @@ private:
     void openSampler(int channelIndex);
     void openAudioAssetInSampler(int assetId);
     void openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch>);
+    void openOctaform(int channelId, const juce::String& name, std::shared_ptr<const octaform::Patch>);
+    void importMidiFile();
     void showEffects(int bus, int slot, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
     void showBuiltInEffect(int bus, const engine::ProcessorSlot&);
@@ -238,6 +241,8 @@ private:
     std::unique_ptr<EffectWindow> effectWindow;
     std::unique_ptr<HexionWindow> hexionWindow;
     int editingHexionChannel {};
+    std::unique_ptr<OctaformWindow> octaformWindow;
+    int editingOctaformChannel {};
     std::unique_ptr<ChannelSamplerWindow> samplerWindow;
     int editingSamplerChannel {};
     std::unique_ptr<AutomationClipWindow> automationWindow;
