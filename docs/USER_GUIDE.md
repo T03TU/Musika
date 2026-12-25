@@ -80,9 +80,16 @@ Choose **Hexion** from the instrument menu to add the six-operator synthesizer. 
 
 ## Add instruments and effects
 
-- Use **File > Scan installed VST3 plugins** or **Scan a VST3 folder** to build the plugin list. Open **+ Instrument** in the Rack (or **Score → + Add Instrument...** in the Piano Roll) and choose **Basic Synth**, **Hexion**, or a scanned VST3 instrument. Use **Open instrument** in the Channel panel to reopen its plugin window.
+- Use **File > Scan installed VST3 plugins** or **Scan a VST3 folder** to build the plugin list. Open **+ Instrument** in the Rack (or **Score → + Add Instrument...** in the Piano Roll) and choose **Basic Synth**, **Hexion**, **OCTAFORM**, or a scanned VST3 instrument. Use **Open instrument** in the Channel panel to reopen its plugin window.
 - Choose **Effects** on a Mixer strip and select **Add built-in effect** or **Add VST3 effect**. Built-in effects open their controls when added. To reopen one, select its slot and choose **Open controls**. The window title shows which insert it controls. The same menu lets you bypass, reorder, or remove effects, and open a VST3 effect's own editor.
 - Mixer effects run in slot order before the strip fader and sends. Musika hosts mono or stereo VST3 main buses. Projects save plugin settings and require the matching installed and scanned VST3 when reopened.
+
+### Play and sequence with OCTAFORM
+
+- **Add & reopen**: Choose **OCTAFORM** from **+ Instrument** in the Channel Rack (or drag it from Browser **PLUGINS → Generators**). Click **Open instrument** in the Channel panel to reopen the 5-view editor. Use **Panic / Stop** in the top bar to silence stuck notes and stop audition sequencers.
+- **Browse 148 presets & analyze audio**: Use **Workstation** (preset selector, `<` / `>`, or **Quick Preset Browser**) or **GM1 Bank (128)** (search, 16 family filters, Acoustic Physics Inspector, **Play Musical Phrase**, **Load into Workstation**) to audition all 128 GM1 melodic patches, 8 Drum Kits, and 12 808 Subs. Switch the analyzer between **Waveform**, **Spectrum**, **Stereo**, and **Vector**, and toggle **GM 11 kHz Cutout** to compare the notch response on the FFT overlay and audio output. Play notes with the 2-octave keyboard (`Z–M` / `Q–U`, `Space` sustain), typing piano, or a MIDI controller.
+- **Drums & 808 sequencers**: Open **Drums & Percussion** to pick one of 8 kits, adjust **Room Mix**, **OH Width**, and **Tape Glue**, trigger the 12 core pads or browse the **Complete 47-Key GM1 Percussion Map (35-81)** (with `CH1–CH4` choke groups), program the 6-lane 16-step sequencer (with **Swing** and 6 genre presets), and click **Send to Piano Roll**. Open **808 Sub Lab** to choose from 12 808 presets, toggle **Cut Itself (Mono 4ms)** and **90 Hz Sub-Safe Crossover**, switch saturation modes (`Clean`, `Tape`, `Tube`, `Clip`, `Fold`), program notes and slides on the 16-step sequencer, and click **Send to Piano Roll** (auto-extending pattern bars when needed as one undo step).
+- **Import Standard MIDI Files**: Choose **File → Import MIDI (.mid)...** to load a `.mid` file. Each melodic channel (`1–9`, `11–16`) creates an **OCTAFORM** track set to its GM1 program change, Channel `10` creates a **Standard** Drum Kit preserving notes `35–81`, and project BPM updates only when the project has no placed clips or existing pattern sequences. See the [OCTAFORM specification](OCTAFORM_SPEC.md) for physics models, the 47-key map, and schema v13 details.
 
 ### Shape an insert while it plays
 

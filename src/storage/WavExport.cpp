@@ -64,6 +64,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
         asset.stream = std::move(stream);
     }
     std::array<bool, maxChannels> usedHexion {};
+    std::array<bool, maxChannels> usedOctaform {};
     for (const auto& pattern : project.patterns)
         if (usedPatterns.contains(pattern.id))
             for (std::size_t i = 0; i < project.channels.size(); ++i)
@@ -78,6 +79,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
                 if (used && channel.instrument.kind == ProcessorKind::none && (!channel.sample || !channel.file.existsAsFile()))
                     return juce::Result::fail("Relink sampler channel " + channel.name + " before exporting.");
                 usedHexion[i] |= used && channel.instrument.kind == ProcessorKind::hexion;
+                usedOctaform[i] |= used && channel.instrument.kind == ProcessorKind::octaform;
             }
     for (std::size_t i = 0; i < offline.channels.size(); ++i)
     {
@@ -85,10 +87,14 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
         if (channel.instrument.kind == ProcessorKind::none && channel.sample)
             channel.cachedSample = rebuildPrecomputedCache(*channel.sample, channel.sampler,
                                                            offline.bpm, static_cast<double>(sampleRate));
-        if (channel.instrument.kind != ProcessorKind::hexion)
+        const bool isHexion = channel.instrument.kind == ProcessorKind::hexion;
+        const bool isOctaform = channel.instrument.kind == ProcessorKind::octaform;
+        if (!isHexion && !isOctaform)
             continue;
         channel.instrument.runtime.reset();
-        if (!usedHexion[i] && !automatedHexionIds.contains(channel.id))
+        if (isHexion && !usedHexion[i] && !automatedHexionIds.contains(channel.id))
+            continue;
+        if (isOctaform && !usedOctaform[i])
             continue;
         if (cancel.stop_requested())
             return cancelled;

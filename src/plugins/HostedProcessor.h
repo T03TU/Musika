@@ -6,6 +6,7 @@
 #include "PluginManager.h"
 #include "EffectDSP.h"
 #include "../hexion/Engine.h"
+#include "../octaform/Engine.h"
 #include "../engine/Project.h"
 #include <array>
 #include <atomic>
@@ -60,6 +61,9 @@ public:
                std::uint8_t colorGroup, double durationSec, int frame = 0);
     void pitchBend(int midiChannel, float semitones, int frame = 0);
     bool hasHexionTail() const noexcept { return hexionActive.load(std::memory_order_relaxed); }
+    bool hasOctaformTail() const noexcept { return octaformActive.load(std::memory_order_relaxed); }
+    std::size_t copyOctaformScope(float* left, float* right, std::size_t maxFrames) const noexcept;
+    const octaform::EngineTelemetry* octaformTelemetry() const noexcept;
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
 
@@ -76,7 +80,15 @@ private:
         bool panic {};
     };
     std::unique_ptr<HexionRuntime> hexionInstrument;
-    std::atomic<bool> hexionActive {}, reprepareMidi {};
+    struct OctaformRuntime
+    {
+        octaform::Engine synth;
+        std::array<octaform::NoteEvent, octaform::maxNoteEventsPerBlock> queue;
+        std::size_t count {};
+        bool panic {};
+    };
+    std::unique_ptr<OctaformRuntime> octaformInstrument;
+    std::atomic<bool> hexionActive {}, octaformActive {}, reprepareMidi {};
     std::unique_ptr<juce::AudioPluginInstance> instance;
     class ParameterListener;
     std::unique_ptr<ParameterListener> paramListener;

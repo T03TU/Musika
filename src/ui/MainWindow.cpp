@@ -1040,6 +1040,7 @@ MainContentComponent::~MainContentComponent()
     automationWindow.reset();
     effectWindow.reset();
     hexionWindow.reset();
+    octaformWindow.reset();
     samplerWindow.reset();
     stopSamplerCacheWorker();
     if (tempoTapperWindow)
@@ -1321,6 +1322,8 @@ void MainContentComponent::timerCallback()
         effectWindow.reset();
     if (hexionWindow && !hexionWindow->isVisible())
         hexionWindow.reset();
+    if (octaformWindow && !octaformWindow->isVisible())
+        octaformWindow.reset();
     if (samplerWindow && !samplerWindow->isVisible())
         samplerWindow.reset();
     if (automationWindow && !automationWindow->isVisible())
@@ -2531,6 +2534,7 @@ void MainContentComponent::undo(bool redo)
 {
     if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing())
         || (hexionWindow && hexionWindow->editor().isEditing())
+        || (octaformWindow && octaformWindow->editor().isEditing())
         || (samplerWindow && samplerWindow->editor().isEditing())
         || (automationWindow && automationWindow->isEditing()))
         return;
@@ -2547,11 +2551,13 @@ void MainContentComponent::undo(bool redo)
     const auto patternId = project.patterns[static_cast<std::size_t>(activePattern)].id;
     const auto channelId = selectedChannel >= 0 ? project.channels[static_cast<std::size_t>(selectedChannel)].id : 0;
     const auto reopenHexion = hexionWindow ? editingHexionChannel : 0;
+    const auto reopenOctaform = octaformWindow ? editingOctaformChannel : 0;
     const auto reopenSampler = samplerWindow ? editingSamplerChannel : 0;
     const auto reopenAutomation = automationWindow ? editingAutomationChannel : 0;
     automationWindow.reset();
     editingAutomationChannel = 0;
     hexionWindow.reset();
+    octaformWindow.reset();
     samplerWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
@@ -2583,6 +2589,10 @@ void MainContentComponent::undo(bool redo)
         for (const auto& channel : project.channels)
             if (channel.id == reopenHexion && channel.instrument.kind == ProcessorKind::hexion)
                 openHexion(channel.id, channel.name, channel.instrument.hexionPatch);
+    if (reopenOctaform != 0)
+        for (const auto& channel : project.channels)
+            if (channel.id == reopenOctaform && channel.instrument.kind == ProcessorKind::octaform)
+                openOctaform(channel.id, channel.name, channel.instrument.octaformPatch);
     if (reopenSampler != 0)
         for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
             if (project.channels[static_cast<std::size_t>(i)].id == reopenSampler
@@ -2763,6 +2773,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     editingAutomationChannel = 0;
     effectWindow.reset();
     hexionWindow.reset();
+    octaformWindow.reset();
     samplerWindow.reset();
     stopSamplerCacheWorker();
     if (tempoTapperWindow)
@@ -2819,6 +2830,7 @@ void MainContentComponent::showFileMenu()
     menu.addItem(4, "Save As...");
     menu.addItem(13, "Revert to last backup",
                  !mediaBusy && storage::BackupStore::latestFor(fileSettings, projectFile).has_value());
+    menu.addItem(14, "Import MIDI (.mid)...", !mediaBusy);
     juce::PopupMenu exportMenu;
     exportMenu.addItem(6, "48 kHz / 24-bit stereo");
     exportMenu.addItem(7, "44.1 kHz / 24-bit stereo");
@@ -2853,6 +2865,7 @@ void MainContentComponent::showFileMenu()
                 case 11: safe->scanPlugins(true); break;
                 case 12: safe->showAboutDialog(); break;
                 case 13: safe->revertToLastBackup(); break;
+                case 14: safe->importMidiFile(); break;
                 default: break;
             }
         });

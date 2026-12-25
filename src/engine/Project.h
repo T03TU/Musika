@@ -9,6 +9,7 @@
 #include "SamplerSettings.h"
 #include "AutomationClip.h"
 #include "../hexion/Patch.h"
+#include "../octaform/Patch.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <cmath>
@@ -66,13 +67,15 @@ struct ProcessorSlot
     std::optional<EffectParameters> parameters;
     int sidechainSource { -1 };
     std::shared_ptr<const hexion::Patch> hexionPatch;
+    std::shared_ptr<const octaform::Patch> octaformPatch;
 
     bool operator==(const ProcessorSlot& other) const
     {
         return kind == other.kind && name == other.name && description == other.description
             && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass
             && parameters == other.parameters && sidechainSource == other.sidechainSource
-            && (hexionPatch == other.hexionPatch || (hexionPatch && other.hexionPatch && *hexionPatch == *other.hexionPatch));
+            && (hexionPatch == other.hexionPatch || (hexionPatch && other.hexionPatch && *hexionPatch == *other.hexionPatch))
+            && (octaformPatch == other.octaformPatch || (octaformPatch && other.octaformPatch && *octaformPatch == *other.octaformPatch));
     }
 };
 
