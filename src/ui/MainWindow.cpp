@@ -3816,6 +3816,9 @@ MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)
         peer->setIcon(brandIcon());
     setIcon(logo);
     setVisible(true);
+    // Always open in fullscreen mode; centreWithSize(1300, 800) above preserves
+    // the restore size when clicking the custom title bar's restore button.
+    setFullScreen(true);
     resized();
 }
 

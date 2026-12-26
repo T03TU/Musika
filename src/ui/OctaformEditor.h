@@ -15,7 +15,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace musika::ui
@@ -25,6 +27,12 @@ class OctaformEditor final : public juce::Component, private juce::Timer
 public:
     enum class View { workstation = 0, gm1Bank = 1, drums = 2, sub808 = 3, spec = 4 };
     enum class VizMode { waveform = 0, spectrum = 1, stereoScope = 2, vector = 3 };
+
+    struct Performance
+    {
+        std::optional<double> audioLoad;
+        std::optional<std::size_t> residentBytes;
+    };
 
     explicit OctaformEditor(std::shared_ptr<const octaform::Patch> patch, double sampleRate);
     ~OctaformEditor() override;
@@ -60,6 +68,7 @@ public:
     std::function<void()> onPanic;
     std::function<std::size_t(float* left, float* right, std::size_t maxFrames)> readScope;
     std::function<const octaform::EngineTelemetry*()> readTelemetry;
+    std::function<Performance()> readPerformance;
 
 private:
     class Look;
@@ -117,6 +126,7 @@ private:
     void updateActiveViewVisibility();
     int activeGlobalPresetIndex() const noexcept;
     void updateActivityDot(const octaform::EngineTelemetry* telemetry);
+    void updatePerformanceReadout();
     void advanceSequencers(double nowMs);
     void advanceDrumStep(int step);
     void advanceSub808Step(int step);
@@ -144,9 +154,17 @@ private:
     float lastPeakDb { -60.0f };
     std::uint8_t lastChokeSeen { 0 };
     float last808HzSeen { 43.65f };
+    float lastDisplayed808Hz { -1.0f };
+    int lastActiveVoices { 0 };
+    juce::uint32 lastPerformanceRead { 0 };
+    int lastPerfTier { 0 }; // 0=normal, 1=warn(amber), 2=crit(coral)
+    bool hadAudioLastTick { false };
+    std::optional<double> lastAudioLoad;
+    std::optional<std::size_t> lastResidentBytes;
+    juce::String lastPerfText;
 
     std::set<int> heldKeys;
-    std::set<int> heldQwertyCodes;
+    std::vector<std::pair<int, int>> heldQwertyKeys; // { keyCode, midiPitch }
     std::vector<ScheduledNote> autoOffNotes;
     std::vector<PhraseEvent> phraseEvents;
 
@@ -170,6 +188,7 @@ private:
     // Top bar
     std::array<juce::TextButton, 5> navButtons;
     juce::Label activePresetPill;
+    juce::Label perfLabel;
     juce::TextButton panicButton { "Panic / Stop" };
 
     // View 1: Workstation

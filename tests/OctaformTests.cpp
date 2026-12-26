@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -1085,5 +1086,137 @@ TEST_CASE("OctaformEditor smoke test constructs, resizes, interacts, and invokes
         CHECK_FALSE(editor.isEditing());
         CHECK(editCount > 0);
         CHECK(lastPatch != nullptr);
+    }
+}
+
+TEST_CASE("OctaformEditor performance monitor updates CPU, RAM, active voices, and alert colors", "[octaform]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    EngineTelemetry telemetry;
+    telemetry.activeMelodicVoices.store(12);
+    telemetry.activeDrumVoices.store(0);
+    telemetry.active808.store(false);
+
+    double mockLoad = 0.78;
+    std::size_t mockBytes = 192ull * 1024ull * 1024ull;
+    int perfCalls = 0;
+
+    ui::OctaformEditor editor(compile(factoryMelodicPatch(1)), kRate);
+    editor.readTelemetry = [&]() -> const EngineTelemetry* { return &telemetry; };
+    editor.readPerformance = [&]() -> ui::OctaformEditor::Performance
+    {
+        ++perfCalls;
+        return { mockLoad, mockBytes };
+    };
+    editor.setSize(1180, 820);
+    editor.resized();
+
+    auto findPerfLabel = [&]() -> juce::Label*
+    {
+        for (auto* child : editor.getChildren())
+            if (auto* l = dynamic_cast<juce::Label*>(child); l && l->getText().startsWith("CPU "))
+                return l;
+        return nullptr;
+    };
+
+    bool firstPhaseChecked = false;
+    juce::Colour warnColour;
+    juce::Label* label = nullptr;
+
+    auto* mm = juce::MessageManager::getInstance();
+    // Phase 1: after first 30 Hz timer tick, verify warning tier (78% CPU >= 0.70), then flip to critical.
+    juce::Timer::callAfterDelay(120, [&]
+    {
+        label = findPerfLabel();
+        if (label != nullptr)
+        {
+            CHECK(label->getText().contains("78%"));
+            CHECK(label->getText().contains("192 MB"));
+            CHECK(label->getText().contains("12v"));
+            warnColour = label->findColour(juce::Label::textColourId);
+        }
+        firstPhaseChecked = true;
+        mockLoad = 0.95;
+        telemetry.activeMelodicVoices.store(28);
+    });
+    // Phase 2: well past the 500 ms poll throttle, stop the single dispatch loop.
+    juce::Timer::callAfterDelay(820, [mm] { mm->stopDispatchLoop(); });
+    mm->runDispatchLoop();
+
+    REQUIRE(firstPhaseChecked);
+    REQUIRE(label != nullptr);
+    CHECK(perfCalls >= 2);
+    CHECK(label->getText().contains("95%"));
+    CHECK(label->getText().contains("28v"));
+    const auto alertColour = label->findColour(juce::Label::textColourId);
+    CHECK(alertColour != warnColour);
+}
+
+TEST_CASE("Octaform multi-key 32-voice chord stress stays finite, fast, and auto-culls", "[octaform]")
+{
+    for (const int program : { 1, 25 }) // Fletcher Piano & Nylon Guitar Thiran waveguide
+    {
+        Patch p = dryMelodicPatch(program);
+        p.volEnv.attackSec = 0.004f;
+        p.volEnv.holdSec = 0.005f;
+        p.volEnv.decaySec = 0.120f;
+        p.volEnv.sustain = 0.30f;
+        p.volEnv.releaseSec = 0.030f;
+        const auto ready = compile(p);
+
+        Engine engine;
+        engine.prepare(kRate, 1024);
+
+        // Trigger 32 simultaneous voices + rapid re-triggers (stealing)
+        std::vector<NoteEvent> onEvents;
+        onEvents.reserve(32);
+        for (int i = 0; i < 32; ++i)
+            onEvents.push_back({ static_cast<std::uint32_t>(i + 1), 36 + (i % 48), (i % 8) * 16, 0.72f, 0.0f });
+
+        juce::AudioBuffer<float> audio(2, 1024);
+        const auto t0 = std::chrono::steady_clock::now();
+
+        engine.render(audio.getWritePointer(0), audio.getWritePointer(1), 1024, 120.0, *ready, false, onEvents, false);
+        requireAllFinite(audio);
+        CHECK(engine.sounding());
+        CHECK(engine.telemetry().activeMelodicVoices.load() == maxMelodicVoices);
+
+        // Rapidly re-trigger 16 overlapping voices to exercise voice stealing
+        std::vector<NoteEvent> stealEvents;
+        stealEvents.reserve(16);
+        for (int i = 0; i < 16; ++i)
+            stealEvents.push_back({ static_cast<std::uint32_t>(100 + i), 48 + i, i * 32, 0.80f, 0.0f });
+        engine.render(audio.getWritePointer(0), audio.getWritePointer(1), 1024, 120.0, *ready, false, stealEvents, false);
+        requireAllFinite(audio);
+
+        // Release all active voices (id 1..32 and 100..115)
+        std::vector<NoteEvent> offEvents;
+        offEvents.reserve(48);
+        for (int i = 0; i < 32; ++i)
+            offEvents.push_back({ static_cast<std::uint32_t>(i + 1), 36 + (i % 48), 0, 0.0f, 0.0f });
+        for (int i = 0; i < 16; ++i)
+            offEvents.push_back({ static_cast<std::uint32_t>(100 + i), 48 + i, 0, 0.0f, 0.0f });
+
+        engine.render(audio.getWritePointer(0), audio.getWritePointer(1), 1024, 120.0, *ready, false, offEvents, false);
+        requireAllFinite(audio);
+
+        // Render tail until voices auto-cull (up to 1.5s)
+        bool culled = false;
+        for (int b = 0; b < 72; ++b)
+        {
+            engine.render(audio.getWritePointer(0), audio.getWritePointer(1), 1024, 120.0, *ready, false, {}, false);
+            requireAllFinite(audio);
+            if (!engine.sounding())
+            {
+                culled = true;
+                break;
+            }
+        }
+        const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CAPTURE(program, elapsedMs);
+        CHECK(culled);
+        CHECK_FALSE(engine.sounding());
+        // Debug mode should still finish well under 5 seconds for ~1.5s of 32-voice audio
+        CHECK(elapsedMs < 5000.0);
     }
 }

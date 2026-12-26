@@ -139,15 +139,15 @@ void Effects::prepare(double sampleRate)
     };
 
     for (auto& line : chorusLines)
-        line.preparePow2(sizeForSec(0.065f));
+        line.preparePow2(sizeForSec(0.025f));
     for (auto& line : delayLines)
         line.preparePow2(sizeForSec(0.85f));
     for (auto& line : hallDiffusers)
         line.preparePow2(sizeForSec(0.025f));
     for (auto& line : hallTank)
-        line.preparePow2(sizeForSec(0.14f));
+        line.preparePow2(sizeForSec(0.075f));
     for (auto& line : drumRoomLines)
-        line.preparePow2(sizeForSec(0.095f));
+        line.preparePow2(sizeForSec(0.060f));
 
     // Precompute concert hall FDN lengths & gains (prime ratios for smooth stereo decay)
     constexpr std::array<float, 4> tankSec { 0.0317f, 0.0439f, 0.0563f, 0.0691f };
@@ -552,11 +552,103 @@ void Effects::processBlock(float* left, float* right, int frames, const Patch& p
     chorusInc = std::clamp(patch.fx.chorusRateHz, 0.1f, 4.0f) / rate;
     delayLagSamples = std::clamp(patch.fx.delayTimeSec, 0.06f, 0.75f) * rate;
 
+    // Fast-path completely silent blocks when no FX tail is active
+    if (remaining == 0)
+    {
+        bool anyInput = false;
+        for (int i = 0; i < frames; ++i)
+        {
+            if (std::abs(left[i]) > 1e-6f || std::abs(right[i]) > 1e-6f)
+            {
+                anyInput = true;
+                break;
+            }
+        }
+        if (!anyInput)
+        {
+            std::fill_n(left, frames, 0.0f);
+            std::fill_n(right, frames, 0.0f);
+            limiterEnv = 1.0f;
+            lastGainReductionDb = 0.0f;
+            return;
+        }
+    }
+
+    // Hoist block-constant filter/limiter coefficients out of per-sample loop
+    const float delayLpAlpha = poleAlpha(4200.0f, rate);
+    const float limThreshDb = std::clamp(patch.fx.limiterThresholdDb, -24.0f, 0.0f);
+    const float limThreshold = std::pow(10.0f, limThreshDb / 20.0f);
+    const float limAttack = poleAlpha(450.0f, rate);
+    const float limRelease = poleAlpha(18.0f, rate);
+    const float gain = std::clamp(patch.fx.masterGain, 0.0f, 1.0f);
+
     for (int i = 0; i < frames; ++i)
     {
-        const Stereo out = process({ left[i], right[i] }, patch);
-        left[i] = out.left;
-        right[i] = out.right;
+        Stereo sig { sanitizeSample(left[i]), sanitizeSample(right[i]) };
+
+        const float inPeak = std::max(std::abs(sig.left), std::abs(sig.right));
+        if (inPeak > 1e-5f)
+            remaining = std::max(remaining, tailFrames);
+        else if (remaining > 0)
+            --remaining;
+
+        if (patch.cutout.enabled)
+            sig = cutoutFilter.process(sig);
+
+        sig = processSaturation(sig, patch.fx);
+        sig = processChorus(sig, patch.fx);
+
+        if (patch.fx.delayEnabled && patch.fx.delayMix > 0.0005f)
+        {
+            delaySmoothLag += 0.002f * (delayLagSamples - delaySmoothLag);
+            const float lagL = delaySmoothLag;
+            const float lagR = std::max(1.0f, delaySmoothLag * 0.992f + 1.0f);
+            const float tapL = delayLines[0].readPow2(lagL);
+            const float tapR = delayLines[1].readPow2(lagR);
+            delayToneState.left += delayLpAlpha * (tapL - delayToneState.left);
+            delayToneState.right += delayLpAlpha * (tapR - delayToneState.right);
+            const float fb = std::clamp(patch.fx.delayFeedback, 0.0f, 0.75f);
+            delayLines[0].pushPow2(sig.left + fb * (0.72f * delayToneState.left + 0.28f * delayToneState.right));
+            delayLines[1].pushPow2(sig.right + fb * (0.72f * delayToneState.right + 0.28f * delayToneState.left));
+            const float mix = std::clamp(patch.fx.delayMix, 0.0f, 0.6f);
+            sig.left += tapL * mix;
+            sig.right += tapR * mix;
+        }
+
+        sig = processReverb(sig, patch.fx);
+
+        sig.left *= gain;
+        sig.right *= gain;
+
+        if (!patch.fx.limiterEnabled)
+        {
+            limiterEnv += 0.01f * (1.0f - limiterEnv);
+            left[i] = std::clamp(sanitizeSample(sig.left), -1.0f, 1.0f);
+            right[i] = std::clamp(sanitizeSample(sig.right), -1.0f, 1.0f);
+        }
+        else
+        {
+            const float peak = std::max(std::abs(sig.left), std::abs(sig.right));
+            const float targetGain = (peak > limThreshold && peak > 1e-6f) ? (limThreshold / peak) : 1.0f;
+            const float coeff = targetGain < limiterEnv ? limAttack : limRelease;
+            limiterEnv += coeff * (targetGain - limiterEnv);
+            limiterEnv = std::clamp(limiterEnv, 0.0f, 1.0f);
+            left[i] = sanitizeSample(softTanh(sig.left * limiterEnv * 1.02f) / 1.02f);
+            right[i] = sanitizeSample(softTanh(sig.right * limiterEnv * 1.02f) / 1.02f);
+        }
+    }
+
+    if (!patch.fx.limiterEnabled)
+    {
+        lastGainReductionDb = 0.0f;
+    }
+    else
+    {
+        lastGainReductionDb = (limiterEnv < 0.9999f && limiterEnv > 1e-6f)
+            ? 20.0f * std::log10(limiterEnv)
+            : 0.0f;
+        if (lastGainReductionDb > 0.0f)
+            lastGainReductionDb = 0.0f;
     }
 }
 

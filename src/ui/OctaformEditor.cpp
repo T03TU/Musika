@@ -25,6 +25,8 @@ const juce::Colour kTextMuted    { 0xff646e80 };
 const juce::Colour kAmber        { 0xfff59e0b };
 const juce::Colour kAmberSoft    { 0x24f59e0b };
 const juce::Colour kAmberBorder  { 0x6bf59e0b };
+const juce::Colour kCoral        { 0xfff87171 };
+const juce::Colour kCoralBorder  { 0x80f87171 };
 const juce::Colour kBlue         { 0xff38bdf8 };
 const juce::Colour kBlueSoft     { 0x2038bdf8 };
 const juce::Colour kBlueBorder   { 0x5938bdf8 };
@@ -837,6 +839,11 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override
     {
+        if (mouseNote >= 0)
+        {
+            editor.previewNoteOff(mouseNote);
+            mouseNote = -1;
+        }
         const auto hit = hitTestKey(e.position);
         if (hit.first < 0)
             return;
@@ -1388,6 +1395,10 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     styleLabel(activePresetPill, "Acoustic Grand Piano", 11.5f, kTextSec, juce::Font::plain,
                juce::Justification::centredLeft, false);
     addAndMakeVisible(activePresetPill);
+    styleLabel(perfLabel, "CPU -- · RAM -- · 0v", 10.5f, kTextSec, juce::Font::plain,
+               juce::Justification::centred, true);
+    perfLabel.setTooltip("Audio CPU is the share of the audio buffer deadline used by Musika. RAM is the Musika process working set. Voice count shows active OCTAFORM voices.");
+    addAndMakeVisible(perfLabel);
     panicButton.setComponentID("ghost");
     panicButton.onClick = [this] { triggerPanic(); };
     addAndMakeVisible(panicButton);
@@ -2564,13 +2575,23 @@ void OctaformEditor::previewNoteOn(int pitch, int velocity, double autoOffMs)
 {
     const int p = std::clamp(pitch, 0, 127);
     const int v = std::clamp(velocity, 1, 127);
+    const bool noteChanged = (lastPlayedMidi != p) || !heldKeys.contains(p);
     lastPlayedMidi = p;
     heldKeys.insert(p);
     if (onPreview)
         onPreview(p, v);
     if (autoOffMs > 0.0)
-        autoOffNotes.push_back({ p, juce::Time::getMillisecondCounterHiRes() + autoOffMs });
-    syncKeyboardState();
+    {
+        const double offAt = juce::Time::getMillisecondCounterHiRes() + autoOffMs;
+        auto existing = std::find_if(autoOffNotes.begin(), autoOffNotes.end(),
+            [p](const ScheduledNote& sn) { return sn.pitch == p; });
+        if (existing != autoOffNotes.end())
+            existing->offTimeMs = offAt;
+        else if (autoOffNotes.size() < 128)
+            autoOffNotes.push_back({ p, offAt });
+    }
+    if (noteChanged && activeView == View::workstation)
+        syncKeyboardState();
 }
 
 void OctaformEditor::previewNoteOff(int pitch)
@@ -2579,7 +2600,7 @@ void OctaformEditor::previewNoteOff(int pitch)
     heldKeys.erase(p);
     if (onPreview)
         onPreview(p, 0);
-    if (keyboard)
+    if (activeView == View::workstation && keyboard)
         keyboard->repaint();
 }
 
@@ -2587,7 +2608,7 @@ void OctaformEditor::releaseKeys()
 {
     const auto notesToRelease = heldKeys;
     heldKeys.clear();
-    heldQwertyCodes.clear();
+    heldQwertyKeys.clear();
     autoOffNotes.clear();
     if (onPreview)
     {
@@ -2693,15 +2714,38 @@ bool OctaformEditor::handleQwertyNoteKey(int keyCode, bool down)
     const int offset = qwertyOffsetForKey(keyCode);
     if (offset < 0)
         return false;
+    const auto upperCode = juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(keyCode));
     const int pitch = (model.baseOctave + 1) * 12 + offset;
     if (down)
     {
-        if (heldQwertyCodes.insert(keyCode).second)
+        const bool alreadyHeld = std::any_of(heldQwertyKeys.begin(), heldQwertyKeys.end(),
+            [upperCode, pitch](const auto& entry)
+            {
+                return juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(entry.first)) == upperCode
+                    || entry.second == pitch;
+            });
+        if (!alreadyHeld)
+        {
+            heldQwertyKeys.emplace_back(keyCode, pitch);
             previewNoteOn(pitch, previewVelocity);
+        }
     }
-    else if (heldQwertyCodes.erase(keyCode) > 0)
+    else
     {
-        previewNoteOff(pitch);
+        for (auto it = heldQwertyKeys.begin(); it != heldQwertyKeys.end();)
+        {
+            if (it->first == keyCode
+                || juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(it->first)) == upperCode)
+            {
+                const int releasedPitch = it->second;
+                it = heldQwertyKeys.erase(it);
+                previewNoteOff(releasedPitch);
+            }
+            else
+            {
+                ++it;
+            }
+        }
     }
     return true;
 }
@@ -2727,15 +2771,22 @@ bool OctaformEditor::keyStateChanged(bool)
 {
     if (dynamic_cast<juce::TextEditor*>(getCurrentlyFocusedComponent()) != nullptr)
         return false;
-    std::vector<int> released;
-    for (int code : heldQwertyCodes)
+    std::vector<int> releasedPitches;
+    for (auto it = heldQwertyKeys.begin(); it != heldQwertyKeys.end();)
     {
-        if (!juce::KeyPress::isKeyCurrentlyDown(code))
-            released.push_back(code);
+        if (!juce::KeyPress::isKeyCurrentlyDown(it->first))
+        {
+            releasedPitches.push_back(it->second);
+            it = heldQwertyKeys.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
     }
-    for (int code : released)
-        handleQwertyNoteKey(code, false);
-    return !released.empty();
+    for (int pitch : releasedPitches)
+        previewNoteOff(pitch);
+    return !releasedPitches.empty();
 }
 
 void OctaformEditor::advanceDrumStep(int step)
@@ -2827,16 +2878,18 @@ void OctaformEditor::advanceSequencers(double nowMs)
 void OctaformEditor::updateActivityDot(const EngineTelemetry* telemetry)
 {
     bool active = false;
+    int voices = 0;
     if (telemetry != nullptr)
     {
         const int mv = telemetry->activeMelodicVoices.load(std::memory_order_relaxed);
         const int dv = telemetry->activeDrumVoices.load(std::memory_order_relaxed);
         const bool s8 = telemetry->active808.load(std::memory_order_relaxed);
+        voices = mv + dv + (s8 ? 1 : 0);
         const float pL = telemetry->peakLeft.load(std::memory_order_relaxed);
         const float pR = telemetry->peakRight.load(std::memory_order_relaxed);
         const float peak = std::max(pL, pR);
         lastPeakDb = peak > 1.0e-4f ? (20.0f * std::log10(peak)) : -60.0f;
-        active = (mv > 0 || dv > 0 || s8 || peak > 0.002f);
+        active = (voices > 0 || peak > 0.002f);
         last808HzSeen = telemetry->last808Hz.load(std::memory_order_relaxed);
         const auto cg = telemetry->lastChokeGroup.load(std::memory_order_relaxed);
         if (cg != lastChokeSeen)
@@ -2846,16 +2899,54 @@ void OctaformEditor::updateActivityDot(const EngineTelemetry* telemetry)
                                       juce::dontSendNotification);
         }
     }
+    lastActiveVoices = voices;
     if (active != audioActive)
     {
         audioActive = active;
-        repaint(getWidth() - 360, 0, 360, kTopBarHeight);
+        repaint(activePresetPill.getBounds().expanded(16, 8));
     }
-    if (activeView == View::sub808)
+    if (activeView == View::sub808 && std::abs(last808HzSeen - lastDisplayed808Hz) > 0.05f)
     {
+        lastDisplayed808Hz = last808HzSeen;
         const int nearestMidi = std::clamp(juce::roundToInt(69.0f + 12.0f * std::log2(std::max(10.0f, last808HzSeen) / 440.0f)), 0, 127);
         subHzReadout.setText("Fundamental: " + juce::String(last808HzSeen, 1) + " Hz (" + formatMidiNote(nearestMidi) + ")",
                              juce::dontSendNotification);
+    }
+}
+
+void OctaformEditor::updatePerformanceReadout()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    if (lastPerformanceRead != 0 && now - lastPerformanceRead < 500)
+        return;
+    lastPerformanceRead = now;
+
+    if (readPerformance)
+    {
+        const auto perf = readPerformance();
+        lastAudioLoad = perf.audioLoad;
+        lastResidentBytes = perf.residentBytes;
+    }
+
+    juce::StringArray parts;
+    if (lastAudioLoad.has_value())
+        parts.add("CPU " + juce::String(juce::roundToInt(*lastAudioLoad * 100.0)) + "%");
+    if (lastResidentBytes.has_value())
+        parts.add("RAM " + juce::String(static_cast<double>(*lastResidentBytes) / (1024.0 * 1024.0), 0) + " MB");
+    parts.add(juce::String(lastActiveVoices) + "v");
+
+    const juce::String text = parts.joinIntoString(juce::String(L" \u00b7 "));
+    const int tier = (lastAudioLoad.has_value() && *lastAudioLoad >= 0.90) ? 2
+                   : ((lastAudioLoad.has_value() && *lastAudioLoad >= 0.70) || lastActiveVoices >= 24) ? 1
+                   : 0;
+    if (text != lastPerfText || tier != lastPerfTier)
+    {
+        lastPerfText = text;
+        lastPerfTier = tier;
+        perfLabel.setText(text, juce::dontSendNotification);
+        perfLabel.setColour(juce::Label::textColourId,
+                            tier == 2 ? kCoral : (tier == 1 ? kAmber : kTextSec));
+        repaint(perfLabel.getBounds().expanded(10, 6));
     }
 }
 
@@ -2863,17 +2954,24 @@ void OctaformEditor::timerCallback()
 {
     advanceSequencers(juce::Time::getMillisecondCounterHiRes());
 
-    if (readScope)
-        scopeValidCount = readScope(scopeL.data(), scopeR.data(), static_cast<std::size_t>(scopeSamples));
-    else
-        scopeValidCount = 0;
+    const auto* telemetry = readTelemetry ? readTelemetry() : nullptr;
+    updateActivityDot(telemetry);
+    updatePerformanceReadout();
 
-    updateActivityDot(readTelemetry ? readTelemetry() : nullptr);
+    // Skip scope pulls and FFT repaints when audio has stayed silent
+    if (audioActive || hadAudioLastTick)
+    {
+        if (readScope)
+            scopeValidCount = readScope(scopeL.data(), scopeR.data(), static_cast<std::size_t>(scopeSamples));
+        else
+            scopeValidCount = 0;
 
-    if (activeView == View::workstation && wsScope)
-        wsScope->repaint();
-    else if (activeView == View::sub808 && subScope)
-        subScope->repaint();
+        if (activeView == View::workstation && wsScope)
+            wsScope->repaint();
+        else if (activeView == View::sub808 && subScope)
+            subScope->repaint();
+    }
+    hadAudioLastTick = audioActive;
 }
 
 // ============================================================================
@@ -2902,15 +3000,25 @@ void OctaformEditor::paint(juce::Graphics& g)
     g.drawText("OCTAFORM", 52, 14, 96, 28, juce::Justification::centredLeft);
 
     // Active preset pill background + live audio dot
-    const auto pillR = activePresetPill.getBounds().expanded(10, 4).withTrimmedLeft(-12).toFloat();
-    if (!pillR.isEmpty() && pillR.getX() > 200.0f)
+    if (activePresetPill.isVisible() && activePresetPill.getWidth() > 24)
     {
+        const auto pillR = activePresetPill.getBounds().expanded(10, 4).withTrimmedLeft(-12).toFloat();
         g.setColour(kSurface);
         g.fillRoundedRectangle(pillR, 12.0f);
         g.setColour(kBorder);
         g.drawRoundedRectangle(pillR, 12.0f, 1.0f);
         g.setColour(audioActive ? kAmber : (audioReady ? kBlue : kTextMuted));
         g.fillEllipse(pillR.getX() + 9.0f, pillR.getCentreY() - 3.5f, 7.0f, 7.0f);
+    }
+
+    // Performance / memory monitor pill
+    if (perfLabel.isVisible() && perfLabel.getWidth() >= 60)
+    {
+        const auto perfR = perfLabel.getBounds().expanded(6, 4).toFloat();
+        g.setColour(kSurface);
+        g.fillRoundedRectangle(perfR, 12.0f);
+        g.setColour(lastPerfTier == 2 ? kCoralBorder : (lastPerfTier == 1 ? kAmberBorder : kBorder));
+        g.drawRoundedRectangle(perfR, 12.0f, 1.0f);
     }
 
     // Card backgrounds for active view panels (convert child-local bounds to editor coordinates)
@@ -2954,10 +3062,12 @@ void OctaformEditor::resized()
         return;
 
     // Top bar layout
-    int tx = 152;
-    const int rightReserve = 290;
+    int tx = 150;
+    const int panicW = 86;
+    const int perfW = 166;
+    const int rightReserve = panicW + perfW + 148;
     const int navAvail = std::max(100, w - tx - rightReserve);
-    constexpr std::array<int, 5> navWeights { 98, 118, 146, 104, 148 };
+    constexpr std::array<int, 5> navWeights { 88, 108, 130, 92, 132 };
     int totalNavW = 0;
     for (int nw : navWeights) totalNavW += nw;
     const float scale = std::min(1.0f, static_cast<float>(navAvail) / static_cast<float>(std::max(1, totalNavW)));
@@ -2968,9 +3078,13 @@ void OctaformEditor::resized()
         tx += bw + 4;
     }
 
-    panicButton.setBounds(w - 110, 13, 96, 30);
-    const int pillW = std::max(60, std::min(165, w - tx - 142));
-    activePresetPill.setBounds(w - 118 - pillW, 17, pillW - 14, 22);
+    panicButton.setBounds(w - panicW - 12, 13, panicW, 30);
+    perfLabel.setBounds(panicButton.getX() - perfW - 12, 17, perfW - 8, 22);
+    const int pillAvail = perfLabel.getX() - tx - 30;
+    const int pillW = std::min(175, pillAvail);
+    activePresetPill.setVisible(pillW >= 54);
+    if (pillW >= 54)
+        activePresetPill.setBounds(perfLabel.getX() - pillW - 16, 17, pillW - 14, 22);
 
     const auto content = juce::Rectangle<int>(0, kTopBarHeight, w, std::max(1, h - kTopBarHeight)).reduced(kPad);
     wsView.setBounds(content);

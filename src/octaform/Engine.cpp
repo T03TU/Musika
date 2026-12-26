@@ -75,6 +75,16 @@ inline float wrap01(float phase) noexcept
     return phase;
 }
 
+// Fast smooth sine approximation for phase in [0, 1) (max error < 0.001, zero CRT calls)
+inline float fastSin01(float phase01) noexcept
+{
+    const float p = wrap01(phase01);
+    const float u = (p < 0.5f) ? (p * 2.0f) : (p * 2.0f - 1.0f);
+    const float par = 4.0f * u * (1.0f - u);
+    const float y = par * (0.775f + 0.225f * par);
+    return p < 0.5f ? y : -y;
+}
+
 inline float poleAlpha(float hz, float rate) noexcept
 {
     const float fc = clampf(hz, 0.5f, 0.44f * rate);
@@ -144,36 +154,52 @@ inline float applySatMode(float x, float drive, SatMode mode) noexcept
     return x;
 }
 
-// Compact 2-pole SVF (Chamberlin-safe topology)
+// Compact 2-pole TPT SVF with cached filter coefficients
 struct SvfFilter
 {
     float lp { 0.0f };
     float bp { 0.0f };
     float ic1eq { 0.0f };
     float ic2eq { 0.0f };
+    float lastCutoffHz { -1.0f };
+    float lastQ { -1.0f };
+    float cachedK { 1.414f };
+    float cachedA1 { 0.0f };
+    float cachedA2 { 0.0f };
+    float cachedA3 { 0.0f };
 
-    void reset() noexcept { lp = bp = ic1eq = ic2eq = 0.0f; }
+    void reset() noexcept
+    {
+        lp = bp = ic1eq = ic2eq = 0.0f;
+        lastCutoffHz = -1.0f;
+        lastQ = -1.0f;
+    }
 
     // TPT SVF low-pass / band-pass / high-pass
     void process(float x, float cutoffHz, float q, float sampleRate, float& outLp, float& outBp, float& outHp) noexcept
     {
         const float fc = clampf(cutoffHz, 20.0f, 0.43f * sampleRate);
         const float qq = clampf(q, 0.5f, 18.0f);
-        const float g = std::tan(pi * fc / sampleRate);
-        const float k = 1.0f / qq;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        if (std::abs(fc - lastCutoffHz) > 0.5f || std::abs(qq - lastQ) > 0.005f)
+        {
+            const float g = std::tan(pi * fc / sampleRate);
+            cachedK = 1.0f / qq;
+            cachedA1 = 1.0f / (1.0f + g * (g + cachedK));
+            cachedA2 = g * cachedA1;
+            cachedA3 = g * cachedA2;
+            lastCutoffHz = fc;
+            lastQ = qq;
+        }
 
         const float v3 = x - ic2eq;
-        const float v1 = a1 * ic1eq + a2 * v3;
-        const float v2 = ic2eq + a2 * ic1eq + a3 * v3;
+        const float v1 = cachedA1 * ic1eq + cachedA2 * v3;
+        const float v2 = ic2eq + cachedA2 * ic1eq + cachedA3 * v3;
         ic1eq = 2.0f * v1 - ic1eq;
         ic2eq = 2.0f * v2 - ic2eq;
 
         outLp = sanitize(v2);
         outBp = sanitize(v1);
-        outHp = sanitize(x - k * v1 - v2);
+        outHp = sanitize(x - cachedK * v1 - v2);
         lp = outLp;
         bp = outBp;
     }
@@ -257,7 +283,7 @@ struct AhdsrState
         releaseStartLevel = 0.0f;
     }
 
-    float next(const AhdsrParams& p, float dt) noexcept
+    float next(const AhdsrParams& p, float dt, float decayCoeff, float releaseCoeff) noexcept
     {
         switch (stage)
         {
@@ -294,8 +320,7 @@ struct AhdsrState
             case Stage::decay:
             {
                 const float d = std::max(0.03f, p.decaySec);
-                const float coeff = 1.0f - std::exp(-4.6f * dt / d);
-                level += coeff * (p.sustain - level);
+                level += decayCoeff * (p.sustain - level);
                 stageTime += dt;
                 if (stageTime >= d * 1.4f || std::abs(level - p.sustain) < 0.0008f)
                 {
@@ -310,8 +335,7 @@ struct AhdsrState
             case Stage::release:
             {
                 const float r = std::max(0.03f, p.releaseSec);
-                const float coeff = 1.0f - std::exp(-5.5f * dt / r);
-                level += coeff * (0.0f - level);
+                level += releaseCoeff * (0.0f - level);
                 stageTime += dt;
                 if (level < 0.00015f || stageTime >= r * 1.8f)
                 {
@@ -370,9 +394,14 @@ struct ModalBank
     {
         float sum = 0.0f;
         const bool renorm = ((++renormCounter & 127) == 0);
+        int live = 0;
         for (int i = 0; i < count; ++i)
         {
             const auto k = static_cast<std::size_t>(i);
+            const float aSum = amp1[k] + amp2[k];
+            if (aSum < 1e-6f)
+                continue;
+            live = i + 1;
             const float r = re[k];
             const float m = im[k];
             float nr = r * stepCos[k] - m * stepSin[k];
@@ -391,8 +420,9 @@ struct ModalBank
             im[k] = nm;
             amp1[k] *= dec1[k];
             amp2[k] *= dec2[k];
-            sum += nm * (amp1[k] + amp2[k]);
+            sum += nm * aSum;
         }
+        count = live;
         return sum;
     }
 };
@@ -411,10 +441,12 @@ struct MelodicVoice
     float basePitch { 60.0f };
     float currentPitch { 60.0f };
     float targetPitch { 60.0f };
+    float cachedHz { 261.63f };
     float slideRate { 0.0f };
     bool sliding { false };
     float ageSec { 0.0f };
     float releaseAgeSec { 0.0f };
+    int silentFrames { 0 };
     float modX { 0.5f };
     float modY { 0.5f };
 
@@ -434,11 +466,13 @@ struct MelodicVoice
     std::array<float, 4> auxState {};
     float keybedThumpPhase { 0.0f };
     float keybedThumpLeft { 0.0f };
+    float keybedLenInv { 0.0f };
     float keybedFreq { 95.0f };
 
-    // Dual-polarization Thiran waveguide lines (pre-allocated in Engine::prepare)
-    std::vector<float> wgV;
-    std::vector<float> wgH;
+    // Dual-polarization Thiran waveguide pointers into contiguous State::wgPool
+    float* wgVData { nullptr };
+    float* wgHData { nullptr };
+    int wgLineSize { 0 };
     int wgMask { 0 };
     int wgCursor { 0 };
     float wgLpV { 0.0f };
@@ -456,6 +490,7 @@ struct MelodicVoice
         sliding = false;
         ageSec = 0.0f;
         releaseAgeSec = 0.0f;
+        silentFrames = 0;
         stealFadeL = stealFadeR = 0.0f;
         lastSampleL = lastSampleR = 0.0f;
         volEnv.reset();
@@ -473,10 +508,11 @@ struct MelodicVoice
         apV_x1 = apV_y1 = apH_x1 = apH_y1 = 0.0f;
     }
 
-    void prepareWaveguide(int sizePow2)
+    void bindWaveguide(float* vPtr, float* hPtr, int sizePow2) noexcept
     {
-        wgV.assign(static_cast<std::size_t>(sizePow2), 0.0f);
-        wgH.assign(static_cast<std::size_t>(sizePow2), 0.0f);
+        wgVData = vPtr;
+        wgHData = hPtr;
+        wgLineSize = sizePow2;
         wgMask = sizePow2 - 1;
     }
 };
@@ -564,6 +600,8 @@ struct Sub808Voice
     float attackRamp { 0.0f };
     float phase { 0.0f };
     float modPhase { 0.0f };
+    float fmEnv { 1.0f };
+    float fmEnvDec { 0.9999f };
     float ageSec { 0.0f };
 
     // 4 ms mono cut-itself de-click tail
@@ -586,6 +624,7 @@ struct Sub808Voice
         clickEnv = 0.0f;
         attackRamp = 0.0f;
         phase = modPhase = 0.0f;
+        fmEnv = 1.0f;
         ageSec = 0.0f;
         cutTail = 0.0f;
         lastSample = 0.0f;
@@ -632,6 +671,8 @@ struct Engine::State
     float peakDecayL { 0.0f };
     float peakDecayR { 0.0f };
     float chokeDecayCoeff { 0.99f };
+    float xover90Alpha { 0.01f };
+    float stealDecayCoeff { 0.98f };
     int drumBusTailFrames { 0 };
 
     Effects effects;
@@ -642,6 +683,8 @@ struct Engine::State
     std::array<DrumVoice, maxDrumVoices> drums;
     Sub808Voice sub808;
 
+    // Single contiguous waveguide arena (32 voices x 2 polarizations)
+    std::vector<float> wgPool;
     std::vector<float> melodicL, melodicR;
     std::vector<float> drumL, drumR;
     std::vector<float> subL, subR;
@@ -651,13 +694,20 @@ struct Engine::State
         fs = static_cast<float>(std::clamp(sampleRate, 8000.0, 384000.0));
         dt = 1.0f / fs;
         chokeDecayCoeff = std::exp(-4.5f * dt / 0.014f);
-        chunkCap = std::clamp(maxBlockSize, 64, 2048);
+        xover90Alpha = poleAlpha(90.0f, fs);
+        stealDecayCoeff = std::exp(-5.0f / std::max(1.0f, 0.004f * fs));
+        sub808.fmEnvDec = std::exp(-2.2f * dt);
+        chunkCap = std::clamp(maxBlockSize, 64, 1024);
 
-        // Pre-allocate waveguide lines large enough for lowest MIDI note (~20 Hz)
-        const int wgSize = static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::ceil(fs / 18.0f) + 16)));
+        // Single contiguous waveguide pool sized down to 24 Hz (G0, below A0=27.5 Hz):
+        // 2048 floats/line @ 48 kHz = 512 KB total (half the prior 1.0 MB, 1 alloc vs 64).
+        const int wgSize = static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::ceil(fs / 24.0f) + 16)));
+        wgPool.assign(static_cast<std::size_t>(maxMelodicVoices) * 2u * static_cast<std::size_t>(wgSize), 0.0f);
         for (std::size_t i = 0; i < melodic.size(); ++i)
         {
-            melodic[i].prepareWaveguide(wgSize);
+            float* vPtr = wgPool.data() + (i * 2u) * static_cast<std::size_t>(wgSize);
+            float* hPtr = vPtr + static_cast<std::size_t>(wgSize);
+            melodic[i].bindWaveguide(vPtr, hPtr, wgSize);
             melodic[i].rng = 0x13579BDFu ^ static_cast<std::uint32_t>(i * 2654435761u + 17u);
         }
         for (std::size_t i = 0; i < drums.size(); ++i)
@@ -753,7 +803,7 @@ struct Engine::State
         // 4 ms stereo de-click fade from previous output sample
         candidate->stealFadeL = candidate->lastSampleL;
         candidate->stealFadeR = candidate->lastSampleR;
-        candidate->stealStep = std::exp(-5.0f / std::max(1.0f, 0.004f * fs));
+        candidate->stealStep = stealDecayCoeff;
         return *candidate;
     }
 
@@ -809,7 +859,7 @@ struct Engine::State
         v.rng = savedRng;
         v.stealFadeL = carriedStealL;
         v.stealFadeR = carriedStealR;
-        v.stealStep = carriedStep > 0.0f ? carriedStep : std::exp(-5.0f / std::max(1.0f, 0.004f * fs));
+        v.stealStep = carriedStep > 0.0f ? carriedStep : stealDecayCoeff;
 
         const auto& prog = gmProgram(patch.program);
         v.active = true;
@@ -841,7 +891,8 @@ struct Engine::State
         v.volEnv.trigger();
         v.fltEnv.trigger();
 
-        const float f0 = clampf(midiToHz(v.currentPitch), 18.0f, 0.42f * fs);
+        v.cachedHz = clampf(midiToHz(v.currentPitch), 18.0f, 0.42f * fs);
+        const float f0 = v.cachedHz;
         const float bright = patch.macros[0];
         const float macro1 = patch.macros[1];
         const float macro2 = patch.macros[2];
@@ -881,6 +932,7 @@ struct Engine::State
                     v.partials.addMode(n - 1, fn * unisonFactor, amp * 0.72f, promptSec, amp * 0.28f, afterSec, phaseJitter, fs);
                 }
                 v.keybedThumpLeft = 0.018f * fs;
+                v.keybedLenInv = 1.0f / std::max(1.0f, v.keybedThumpLeft);
                 v.keybedThumpPhase = 0.0f;
                 v.keybedFreq = clampf(65.0f + 0.2f * f0, 65.0f, 150.0f);
                 break;
@@ -889,13 +941,15 @@ struct Engine::State
             case SynthModel::worldWaveguide:
             case SynthModel::waveguideBass:
             {
-                const int period = std::clamp(static_cast<int>(std::floor(fs / f0)), 4, v.wgMask - 8);
-                const int clearLen = std::min(static_cast<int>(v.wgV.size()), period + 4);
+                const float minWgHz = fs / static_cast<float>(std::max(16, v.wgMask - 8));
+                const float wgF0 = std::max(f0, minWgHz);
+                const int period = std::clamp(static_cast<int>(std::floor(fs / wgF0)), 4, v.wgMask - 8);
+                const int clearLen = std::min(v.wgLineSize, period + 4);
                 for (int i = 0; i < clearLen; ++i)
                 {
-                    const auto idx = static_cast<std::size_t>((v.wgCursor - i) & v.wgMask);
-                    v.wgV[idx] = 0.0f;
-                    v.wgH[idx] = 0.0f;
+                    const auto idx = (v.wgCursor - i) & v.wgMask;
+                    v.wgVData[idx] = 0.0f;
+                    v.wgHData[idx] = 0.0f;
                 }
                 // Smoothed triangular pluck displacement at ratio beta
                 float beta = 0.22f;
@@ -918,9 +972,9 @@ struct Engine::State
                         : static_cast<float>(period - i) / static_cast<float>(std::max(1, period - peakPos));
                     // Blend subtle noise transient for realistic plectrum/finger noise
                     const float excit = (tri * 0.85f + 0.15f * nextNoise(v.rng) * (0.4f + macro1 * 0.6f)) * pluckGain;
-                    const auto idx = static_cast<std::size_t>((v.wgCursor - i) & v.wgMask);
-                    v.wgV[idx] = excit;
-                    v.wgH[idx] = excit * 0.72f + 0.14f * nextNoise(v.rng);
+                    const int idx = (v.wgCursor - i) & v.wgMask;
+                    v.wgVData[idx] = excit;
+                    v.wgHData[idx] = excit * 0.72f + 0.14f * nextNoise(v.rng);
                 }
                 v.wgDamp = (v.program == 29 || v.program == 46) ? 0.968f
                          : (v.program == 33 || v.program == 34 || v.program == 35 || v.program == 36) ? 0.992f
@@ -985,7 +1039,9 @@ struct Engine::State
         }
     }
 
-    float renderMelodicSample(MelodicVoice& v, const Patch& patch) noexcept
+    float renderMelodicSample(MelodicVoice& v, const Patch& patch,
+                              float volDecCoeff, float volRelCoeff,
+                              float fltDecCoeff, float fltRelCoeff) noexcept
     {
         if (v.sliding)
         {
@@ -995,15 +1051,16 @@ struct Engine::State
                 v.currentPitch = v.targetPitch;
                 v.sliding = false;
             }
+            v.cachedHz = clampf(midiToHz(v.currentPitch), 18.0f, 0.42f * fs);
         }
 
-        const float env = v.volEnv.next(patch.volEnv, dt);
-        const float fenv = v.fltEnv.next(patch.fltEnv, dt);
+        const float env = v.volEnv.next(patch.volEnv, dt, volDecCoeff, volRelCoeff);
+        const float fenv = v.fltEnv.next(patch.fltEnv, dt, fltDecCoeff, fltRelCoeff);
         v.ageSec += dt;
         if (v.volEnv.stage == AhdsrState::Stage::release)
             v.releaseAgeSec += dt;
 
-        const float f0 = clampf(midiToHz(v.currentPitch), 18.0f, 0.42f * fs);
+        const float f0 = v.cachedHz;
         const float m0 = patch.macros[0];
         const float m1 = patch.macros[1];
         const float m2 = patch.macros[2];
@@ -1019,9 +1076,10 @@ struct Engine::State
                 sig = v.partials.step() * 0.36f;
                 if (v.keybedThumpLeft > 0.0f)
                 {
-                    v.keybedThumpPhase += tau * v.keybedFreq * dt;
-                    const float window = 0.5f * (1.0f - std::cos(tau * v.keybedThumpLeft / (0.018f * fs)));
-                    sig += 0.16f * v.velocity * window * std::sin(v.keybedThumpPhase);
+                    v.keybedThumpPhase += v.keybedFreq * dt;
+                    const float normPos = v.keybedThumpLeft * v.keybedLenInv;
+                    const float window = 0.5f * (1.0f - fastSin01(normPos + 0.25f));
+                    sig += 0.16f * v.velocity * window * fastSin01(v.keybedThumpPhase);
                     v.keybedThumpLeft -= 1.0f;
                 }
                 break;
@@ -1059,8 +1117,8 @@ struct Engine::State
                 const float eta = (1.0f - frac) / (1.0f + frac);
 
                 const int rdIdx = (v.wgCursor - intDelay) & v.wgMask;
-                const float rawV = v.wgV[static_cast<std::size_t>(rdIdx)];
-                const float rawH = v.wgH[static_cast<std::size_t>(rdIdx)];
+                const float rawV = v.wgVData[rdIdx];
+                const float rawH = v.wgHData[rdIdx];
 
                 // 1st-order Thiran all-pass in optimal D in [0.5, 1.5) range (<0.2c accuracy)
                 const float apV = eta * rawV + v.apV_x1 - eta * v.apV_y1;
@@ -1101,8 +1159,8 @@ struct Engine::State
                     nextV += 0.05f * std::tanh(3.0f * std::sin(tau * v.oscPhase[0]));
                 }
 
-                v.wgV[static_cast<std::size_t>(v.wgCursor)] = sanitize(nextV);
-                v.wgH[static_cast<std::size_t>(v.wgCursor)] = sanitize(nextH);
+                v.wgVData[v.wgCursor] = sanitize(nextV);
+                v.wgHData[v.wgCursor] = sanitize(nextH);
                 v.wgCursor = (v.wgCursor + 1) & v.wgMask;
 
                 sig = 0.65f * apV + 0.35f * apH;
@@ -1125,7 +1183,7 @@ struct Engine::State
                 // Delayed wrist vibrato
                 const float vibDelay = clampf((v.ageSec - 0.16f) / 0.35f, 0.0f, 1.0f);
                 const float vibDepth = 0.008f * vibDelay * (0.35f + 0.65f * m4);
-                const float vibLfo = std::sin(tau * (5.4f * v.ageSec));
+                const float vibLfo = fastSin01(5.4f * v.ageSec);
                 const float vibMult = 1.0f + vibDepth * vibLfo;
 
                 const int layers = (v.model == SynthModel::multiVoiceEnsemble) ? 5 : 1;
@@ -1139,7 +1197,7 @@ struct Engine::State
                     const float p = v.oscPhase[static_cast<std::size_t>(i)];
                     // Helmholtz stick-slip sawtooth-like wave
                     const float bowWave = (2.0f * p - 1.0f - polyBlep(p, inc)) * 0.85f
-                                        + 0.15f * std::sin(tau * p);
+                                        + 0.15f * fastSin01(p);
                     acc += bowWave;
                 }
                 acc /= static_cast<float>(layers);
@@ -1186,22 +1244,38 @@ struct Engine::State
             }
             case SynthModel::drawbarOrgan:
             {
-                // 9 harmonic drawbars + rotary speaker AM/FM
+                // 9 harmonic drawbars via exact angle-addition recurrence (1 sin + 1 cos vs 9 sin)
                 const float rotRate = 0.8f + 5.6f * m2;
-                const float rotLfo = std::sin(tau * rotRate * v.ageSec);
+                const float rotLfo = fastSin01(rotRate * v.ageSec);
                 const float inc = f0 * (1.0f + 0.0025f * rotLfo * m2) * dt;
                 v.oscPhase[0] = wrap01(v.oscPhase[0] + inc);
-                const float basePh = tau * v.oscPhase[0];
+                const float halfPh = 0.5f * tau * v.oscPhase[0];
+
+                const float s05 = std::sin(halfPh);
+                const float c05 = std::cos(halfPh);
+                const float s1 = 2.0f * s05 * c05;
+                const float c1 = c05 * c05 - s05 * s05;
+                const float s15 = s1 * c05 + c1 * s05;
+                const float s2 = 2.0f * s1 * c1;
+                const float c2 = c1 * c1 - s1 * s1;
+                const float s3 = s2 * c1 + c2 * s1;
+                const float c3 = c2 * c1 - s2 * s1;
+                const float s4 = 2.0f * s2 * c2;
+                const float c4 = c2 * c2 - s2 * s2;
+                const float s5 = s4 * c1 + c4 * s1;
+                const float s6 = 2.0f * s3 * c3;
+                const float s8 = 2.0f * s4 * c4;
+                const std::array<float, 9> drawbarSines { s05, s15, s1, s2, s3, s4, s5, s6, s8 };
 
                 constexpr std::array<float, 9> classicReg { 0.7f, 0.5f, 0.85f, 0.65f, 0.35f, 0.45f, 0.15f, 0.12f, 0.25f };
                 float acc = 0.0f;
+                const float upperTilt = (v.program == 20) ? 1.0f : (0.4f + 0.8f * m0);
                 for (std::size_t d = 0; d < 9; ++d)
                 {
-                    const float freq = f0 * drawbarRatios[d];
-                    if (freq >= 0.43f * fs)
+                    if (f0 * drawbarRatios[d] >= 0.43f * fs)
                         break;
-                    const float tilt = (v.program == 20) ? 1.0f : (d > 4 ? (0.4f + 0.8f * m0) : 1.0f);
-                    acc += classicReg[d] * tilt * std::sin(basePh * drawbarRatios[d]);
+                    const float tilt = (d > 4) ? upperTilt : 1.0f;
+                    acc += classicReg[d] * tilt * drawbarSines[d];
                 }
                 // Key-click transient on first 6 ms
                 if (v.ageSec < 0.006f)
@@ -1367,7 +1441,25 @@ struct Engine::State
         }
 
         const float out = sanitize(sig) * env * v.velocity * 0.55f;
-        if (!v.volEnv.active() && std::abs(v.stealFadeL) < 1e-5f && std::abs(v.stealFadeR) < 1e-5f)
+        const bool hasSteal = std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f;
+        if (!hasSteal && v.volEnv.stage == AhdsrState::Stage::release)
+        {
+            if (std::abs(out) < 1e-5f)
+            {
+                if (++v.silentFrames >= 256)
+                    v.active = false;
+            }
+            else
+            {
+                v.silentFrames = 0;
+            }
+        }
+        else if (v.model == SynthModel::fletcherPiano && v.partials.count == 0 && v.keybedThumpLeft <= 0.0f && !hasSteal)
+        {
+            v.active = false;
+        }
+
+        if (!v.volEnv.active() && !hasSteal)
             v.active = false;
 
         return out;
@@ -1706,6 +1798,7 @@ struct Engine::State
         {
             sub808.phase = 0.0f;
             sub808.modPhase = 0.0f;
+            sub808.fmEnv = 1.0f;
             sub808.pitchEnv = 1.0f;
             sub808.clickEnv = 1.0f;
             sub808.attackRamp = 0.0f;
@@ -1751,7 +1844,8 @@ struct Engine::State
         sub808.phase = wrap01(sub808.phase + instHz * dt);
         sub808.modPhase = wrap01(sub808.modPhase + instHz * 2.0f * dt);
 
-        const float fm = p.fmGrit * 2.4f * std::sin(tau * sub808.modPhase) * std::exp(-sub808.ageSec * 2.2f);
+        sub808.fmEnv *= sub808.fmEnvDec;
+        const float fm = p.fmGrit * 2.4f * std::sin(tau * sub808.modPhase) * sub808.fmEnv;
         const float osc = std::sin(tau * sub808.phase + fm);
 
         sub808.clickEnv *= sub808.clickDec;
@@ -1763,7 +1857,7 @@ struct Engine::State
         float shaped = raw;
         if (p.subSafeXover90Hz)
         {
-            const float xAlpha = poleAlpha(90.0f, fs);
+            const float xAlpha = xover90Alpha;
             sub808.xoverLp1 += xAlpha * (raw - sub808.xoverLp1);
             sub808.xoverLp2 += xAlpha * (sub808.xoverLp1 - sub808.xoverLp2);
             const float subBand = sub808.xoverLp2;
@@ -1839,6 +1933,12 @@ struct Engine::State
         std::fill_n(subL.data(), frames, 0.0f);
         std::fill_n(subR.data(), frames, 0.0f);
 
+        // Precompute AHDSR decay/release coefficients once per chunk (eliminates 64 exp()/sample)
+        const float volDecCoeff = 1.0f - std::exp(-4.6f * dt / std::max(0.03f, patch.volEnv.decaySec));
+        const float volRelCoeff = 1.0f - std::exp(-5.5f * dt / std::max(0.03f, patch.volEnv.releaseSec));
+        const float fltDecCoeff = 1.0f - std::exp(-4.6f * dt / std::max(0.03f, patch.fltEnv.decaySec));
+        const float fltRelCoeff = 1.0f - std::exp(-5.5f * dt / std::max(0.03f, patch.fltEnv.releaseSec));
+
         int activeMel = 0;
         for (auto& v : melodic)
         {
@@ -1850,7 +1950,7 @@ struct Engine::State
             const float gR = panRightGain(v.pan);
             for (int i = 0; i < frames; ++i)
             {
-                const float s = renderMelodicSample(v, patch);
+                const float s = renderMelodicSample(v, patch, volDecCoeff, volRelCoeff, fltDecCoeff, fltRelCoeff);
                 float l = s * gL;
                 float r = s * gR;
                 if (std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f)

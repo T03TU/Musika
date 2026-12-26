@@ -815,6 +815,18 @@ void MainContentComponent::openOctaform(int channelId, const juce::String& name,
                 return nullptr;
             return channel->instrument.runtime->octaformTelemetry();
         };
+        editor->readPerformance = [safe = SafePointer(this)]
+        {
+            OctaformEditor::Performance result;
+            if (safe)
+            {
+                const auto& audio = safe->audioEngine.getDeviceManager();
+                if (audio.getCurrentAudioDevice() != nullptr)
+                    result.audioLoad = audio.getCpuUsage();
+                result.residentBytes = processWorkingSet();
+            }
+            return result;
+        };
         editor->onSendNotesToPianoRoll = [safe = SafePointer(this), epoch = projectEpoch, channelId](
             std::vector<MidiNoteEvent> notes, bool isDrum)
         {

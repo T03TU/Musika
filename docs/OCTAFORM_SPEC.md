@@ -12,7 +12,9 @@ A completed control gesture, preset selection, or **Send to Piano Roll** action 
 
 ## Editor (5 views)
 
-The top bar (`56 px`) houses the **OF / OCTAFORM** badge, five view tabs, the active preset pill with a live audio activity indicator, and **Panic / Stop**.
+The top bar (`56 px`) houses the **OF / OCTAFORM** badge, five view tabs, the active preset pill with a live audio activity indicator, a compact **CPU / RAM / Active Voices** monitor pill, and **Panic / Stop**.
+
+- **Performance & Memory Monitor**: Polls Audio CPU (percentage of the audio buffer deadline), Musika working-set RAM, and live active voices (`melodic + drum + 808`) at a throttled `500 ms` interval (matching Hexion's monitor), displayed as e.g. `CPU 12% · RAM 184 MB · 4v`. The pill highlights **amber** when Audio CPU `≥ 70%` or active voices `≥ 24`, and **coral** when Audio CPU `≥ 90%`. The preset pill hides gracefully when needed to keep controls legible down to the `1060 px` minimum window width.
 
 | View | Controls and workflow |
 | --- | --- |
@@ -24,7 +26,7 @@ The top bar (`56 px`) houses the **OF / OCTAFORM** badge, five view tabs, the ac
 
 ### Workstation sub-tabs, analyzer, and keyboard
 
-- **Real-Time Analyzer**: Reads a lock-free `4096`-frame stereo `ScopeRingBuffer`. **Spectrum** runs a 1024-point Hann-windowed FFT and overlays the analytic **GM 11 kHz Cutout** notch response in amber when enabled.
+- **Real-Time Analyzer**: Reads a lock-free `4096`-frame stereo `ScopeRingBuffer`. **Spectrum** runs a 1024-point Hann-windowed FFT and overlays the analytic **GM 11 kHz Cutout** notch response in amber when enabled. Idle gating skips scope reads and FFT repaints when no audio is active.
 - **AHDSR Envelopes**: Dual envelopes (**Vol** and **Flt**) with interactive curve canvases and Attack → Hold (before Decay) → Decay → Sustain → Release sliders.
 - **Master FX Rack**: Per-effect bypass toggles and parameters for **Analog Saturation**, **Stereo Chorus**, **Tempo Echo**, **Concert Hall**, **Soft Limiter**, and **Master Gain**.
 - **Quick Preset Browser**: Filters all 148 presets by **All (148)**, **Melodic (128)**, **Drums (8)**, or **808 (12)** with live text search and **Audition** / **Load Selected** controls.
@@ -184,7 +186,7 @@ Choose **File → Import MIDI (.mid)...** to run the clean-room SMF importer (`s
 
 ## Voice pools, project state, and export
 
-- **Voice allocation & safety**: Fixed pools of `32` melodic voices (stealing oldest releasing voice first, then oldest held with a `4 ms` de-click fade), `32` drum voices, and `1` mono 808 voice. Supports sustain pedal holding, Color-Group-isolated Slide and Portamento, `0.24 s` live audition auto-release, mid-block panic/recovery, and smooth live tail retention in `Sequencer`.
+- **Voice allocation & safety**: Fixed pools of `32` melodic voices (stealing oldest releasing voice first, then oldest held with a `4 ms` de-click fade; releasing melodic voices auto-cull after `256` silent frames), `32` drum voices, and `1` mono 808 voice. Dual waveguide delay lines share a single contiguous `wgPool` allocation (`~1.30 MB` total per `Engine` @ `48 kHz`, saving `~600 KB` vs. per-voice vectors), with hoisted per-chunk envelope/filter math, cached SVF coefficients, trailing modal-partial pruning, and silent-block FX bypass. Supports sustain pedal holding, Color-Group-isolated Slide and Portamento, `0.24 s` live audition auto-release, mid-block panic/recovery, and smooth live tail retention in `Sequencer`.
 - **Telemetry**: Lock-free `EngineTelemetry` atomics publish active melodic/drum/808 voice counts, smoothed peak L/R levels, `last808Hz`, `lastChokeGroup`, and limiter gain reduction (dBFS `<= 0`).
 - **Project schema v13**: Projects containing any `ProcessorKind::octaform` (`10`) channel save at **schema v13** (`octaform::patchSchemaVersion = 13`) with each channel's encoded `octaformPatch` payload (missing fields fall back safely to sanitized defaults; non-object payloads including arrays are rejected via `getDynamicObject() == nullptr` and fail load cleanly; `Patch::operator==` compares content fields excluding `revision`). Projects without OCTAFORM channels continue to save as **`<= v12`**.
 - **Offline WAV export parity**: `WavExport` creates independent offline `HostedProcessor` runtimes for every OCTAFORM channel referenced by placed Playlist clips and renders through the Master mix to the final clip boundary. Leave enough space after the final note to capture reverb or delay tails.
