@@ -227,6 +227,12 @@ struct PlaybackSnapshot
     std::vector<PlaybackInitializedControl> initializedControls;
     std::vector<TrackedTargetKey> trackedTargets;
     std::vector<ResolvedAutomationTarget> resolvedTrackedTargets;
+    std::vector<std::size_t> automatedChannelIndices;
+    std::vector<std::size_t> automatedBusIndices;
+    std::vector<std::size_t> automatedAudioClipIndices;
+    bool hasBpmAutomation { false };
+    bool hasPatternModeAutoNotes { false };
+    bool hasSongModeAutoNotes { false };
     bool hasAutomation { false };
 };
 
@@ -275,6 +281,10 @@ public:
     unsigned underrunCount() const noexcept { return underruns.load(std::memory_order_relaxed); }
     AutomationTelemetry getAutomationTelemetry(int channelId) const noexcept;
     std::optional<double> getAutomatedTargetValue(const AutomationTarget& target) const noexcept;
+    std::uint64_t automationChangeGeneration() const noexcept
+    {
+        return automationUiGeneration.load(std::memory_order_acquire);
+    }
 
 private:
     struct Voice
@@ -368,7 +378,9 @@ private:
     void releaseLive(LiveVoice&) noexcept;
     void evaluateAutomationSubBlock(int count, double sampleRate, bool song, bool playing,
                                     bool inPrecountState, double nudge) noexcept;
-    void syncAutomationSnapshotAtomics() noexcept;
+    void syncAutomationSnapshotAtomics(const PlaybackSnapshot* previous = nullptr) noexcept;
+    void recountLiveVoices() noexcept;
+    void recountAutomationVoices() noexcept;
     std::uint32_t nextHexionNote() noexcept;
 
     static constexpr unsigned playingBit = 1;
@@ -479,6 +491,7 @@ private:
     std::array<AtomicChannelMix, maxChannels> liveChannelMix {};
     std::atomic<bool> hasLiveMixOverride { false };
     std::atomic<std::size_t> activeAutomatedTargetCount { 0 };
+    std::atomic<std::uint64_t> automationUiGeneration { 0 };
     PlaybackSnapshot::PatternEventCache patternEventCache;
 };
 }

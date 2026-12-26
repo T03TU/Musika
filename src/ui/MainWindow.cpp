@@ -1430,8 +1430,13 @@ void MainContentComponent::timerCallback()
             cachedAutomationFormulas.clear();
         }
     }
-    if ((isPlayingNow || wasPlayingForAutomation) && project.hasActiveAutomation())
+    const auto autoGen = sequencer().automationChangeGeneration();
+    if ((isPlayingNow || wasPlayingForAutomation) && project.hasActiveAutomation()
+        && (autoGen != lastAutomationUiGeneration || !isPlayingNow))
+    {
+        lastAutomationUiGeneration = autoGen;
         repaintAllAutomationIndicators();
+    }
     wasPlayingForAutomation = isPlayingNow;
     if (wasPlayingForBackup && !isPlayingNow)
         handleBackupDecision(backupScheduler.onTransportStop(dirtySinceLastBackup));
@@ -1460,6 +1465,7 @@ void MainContentComponent::changeListenerCallback(juce::ChangeBroadcaster* sourc
 {
     if (source == &audioEngine.getDeviceManager())
     {
+        prepareProcessorRates();
         mixer.setAvailableInputs(audioEngine.getAvailableInputChannels());
         mixer.setSampleRate(deviceRate());
         saveWorkspaceSettings();

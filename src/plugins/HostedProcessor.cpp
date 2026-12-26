@@ -2,10 +2,36 @@
 // Copyright (C) 2026 MusikaAudio
 
 #include "HostedProcessor.h"
+#include <algorithm>
+#include <thread>
 
 namespace musika::plugins
 {
 using engine::ProcessorKind;
+
+namespace
+{
+template <typename EventT>
+void sortAndClampEvents(EventT* data, std::size_t count, int frames) noexcept
+{
+    if (count == 0)
+        return;
+    const int maxFrame = std::max(0, frames - 1);
+    data[0].frame = std::clamp(data[0].frame, 0, maxFrame);
+    for (std::size_t i = 1; i < count; ++i)
+    {
+        auto ev = data[i];
+        ev.frame = std::clamp(ev.frame, 0, maxFrame);
+        std::size_t j = i;
+        while (j > 0 && data[j - 1].frame > ev.frame)
+        {
+            data[j] = data[j - 1];
+            --j;
+        }
+        data[j] = ev;
+    }
+}
+} // namespace
 
 class HostedProcessor::ParameterListener final : public juce::AudioProcessorParameter::Listener
 {
@@ -135,17 +161,29 @@ HostedProcessor::~HostedProcessor()
 
 void HostedProcessor::prepare(double rate)
 {
-    if (!std::isfinite(rate) || rate <= 0.0 || rate == preparedRate)
+    if (!std::isfinite(rate) || rate <= 0.0 || rate == preparedRateAtomic.load(std::memory_order_acquire))
         return;
     const juce::ScopedLock lock(configuration);
+    if (rate == preparedRate)
+        return;
     if (instance)
     {
         if (preparedRate > 0.0)
             instance->releaseResources();
         instance->setRateAndBufferSizeDetails(rate, blockSize);
         instance->prepareToPlay(rate, blockSize);
+        preparedRate = rate;
+        preparedRateAtomic.store(rate, std::memory_order_release);
+        return;
     }
-    else if (builtIn)
+
+    int expected = 0;
+    while (!nonVstState.compare_exchange_weak(expected, -1, std::memory_order_acquire, std::memory_order_relaxed))
+    {
+        expected = 0;
+        std::this_thread::yield();
+    }
+    if (builtIn)
         builtIn->prepare(rate, blockSize);
     else if (hexionInstrument)
     {
@@ -162,6 +200,8 @@ void HostedProcessor::prepare(double rate)
             reprepareMidi.store(true, std::memory_order_release);
     }
     preparedRate = rate;
+    preparedRateAtomic.store(rate, std::memory_order_release);
+    nonVstState.store(0, std::memory_order_release);
 }
 
 juce::String HostedProcessor::saveState()
@@ -315,6 +355,7 @@ void HostedProcessor::slide(int pitch, float finePitchSemi, float pan, float mod
             hexion::NoteEvent ev;
             ev.pitch = pitch;
             ev.frame = frame;
+            ev.velocity = 1.0f;
             ev.pan = pan;
             ev.modX = modX;
             ev.modY = modY;
@@ -334,6 +375,7 @@ void HostedProcessor::slide(int pitch, float finePitchSemi, float pan, float mod
             octaform::NoteEvent ev;
             ev.pitch = pitch;
             ev.frame = frame;
+            ev.velocity = 1.0f;
             ev.pan = pan;
             ev.modX = modX;
             ev.modY = modY;
@@ -374,15 +416,17 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
                               double beat, bool playing, const engine::ProcessorSlot& slot, bool instrument,
                               DetectorInput detector) noexcept
 {
-    const juce::ScopedTryLock lock(configuration);
-    if (!lock.isLocked() || preparedRate != rate || frames <= 0)
-    {
-        recoverMidi = instance != nullptr || hexionInstrument != nullptr || octaformInstrument != nullptr;
+    if (frames <= 0)
         return;
-    }
 
     if (instance)
     {
+        const juce::ScopedTryLock lock(configuration);
+        if (!lock.isLocked() || preparedRate != rate)
+        {
+            recoverMidi = true;
+            return;
+        }
         const auto mix = instrument ? 1.0f : slot.mix;
         const auto inputs = instance->getTotalNumInputChannels();
         const auto outputs = instance->getTotalNumOutputChannels();
@@ -416,9 +460,28 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
         return;
     }
 
+    int expected = 0;
+    if (!nonVstState.compare_exchange_strong(expected, 1, std::memory_order_acquire, std::memory_order_relaxed))
+    {
+        recoverMidi = hexionInstrument != nullptr || octaformInstrument != nullptr;
+        return;
+    }
+    struct NonVstGuard
+    {
+        std::atomic<int>& state;
+        ~NonVstGuard() noexcept { state.store(0, std::memory_order_release); }
+    } guard { nonVstState };
+
+    if (preparedRateAtomic.load(std::memory_order_acquire) != rate)
+    {
+        recoverMidi = hexionInstrument != nullptr || octaformInstrument != nullptr;
+        return;
+    }
+
     if (hexionInstrument && slot.hexionPatch)
     {
         auto& h = *hexionInstrument;
+        sortAndClampEvents(h.queue.data(), h.count, frames);
         h.synth.render(left, right, frames, bpm, *slot.hexionPatch, offlineInstance,
                        std::span(h.queue.data(), h.count), h.panic);
         hexionActive.store(h.synth.sounding(), std::memory_order_relaxed);
@@ -427,6 +490,7 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
     if (octaformInstrument && slot.octaformPatch)
     {
         auto& o = *octaformInstrument;
+        sortAndClampEvents(o.queue.data(), o.count, frames);
         o.synth.render(left, right, frames, bpm, *slot.octaformPatch, offlineInstance,
                        std::span(o.queue.data(), o.count), o.panic);
         octaformActive.store(o.synth.sounding(), std::memory_order_relaxed);

@@ -367,6 +367,7 @@ private:
     PianoRollComponent::NoteControl activeNoteControl { PianoRollComponent::NoteControl::velocity };
     bool libraryExpanded { true }, channelExpanded { true }, noteControlsExpanded { true };
     bool autoInitializeControls { true }, wasPlayingForAutomation { false };
+    std::uint64_t lastAutomationUiGeneration { 0 };
     int libraryWidth { 276 };
     struct LibrarySplitter final : juce::Component
     {

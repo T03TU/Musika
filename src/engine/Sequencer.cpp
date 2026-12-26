@@ -393,13 +393,20 @@ struct Sequencer::MixBlock
     std::array<MidiVoice, 2048> midiVoices {};
     std::array<LastGroupPitch, 64> lastGroupPitches {};
     std::array<LiveVoice, 256> liveVoices {};
+    std::size_t activeLiveVoiceCount { 0 };
     std::array<std::array<unsigned short, 128>, maxChannels> liveMidiCounts {};
     std::array<AutomationVoice, maxAutomationVoices> automationVoices {};
     std::size_t nextAutomationVoice {};
+    std::size_t activeAutomationVoiceCount { 0 };
     std::array<DezipperSlot, Sequencer::maxTrackedAutomationTargets> dezippers {};
+    std::array<DezipperSlot, Sequencer::maxTrackedAutomationTargets> scratchDezippers {};
     std::array<bool, Sequencer::maxTrackedAutomationTargets> targetDriven {};
     std::array<double, Sequencer::maxTrackedAutomationTargets> targetValue {};
     std::array<float, Sequencer::maxTrackedAutomationTargets> targetSmoothMs {};
+    std::array<double, Sequencer::maxTrackedAutomationTargets> lastUiNotifiedValue {};
+    std::array<bool, Sequencer::maxTrackedAutomationTargets> lastUiNotifiedActive {};
+    bool anyDezipperSettling { false };
+    bool staticAutomationValid { false };
     std::uint64_t hexionRevisionCounter { 0 };
     Plane instrumentLeft {}, instrumentRight {};
     Plane metroLeft {}, metroRight {};
@@ -809,6 +816,66 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
     }
     hasAutomation = !automationChannels.empty() || !initializedControls.empty();
 
+    const auto addUniqueIndex = [](std::vector<std::size_t>& list, std::size_t idx)
+    {
+        if (std::find(list.begin(), list.end(), idx) == list.end())
+            list.push_back(idx);
+    };
+    for (const auto& rt : resolvedTrackedTargets)
+    {
+        switch (rt.domain)
+        {
+            case AutomationDomain::channel:
+            case AutomationDomain::sampler:
+                if (rt.channelIdx >= 0)
+                    addUniqueIndex(automatedChannelIndices, static_cast<std::size_t>(rt.channelIdx));
+                break;
+            case AutomationDomain::bus:
+            case AutomationDomain::busEffect:
+                if (rt.busIdx >= 0)
+                    addUniqueIndex(automatedBusIndices, static_cast<std::size_t>(rt.busIdx));
+                break;
+            case AutomationDomain::audioClip:
+                if (rt.audioClipIdx >= 0)
+                    addUniqueIndex(automatedAudioClipIndices, static_cast<std::size_t>(rt.audioClipIdx));
+                break;
+            case AutomationDomain::transportBpm:
+                hasBpmAutomation = true;
+                break;
+            default:
+                break;
+        }
+    }
+    for (std::size_t i = 0; i < audioClips.size(); ++i)
+    {
+        const int linkedIdx = audioClips[i].samplerChannelIdx;
+        if (linkedIdx >= 0
+            && std::find(automatedChannelIndices.begin(), automatedChannelIndices.end(),
+                         static_cast<std::size_t>(linkedIdx)) != automatedChannelIndices.end())
+            addUniqueIndex(automatedAudioClipIndices, i);
+    }
+    if (!automationChannels.empty())
+    {
+        const auto patternHasAutoNotes = [&](const std::vector<PlaybackEvent>& evs) noexcept
+        {
+            for (const auto& ev : evs)
+                if (ev.channel < channelToAutoIdx.size() && channelToAutoIdx[ev.channel] >= 0)
+                    return true;
+            return false;
+        };
+        if (patternEvents != nullptr)
+            hasPatternModeAutoNotes = patternHasAutoNotes(*patternEvents);
+        for (const auto& clip : patternClips)
+        {
+            if (clip.pattern < songPatterns.size() && songPatterns[clip.pattern] != nullptr
+                && patternHasAutoNotes(*songPatterns[clip.pattern]))
+            {
+                hasSongModeAutoNotes = true;
+                break;
+            }
+        }
+    }
+
     for (const auto& channel : channels)
         hasInternalInput.set(static_cast<std::size_t>(channel.destination));
     for (const auto& audio : audioClips)
@@ -1097,7 +1164,25 @@ std::optional<double> Sequencer::getAutomatedTargetValue(const AutomationTarget&
     return std::nullopt;
 }
 
-void Sequencer::syncAutomationSnapshotAtomics() noexcept
+void Sequencer::recountLiveVoices() noexcept
+{
+    std::size_t count = 0;
+    for (const auto& lv : clipMix->liveVoices)
+        if (lv.note.source != 0 || lv.sample.sample != nullptr)
+            ++count;
+    clipMix->activeLiveVoiceCount = count;
+}
+
+void Sequencer::recountAutomationVoices() noexcept
+{
+    std::size_t count = 0;
+    for (const auto& av : clipMix->automationVoices)
+        if (av.active)
+            ++count;
+    clipMix->activeAutomationVoiceCount = count;
+}
+
+void Sequencer::syncAutomationSnapshotAtomics(const PlaybackSnapshot* previous) noexcept
 {
     activeAutomatedTargetCount.store(0, std::memory_order_release);
     for (auto& slot : automatedTargets)
@@ -1111,12 +1196,46 @@ void Sequencer::syncAutomationSnapshotAtomics() noexcept
         slot.channelId.store(0, std::memory_order_release);
         slot.active.store(false, std::memory_order_relaxed);
     }
+
+    clipMix->scratchDezippers = clipMix->dezippers;
     for (auto& dz : clipMix->dezippers)
         dz = {};
-    for (auto& av : clipMix->automationVoices)
-        av = {};
-    clipMix->nextAutomationVoice = 0;
+    if (previous != nullptr && current != nullptr && !previous->trackedTargets.empty() && !current->trackedTargets.empty())
+    {
+        const std::size_t newCount = std::min(current->trackedTargets.size(), clipMix->dezippers.size());
+        const std::size_t oldCount = std::min(previous->trackedTargets.size(), clipMix->scratchDezippers.size());
+        for (std::size_t newIdx = 0; newIdx < newCount; ++newIdx)
+        {
+            const auto& key = current->trackedTargets[newIdx];
+            if (newIdx < oldCount && previous->trackedTargets[newIdx] == key)
+            {
+                clipMix->dezippers[newIdx] = clipMix->scratchDezippers[newIdx];
+                continue;
+            }
+            for (std::size_t oldIdx = 0; oldIdx < oldCount; ++oldIdx)
+            {
+                if (previous->trackedTargets[oldIdx] == key)
+                {
+                    clipMix->dezippers[newIdx] = clipMix->scratchDezippers[oldIdx];
+                    break;
+                }
+            }
+        }
+    }
+    recountAutomationVoices();
+    bool anySettling = false;
+    for (const auto& dz : clipMix->dezippers)
+        if (dz.initialized && std::abs(dz.target - dz.current) > 1.0e-6)
+        {
+            anySettling = true;
+            break;
+        }
+    clipMix->anyDezipperSettling = anySettling;
+    clipMix->staticAutomationValid = false;
     clipMix->targetDriven.fill(false);
+    clipMix->lastUiNotifiedActive.fill(false);
+    clipMix->lastUiNotifiedValue.fill(0.0);
+    automationUiGeneration.fetch_add(1, std::memory_order_release);
 
     if (current == nullptr)
         return;
@@ -1154,9 +1273,11 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
     if (current == nullptr)
         return;
 
+    const bool liveMixActive = hasLiveMixOverride.load(std::memory_order_acquire);
+
     if (!current->hasAutomation)
     {
-        if (hasLiveMixOverride.load(std::memory_order_acquire))
+        if (liveMixActive)
         {
             for (std::size_t i = 0; i < current->channels.size(); ++i)
             {
@@ -1183,19 +1304,32 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
         return;
     }
 
-    // 1. Restore scalar POD baselines (zero allocations).
-    current->workingBpm = current->bpm;
-    for (std::size_t i = 0; i < current->channels.size(); ++i)
+    bool anyClipActiveNow = false;
+    if (song && !inPrecountState)
+    {
+        for (const auto& clip : current->automationClips)
+        {
+            if (clip.startBeat > beat + epsilon)
+                break;
+            if (beat + epsilon < clip.endBeat && !current->automationChannels[clip.autoChannelIdx].muted)
+            {
+                anyClipActiveNow = true;
+                break;
+            }
+        }
+    }
+    const bool dynamicNow = anyClipActiveNow || clipMix->activeAutomationVoiceCount > 0 || clipMix->anyDezipperSettling;
+    if (!dynamicNow && !liveMixActive && clipMix->staticAutomationValid)
+        return;
+
+    // 1. Restore scalar POD baselines ONLY for targeted objects (zero allocations).
+    if (current->hasBpmAutomation)
+        current->workingBpm = current->bpm;
+    for (const auto i : current->automatedChannelIndices)
     {
         const auto& src = current->channels[i];
         auto& dst = current->workingChannels[i];
         dst.mix = src.mix;
-        if (i < liveChannelMix.size() && liveChannelMix[i].active.load(std::memory_order_acquire))
-        {
-            dst.mix.gain = liveChannelMix[i].gain.load(std::memory_order_relaxed);
-            dst.mix.pan = liveChannelMix[i].pan.load(std::memory_order_relaxed);
-            dst.mix.muted = liveChannelMix[i].muted.load(std::memory_order_relaxed);
-        }
         dst.sampler.pitchKnob = src.sampler.pitchKnob;
         dst.sampler.startOffset = src.sampler.startOffset;
         dst.sampler.instrument.filterEnabled = src.sampler.instrument.filterEnabled;
@@ -1204,20 +1338,13 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
         dst.sampler.stretchMul = src.sampler.stretchMul;
         dst.sampler.stretchPitchCents = src.sampler.stretchPitchCents;
     }
-    for (std::size_t b = 0; b < current->buses.size(); ++b)
+    for (const auto b : current->automatedBusIndices)
     {
         const auto& src = current->buses[b];
         auto& dst = current->workingBuses[b];
         static_cast<MixSettings&>(dst) = static_cast<const MixSettings&>(src);
         dst.stereoWidth = src.stereoWidth;
         dst.trackEQ = src.trackEQ;
-        if (b < liveBusMix.size() && liveBusMix[b].active.load(std::memory_order_acquire))
-        {
-            dst.gain = liveBusMix[b].gain.load(std::memory_order_relaxed);
-            dst.pan = liveBusMix[b].pan.load(std::memory_order_relaxed);
-            dst.muted = liveBusMix[b].muted.load(std::memory_order_relaxed);
-            dst.stereoWidth = liveBusMix[b].stereoWidth.load(std::memory_order_relaxed);
-        }
         for (std::size_t s = 0; s < src.sends.size(); ++s)
             dst.sends[s].gain = src.sends[s].gain;
         for (std::size_t s = 0; s < current->audibleSends[b].size(); ++s)
@@ -1230,7 +1357,31 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
             dst.effects[e].parameters = src.effects[e].parameters;
         }
     }
-    for (std::size_t i = 0; i < current->baselineAudioClipMix.size(); ++i)
+    if (liveMixActive)
+    {
+        for (std::size_t i = 0; i < current->channels.size() && i < liveChannelMix.size(); ++i)
+        {
+            if (liveChannelMix[i].active.load(std::memory_order_acquire))
+            {
+                auto& mix = current->workingChannels[i].mix;
+                mix.gain = liveChannelMix[i].gain.load(std::memory_order_relaxed);
+                mix.pan = liveChannelMix[i].pan.load(std::memory_order_relaxed);
+                mix.muted = liveChannelMix[i].muted.load(std::memory_order_relaxed);
+            }
+        }
+        for (std::size_t b = 0; b < current->buses.size() && b < liveBusMix.size(); ++b)
+        {
+            if (liveBusMix[b].active.load(std::memory_order_acquire))
+            {
+                auto& dst = current->workingBuses[b];
+                dst.gain = liveBusMix[b].gain.load(std::memory_order_relaxed);
+                dst.pan = liveBusMix[b].pan.load(std::memory_order_relaxed);
+                dst.muted = liveBusMix[b].muted.load(std::memory_order_relaxed);
+                dst.stereoWidth = liveBusMix[b].stereoWidth.load(std::memory_order_relaxed);
+            }
+        }
+    }
+    for (const auto i : current->automatedAudioClipIndices)
         current->workingAudioClipMix[i] = current->baselineAudioClipMix[i];
     for (auto& h : current->workingHexion)
     {
@@ -1261,9 +1412,6 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
         }
         h.working->room[hexion::room::wet] = h.baseline->room[hexion::room::wet];
     }
-
-    if (!current->hasAutomation)
-        return;
 
     const std::size_t numTracked = std::min(current->resolvedTrackedTargets.size(), clipMix->targetDriven.size());
     std::fill_n(clipMix->targetDriven.begin(), numTracked, false);
@@ -1312,7 +1460,7 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
     }
 
     // 3. Playlist Automation Clips (Song mode)
-    if (song && !inPrecountState)
+    if (anyClipActiveNow)
     {
         for (const auto& clip : current->automationClips)
         {
@@ -1331,55 +1479,72 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
     }
 
     // 4. Piano Roll & Live MIDI AutomationVoices
-    for (auto& voice : clipMix->automationVoices)
+    if (clipMix->activeAutomationVoiceCount > 0)
     {
-        if (!voice.active)
-            continue;
-        if (!voice.live && (!playing || inPrecountState))
-            continue;
-        if (voice.autoChannelIdx >= current->automationChannels.size())
+        bool deactivatedAny = false;
+        for (auto& voice : clipMix->automationVoices)
         {
-            voice.active = false;
-            continue;
-        }
-        const auto& autoCh = current->automationChannels[voice.autoChannelIdx];
-        if (!autoCh.muted)
-        {
-            const auto& data = autoCh.data;
-            const double mult = std::clamp(std::isfinite(data.timeMult) ? data.timeMult : 1.0, 0.05, 16.0);
-            const double rate = std::exp2(static_cast<double>(voice.pitch - data.rootNote) / 12.0) * mult;
-            double scaledTick = voice.elapsedTicks * rate;
-            if (data.loopStartTick >= 0 && data.loopEndTick > data.loopStartTick
-                && scaledTick >= static_cast<double>(data.loopEndTick))
+            if (!voice.active)
+                continue;
+            if (!voice.live && (!playing || inPrecountState))
+                continue;
+            if (voice.autoChannelIdx >= current->automationChannels.size())
             {
-                const double loopSpan = static_cast<double>(data.loopEndTick - data.loopStartTick);
-                scaledTick = static_cast<double>(data.loopStartTick)
-                    + std::fmod(scaledTick - static_cast<double>(data.loopStartTick), loopSpan);
-            }
-            const double evalLocalTicks = rate > 1.0e-9 ? (scaledTick / rate) : voice.elapsedTicks;
-            const auto eval = evaluateAutomationClip(data, evalLocalTicks, voice.pitch);
-            driveChannelLinks(voice.autoChannelIdx, eval);
-        }
-
-        const double voiceBpm = (current->workingBpm > 0.0 ? current->workingBpm : current->bpm) * nudge;
-        const double deltaBeats = static_cast<double>(count) * voiceBpm / (60.0 * sampleRate);
-        voice.elapsedTicks += deltaBeats * static_cast<double>(ticksPerBeat);
-        if (!voice.live)
-        {
-            voice.remainingBeats -= deltaBeats;
-            if (voice.remainingBeats <= epsilon)
                 voice.active = false;
+                deactivatedAny = true;
+                continue;
+            }
+            const auto& autoCh = current->automationChannels[voice.autoChannelIdx];
+            if (!autoCh.muted)
+            {
+                const auto& data = autoCh.data;
+                const double mult = std::clamp(std::isfinite(data.timeMult) ? data.timeMult : 1.0, 0.05, 16.0);
+                const double rate = std::exp2(static_cast<double>(voice.pitch - data.rootNote) / 12.0) * mult;
+                double scaledTick = voice.elapsedTicks * rate;
+                if (data.loopStartTick >= 0 && data.loopEndTick > data.loopStartTick
+                    && scaledTick >= static_cast<double>(data.loopEndTick))
+                {
+                    const double loopSpan = static_cast<double>(data.loopEndTick - data.loopStartTick);
+                    scaledTick = static_cast<double>(data.loopStartTick)
+                        + std::fmod(scaledTick - static_cast<double>(data.loopStartTick), loopSpan);
+                }
+                const double evalLocalTicks = rate > 1.0e-9 ? (scaledTick / rate) : voice.elapsedTicks;
+                const auto eval = evaluateAutomationClip(data, evalLocalTicks, voice.pitch);
+                driveChannelLinks(voice.autoChannelIdx, eval);
+            }
+
+            const double voiceBpm = (current->workingBpm > 0.0 ? current->workingBpm : current->bpm) * nudge;
+            const double deltaBeats = static_cast<double>(count) * voiceBpm / (60.0 * sampleRate);
+            voice.elapsedTicks += deltaBeats * static_cast<double>(ticksPerBeat);
+            if (!voice.live)
+            {
+                voice.remainingBeats -= deltaBeats;
+                if (voice.remainingBeats <= epsilon)
+                {
+                    voice.active = false;
+                    deactivatedAny = true;
+                }
+            }
         }
+        if (deactivatedAny)
+            recountAutomationVoices();
     }
 
     // 5. De-zip and commit driven targets to working state
     using namespace AutomationParam;
+    bool anySettling = false;
+    bool anyUiChanged = false;
     for (std::size_t s = 0; s < numTracked; ++s)
     {
         if (!clipMix->targetDriven[s])
         {
             clipMix->dezippers[s].initialized = false;
             automatedTargets[s].active.store(false, std::memory_order_relaxed);
+            if (clipMix->lastUiNotifiedActive[s])
+            {
+                clipMix->lastUiNotifiedActive[s] = false;
+                anyUiChanged = true;
+            }
             continue;
         }
 
@@ -1398,11 +1563,21 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
             const double tauSec = static_cast<double>(smoothMs) * 0.001;
             const double alpha = 1.0 - std::exp(-static_cast<double>(count) / (sampleRate * tauSec));
             dz.current += alpha * (dz.target - dz.current);
+            if (std::abs(dz.target - dz.current) > 1.0e-6)
+                anySettling = true;
+            else
+                dz.current = dz.target;
         }
 
         const double smoothedNorm = std::clamp(std::isfinite(dz.current) ? dz.current : targetNorm, 0.0, 1.0);
         automatedTargets[s].normalizedValue.store(smoothedNorm, std::memory_order_relaxed);
         automatedTargets[s].active.store(true, std::memory_order_release);
+        if (!clipMix->lastUiNotifiedActive[s] || std::abs(smoothedNorm - clipMix->lastUiNotifiedValue[s]) > 1.0e-4)
+        {
+            clipMix->lastUiNotifiedActive[s] = true;
+            clipMix->lastUiNotifiedValue[s] = smoothedNorm;
+            anyUiChanged = true;
+        }
 
         const double native = targetNormalizedToNative(rt, smoothedNorm);
         switch (rt.domain)
@@ -1520,12 +1695,17 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
     }
 
     // Mirror linked sampler channel mute state (including chMute automation) onto audio clips.
-    for (std::size_t i = 0; i < current->audioClips.size(); ++i)
+    for (const auto i : current->automatedAudioClipIndices)
     {
         const int linkedIdx = current->audioClips[i].samplerChannelIdx;
         if (linkedIdx >= 0 && static_cast<std::size_t>(linkedIdx) < current->workingChannels.size())
             current->workingAudioClipMix[i].muted = current->workingChannels[static_cast<std::size_t>(linkedIdx)].mix.muted;
     }
+
+    clipMix->anyDezipperSettling = anySettling;
+    if (anyUiChanged)
+        automationUiGeneration.fetch_add(1, std::memory_order_release);
+    clipMix->staticAutomationValid = (!dynamicNow && !anySettling && !liveMixActive);
 
     // 6. Finalize Hexion scratch patches (pitch ratio scaling + Effects::configure revision bump)
     for (auto& h : current->workingHexion)
@@ -1805,6 +1985,7 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
             auto& av = slotIt != autoVoices.end()
                 ? *slotIt
                 : autoVoices[clipMix->nextAutomationVoice++ % autoVoices.size()];
+            const bool wasActive = av.active;
             av = {};
             av.active = true;
             av.live = false;
@@ -1813,6 +1994,9 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
             av.pitch = event.pitch;
             av.elapsedTicks = elapsedBeats * static_cast<double>(ticksPerBeat);
             av.remainingBeats = noteDuration - elapsedBeats;
+            if (!wasActive)
+                ++clipMix->activeAutomationVoiceCount;
+            clipMix->staticAutomationValid = false;
         }
         return;
     }
@@ -2095,7 +2279,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     av.autoChannelIdx = static_cast<std::size_t>(next->channelToAutoIdx[av.channel]);
                 }
             }
-            if (current != nullptr)
+            if (current != nullptr && clipMix->activeLiveVoiceCount > 0)
+            {
                 for (auto& voice : liveVoices)
                     if ((voice.note.source != 0 || voice.sample.sample != nullptr)
                         && (voice.channel >= next->channels.size()
@@ -2110,6 +2295,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         }
                         voice = {};
                     }
+                recountLiveVoices();
+            }
             if (current == nullptr || current->mixerGeneration != next->mixerGeneration)
             {
                 clipMix->equalizers = {};
@@ -2126,8 +2313,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
             auto* previous = current;
             current = next;
+            syncAutomationSnapshotAtomics(previous);
             retired.store(previous);
-            syncAutomationSnapshotAtomics();
 
             const auto syncActiveVoice = [this](Voice& v) noexcept
             {
@@ -2170,8 +2357,11 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         for (auto& av : clipMix->automationVoices)
             if (!av.live)
                 av.active = false;
+        recountAutomationVoices();
         for (auto& dz : clipMix->dezippers)
             dz.initialized = false;
+        clipMix->anyDezipperSettling = false;
+        clipMix->staticAutomationValid = false;
         restoreVoices = beat > 0.0;
         panicMidi = true;
         precountBeatsLeft = 0.0;
@@ -2238,6 +2428,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         for (auto& av : clipMix->automationVoices)
             if (!av.live)
                 av.active = false;
+        recountAutomationVoices();
+        clipMix->staticAutomationValid = false;
     }
     const bool restartMidi = playing && !wasPlaying && beat > 0.0 && !restoreVoices;
     if (playing && !wasPlaying && !isRender && metro.precountBars > 0
@@ -2329,10 +2521,39 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     const bool extInputEnabled = inputMapEnabled.load(std::memory_order_acquire);
     const std::uint64_t extInputMask = activeInputMask.load(std::memory_order_acquire);
     const auto busCount = current == nullptr ? 0 : current->buses.size();
-    const int stepBlockFrames = (current != nullptr && current->hasAutomation) ? automationControlFrames : blockFrames;
-    for (int offset = 0; offset < frames; offset += stepBlockFrames)
+    for (int offset = 0; offset < frames;)
     {
-        const auto count = std::min(stepBlockFrames, frames - offset);
+        const int remainingFrames = frames - offset;
+        int count = std::min(blockFrames, remainingFrames);
+        if (current != nullptr && current->hasAutomation)
+        {
+            bool needFineStep = clipMix->activeAutomationVoiceCount > 0 || clipMix->anyDezipperSettling;
+            if (!needFineStep && playing && precountBeatsLeft <= 0.0)
+            {
+                if (song ? current->hasSongModeAutoNotes : current->hasPatternModeAutoNotes)
+                {
+                    needFineStep = true;
+                }
+                else if (song && !current->automationClips.empty())
+                {
+                    const double curBpm = (current->workingBpm > 0.0 ? current->workingBpm : current->bpm) * nudge;
+                    const double estStep = curBpm / (60.0 * sampleRate);
+                    const double blockEndBeat = beat + static_cast<double>(count) * estStep + epsilon;
+                    for (const auto& clip : current->automationClips)
+                    {
+                        if (clip.startBeat > blockEndBeat)
+                            break;
+                        if (beat < clip.endBeat + epsilon && !current->automationChannels[clip.autoChannelIdx].muted)
+                        {
+                            needFineStep = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (needFineStep)
+                count = std::min(automationControlFrames, remainingFrames);
+        }
         const auto blockBeat = beat;
         const auto sendPanic = std::exchange(panicMidi, false);
         if (sendPanic)
@@ -2345,14 +2566,17 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             for (std::size_t index = 0; index < current->channels.size(); ++index)
                 if (const auto& runtime = current->channels[index].instrument.runtime; runtime && runtime->beginMidi(sendPanic))
                 {
-                    std::bitset<128> restored;
-                    for (const auto& voice : liveVoices)
-                        if (voice.note.source != 0 && voice.channel == index && voice.sample.sample == nullptr
-                            && (voice.token != 0 || !restored.test(static_cast<std::size_t>(voice.note.pitch))))
-                        {
-                            runtime->note(voice.note.pitch, static_cast<float>(voice.note.value) / 127.0f, 0, voice.token);
-                            restored.set(static_cast<std::size_t>(voice.note.pitch));
-                        }
+                    if (clipMix->activeLiveVoiceCount > 0)
+                    {
+                        std::bitset<128> restored;
+                        for (const auto& voice : liveVoices)
+                            if (voice.note.source != 0 && voice.channel == index && voice.sample.sample == nullptr
+                                && (voice.token != 0 || !restored.test(static_cast<std::size_t>(voice.note.pitch))))
+                            {
+                                runtime->note(voice.note.pitch, static_cast<float>(voice.note.value) / 127.0f, 0, voice.token);
+                                restored.set(static_cast<std::size_t>(voice.note.pitch));
+                            }
+                    }
                     if (!sendPanic && (current->channels[index].instrument.kind == ProcessorKind::hexion
                                        || current->channels[index].instrument.kind == ProcessorKind::octaform))
                         for (std::size_t i = 0; i < midiVoiceCount; ++i)
@@ -2368,10 +2592,12 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         if (live)
         {
             LiveMidiEvent event;
+            bool readAnyLive = false;
             const double recBpm = (current != nullptr ? current->workingBpm : 0.0) * nudge;
             for (int i = 0; i < 2048 && live->readAudio(event); ++i)
                 if (current)
                 {
+                    readAnyLive = true;
                     if (take != 0 && event.source != LiveMidiEvent::audition && precountBeatsLeft <= 0.0)
                     {
                         const auto latency = event.time == 0.0 ? 0.0 : std::max(0.0, callbackTime - event.time);
@@ -2381,20 +2607,42 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     }
                     handleLive(event, sampleRate);
                 }
-            const double blockSeconds = static_cast<double>(count) / sampleRate;
-            for (auto& lv : liveVoices)
-                if (lv.note.source == LiveMidiEvent::audition)
+            if (readAnyLive)
+            {
+                recountLiveVoices();
+                recountAutomationVoices();
+                clipMix->staticAutomationValid = false;
+            }
+            bool held = false;
+            if (clipMix->activeLiveVoiceCount > 0)
+            {
+                const double blockSeconds = static_cast<double>(count) / sampleRate;
+                bool releasedAny = false;
+                for (auto& lv : liveVoices)
                 {
-                    lv.auditionRemainingSeconds -= blockSeconds;
-                    if (lv.auditionRemainingSeconds <= 0.0)
-                        releaseLive(lv);
+                    if (lv.note.source == LiveMidiEvent::audition)
+                    {
+                        lv.auditionRemainingSeconds -= blockSeconds;
+                        if (lv.auditionRemainingSeconds <= 0.0)
+                        {
+                            releaseLive(lv);
+                            releasedAny = true;
+                        }
+                    }
+                    if (lv.note.source != 0)
+                        held = true;
                 }
-            const auto held = std::any_of(liveVoices.begin(), liveVoices.end(),
-                [](const auto& voice) { return voice.note.source != 0; });
+                if (releasedAny)
+                {
+                    recountLiveVoices();
+                    recountAutomationVoices();
+                    clipMix->staticAutomationValid = false;
+                }
+            }
             monitoring = liveTailSeconds > 0.0;
             if (held)
                 liveTailSeconds = 2.0;
-            else
+            else if (liveTailSeconds > 0.0)
                 liveTailSeconds = std::max(0.0, liveTailSeconds - count / sampleRate);
         }
 
@@ -2413,34 +2661,6 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         if (current)
             evaluateAutomationSubBlock(count, sampleRate, song, playing, precountBeatsLeft > 0.0, nudge);
 
-        bool preTriggeredFrame0 = false;
-        if (playing && precountBeatsLeft <= 0.0)
-        {
-            if (!song || recActive || beat + epsilon < end)
-            {
-                preTriggeredFrame0 = true;
-                if (song)
-                {
-                    for (const auto& clip : current->patternClips)
-                    {
-                        if (clip.start > beat + epsilon)
-                            break;
-                        if (clip.end <= previousFrameBeat)
-                            continue;
-                        const auto& sequence = *current->songPatterns[clip.pattern];
-                        const auto first = after(sequence, previousFrameBeat + epsilon - clip.start);
-                        const auto last0 = after(sequence, beat + epsilon - clip.start);
-                        for (auto it = first; it < last0; ++it)
-                            trigger(*it, sampleRate, 0.0, 0);
-                    }
-                }
-                else if (events != nullptr)
-                {
-                    while (eventIndex < events->size() && (*events)[eventIndex].beat <= beat + epsilon)
-                        trigger((*events)[eventIndex++], sampleRate, 0.0, 0);
-                }
-            }
-        }
         const double subBpm = current == nullptr ? 0.0 : current->workingBpm;
         const double subEffectiveBpm = subBpm * nudge;
         const double step = current == nullptr ? 0.0 : subEffectiveBpm / (60.0 * sampleRate);
@@ -2469,7 +2689,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 if (clip.end <= previousFrameBeat)
                     continue;
                 const auto& sequence = *current->songPatterns[clip.pattern];
-                const auto first = after(sequence, (preTriggeredFrame0 ? beat : previousFrameBeat) + epsilon - clip.start);
+                const auto first = after(sequence, previousFrameBeat + epsilon - clip.start);
                 const auto lastEvent = after(sequence, last - clip.start);
                 if (first < lastEvent)
                     clipMix->patterns[patternCount++] = { sequence.data() + (first - sequence.begin()),
@@ -3078,7 +3298,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
         }
 
-        if (monitoring)
+        if (monitoring && clipMix->activeLiveVoiceCount > 0)
+        {
+            bool clearedAnyLive = false;
             for (auto& liveVoice : liveVoices)
             {
                 auto& voice = liveVoice.sample;
@@ -3092,6 +3314,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         || (!held && liveVoice.releaseSeconds <= 0.0))
                     {
                         liveVoice = {};
+                        clearedAnyLive = true;
                         break;
                     }
                     const auto attack = voice.isTone ? std::min(1.0, voice.position / (voice.increment * sampleRate * 0.004)) : 1.0;
@@ -3103,6 +3326,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         liveVoice.releaseSeconds -= 1.0 / sampleRate;
                 }
             }
+            if (clearedAnyLive)
+                recountLiveVoices();
+        }
 
         const bool instrumentTail = live && current && !sendPanic && !playing
             && std::any_of(current->channels.begin(), current->channels.end(), [](const auto& channel)
@@ -3295,6 +3521,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     output[channel][offset + frame] = std::isfinite(value) ? std::clamp(value, -1.0f, 1.0f) : 0.0f;
                 }
         }
+        offset += count;
     }
 
     if (song && !recActive && (requested & playingBit) != 0 && precountBeatsLeft <= 0.0 && (end <= 0.0 || beat + epsilon >= end))
