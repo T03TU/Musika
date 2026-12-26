@@ -42,6 +42,14 @@ constexpr std::array<float, 6> timpaniRatios { 1.000f, 1.504f, 1.982f, 2.442f, 2
 constexpr std::array<float, 6> steelDrumRatios { 1.000f, 2.000f, 3.000f, 4.040f, 5.180f, 6.320f };
 constexpr std::array<float, 4> woodbarRatios { 1.000f, 2.756f, 5.404f, 8.933f };
 
+// Precomputed ln(1) .. ln(32) for fast Fletcher Piano partial rolloff
+constexpr std::array<float, maxPartials> logPartialIndex {
+    0.0000000f, 0.6931472f, 1.0986123f, 1.3862944f, 1.6094379f, 1.7917595f, 1.9459101f, 2.0794415f,
+    2.1972246f, 2.3025851f, 2.3978953f, 2.4849066f, 2.5649494f, 2.6390573f, 2.7080502f, 2.7725887f,
+    2.8332133f, 2.8903718f, 2.9444390f, 2.9957323f, 3.0445224f, 3.0910425f, 3.1354942f, 3.1780538f,
+    3.2188758f, 3.2580965f, 3.2958369f, 3.3322045f, 3.3672958f, 3.4011974f, 3.4339872f, 3.4657359f
+};
+
 inline float clampf(float x, float lo, float hi) noexcept
 {
     return x < lo ? lo : (x > hi ? hi : x);
@@ -75,14 +83,49 @@ inline float wrap01(float phase) noexcept
     return phase;
 }
 
-// Fast smooth sine approximation for phase in [0, 1) (max error < 0.001, zero CRT calls)
-inline float fastSin01(float phase01) noexcept
+inline float advancePhase01(float phase, float inc) noexcept
 {
-    const float p = wrap01(phase01);
+    phase += inc;
+    if (phase >= 1.0f)
+    {
+        phase -= 1.0f;
+        if (phase >= 1.0f)
+            phase -= std::floor(phase);
+    }
+    return phase;
+}
+
+// Fast smooth sine approximation for phase already in [0, 1) (max error < 0.001, zero CRT calls)
+inline float fastSinUnit(float p) noexcept
+{
     const float u = (p < 0.5f) ? (p * 2.0f) : (p * 2.0f - 1.0f);
     const float par = 4.0f * u * (1.0f - u);
     const float y = par * (0.775f + 0.225f * par);
     return p < 0.5f ? y : -y;
+}
+
+// Fast smooth sine approximation for arbitrary phase in cycles (max error < 0.001, zero CRT calls)
+inline float fastSin01(float phase01) noexcept
+{
+    return fastSinUnit(wrap01(phase01));
+}
+
+// Pade [5/4] tangent approximation on [0, 0.43*pi] (max error ~0.001%, zero CRT calls)
+inline float fastTan(float x) noexcept
+{
+    const float x2 = x * x;
+    const float x4 = x2 * x2;
+    return x * (945.0f - 105.0f * x2 + x4) / (945.0f - 420.0f * x2 + 15.0f * x4);
+}
+
+// Fast 2^x for x in [0, 4] (max error < 0.07 cents, zero CRT calls)
+inline float fastExp2Pos(float x) noexcept
+{
+    x = clampf(x, 0.0f, 4.0f);
+    const int k = static_cast<int>(x);
+    const float f = x - static_cast<float>(k);
+    const float poly = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + f * 0.0111222f)));
+    return static_cast<float>(1 << k) * poly;
 }
 
 inline float poleAlpha(float hz, float rate) noexcept
@@ -180,9 +223,10 @@ struct SvfFilter
     {
         const float fc = clampf(cutoffHz, 20.0f, 0.43f * sampleRate);
         const float qq = clampf(q, 0.5f, 18.0f);
-        if (std::abs(fc - lastCutoffHz) > 0.5f || std::abs(qq - lastQ) > 0.005f)
+        const float fcDeadband = std::max(1.5f, lastCutoffHz * 0.008f);
+        if (std::abs(fc - lastCutoffHz) > fcDeadband || std::abs(qq - lastQ) > 0.008f)
         {
-            const float g = std::tan(pi * fc / sampleRate);
+            const float g = fastTan(pi * fc / sampleRate);
             cachedK = 1.0f / qq;
             cachedA1 = 1.0f / (1.0f + g * (g + cachedK));
             cachedA2 = g * cachedA1;
@@ -354,15 +398,14 @@ struct AhdsrState
 struct ModalBank
 {
     int count { 0 };
-    std::array<float, maxPartials> re {};
-    std::array<float, maxPartials> im {};
-    std::array<float, maxPartials> stepCos {};
-    std::array<float, maxPartials> stepSin {};
-    std::array<float, maxPartials> amp1 {};
-    std::array<float, maxPartials> amp2 {};
-    std::array<float, maxPartials> dec1 {};
-    std::array<float, maxPartials> dec2 {};
-    int renormCounter { 0 };
+    alignas(32) std::array<float, maxPartials> re {};
+    alignas(32) std::array<float, maxPartials> im {};
+    alignas(32) std::array<float, maxPartials> stepCos {};
+    alignas(32) std::array<float, maxPartials> stepSin {};
+    alignas(32) std::array<float, maxPartials> amp1 {};
+    alignas(32) std::array<float, maxPartials> amp2 {};
+    alignas(32) std::array<float, maxPartials> dec1 {};
+    alignas(32) std::array<float, maxPartials> dec2 {};
 
     void clear() noexcept
     {
@@ -371,58 +414,95 @@ struct ModalBank
         im.fill(0.0f);
         amp1.fill(0.0f);
         amp2.fill(0.0f);
-        renormCounter = 0;
+    }
+
+    void addModeRawPhase(int idx, float freqHz, float a1, float d1, float a2, float d2,
+                         float re0, float im0, float sampleRate) noexcept
+    {
+        if (idx < 0 || idx >= maxPartials || freqHz <= 10.0f || freqHz >= 0.44f * sampleRate)
+            return;
+        const auto k = static_cast<std::size_t>(idx);
+        const float w = tau * freqHz / sampleRate;
+        stepCos[k] = std::cos(w);
+        stepSin[k] = std::sin(w);
+        re[k] = re0;
+        im[k] = im0;
+        amp1[k] = a1;
+        amp2[k] = a2;
+        dec1[k] = std::exp(-1.0f / std::max(1.0f, d1 * sampleRate));
+        dec2[k] = std::exp(-1.0f / std::max(1.0f, d2 * sampleRate));
+        count = std::max(count, idx + 1);
     }
 
     void addMode(int idx, float freqHz, float a1, float d1, float a2, float d2, float phaseRad, float sampleRate) noexcept
     {
-        if (idx < 0 || idx >= maxPartials || freqHz <= 10.0f || freqHz >= 0.44f * sampleRate)
-            return;
-        const float w = tau * freqHz / sampleRate;
-        stepCos[static_cast<std::size_t>(idx)] = std::cos(w);
-        stepSin[static_cast<std::size_t>(idx)] = std::sin(w);
-        re[static_cast<std::size_t>(idx)] = std::cos(phaseRad);
-        im[static_cast<std::size_t>(idx)] = std::sin(phaseRad);
-        amp1[static_cast<std::size_t>(idx)] = a1;
-        amp2[static_cast<std::size_t>(idx)] = a2;
-        dec1[static_cast<std::size_t>(idx)] = std::exp(-1.0f / std::max(1.0f, d1 * sampleRate));
-        dec2[static_cast<std::size_t>(idx)] = std::exp(-1.0f / std::max(1.0f, d2 * sampleRate));
-        count = std::max(count, idx + 1);
+        addModeRawPhase(idx, freqHz, a1, d1, a2, d2, std::cos(phaseRad), std::sin(phaseRad), sampleRate);
+    }
+
+    // Prune dead modes and renormalize complex phasors once per chunk so step() is branchless & SIMD-friendly.
+    void prepareChunk() noexcept
+    {
+        int i = 0;
+        while (i < count)
+        {
+            const auto k = static_cast<std::size_t>(i);
+            if (amp1[k] + amp2[k] < 1e-5f)
+            {
+                --count;
+                if (i < count)
+                {
+                    const auto last = static_cast<std::size_t>(count);
+                    re[k] = re[last];
+                    im[k] = im[last];
+                    stepCos[k] = stepCos[last];
+                    stepSin[k] = stepSin[last];
+                    amp1[k] = amp1[last];
+                    amp2[k] = amp2[last];
+                    dec1[k] = dec1[last];
+                    dec2[k] = dec2[last];
+                }
+                continue;
+            }
+            const float r = re[k];
+            const float m = im[k];
+            const float magSq = r * r + m * m;
+            if (magSq > 1e-8f)
+            {
+                const float inv = 0.5f * (3.0f - magSq);
+                re[k] = r * inv;
+                im[k] = m * inv;
+            }
+            ++i;
+        }
     }
 
     float step() noexcept
     {
         float sum = 0.0f;
-        const bool renorm = ((++renormCounter & 127) == 0);
-        int live = 0;
-        for (int i = 0; i < count; ++i)
+        const int n = count;
+        float* __restrict rArr = re.data();
+        float* __restrict mArr = im.data();
+        const float* __restrict cArr = stepCos.data();
+        const float* __restrict sArr = stepSin.data();
+        float* __restrict a1Arr = amp1.data();
+        float* __restrict a2Arr = amp2.data();
+        const float* __restrict d1Arr = dec1.data();
+        const float* __restrict d2Arr = dec2.data();
+
+        for (int i = 0; i < n; ++i)
         {
-            const auto k = static_cast<std::size_t>(i);
-            const float aSum = amp1[k] + amp2[k];
-            if (aSum < 1e-6f)
-                continue;
-            live = i + 1;
-            const float r = re[k];
-            const float m = im[k];
-            float nr = r * stepCos[k] - m * stepSin[k];
-            float nm = r * stepSin[k] + m * stepCos[k];
-            if (renorm)
-            {
-                const float magSq = nr * nr + nm * nm;
-                if (magSq > 1e-8f)
-                {
-                    const float inv = 0.5f * (3.0f - magSq);
-                    nr *= inv;
-                    nm *= inv;
-                }
-            }
-            re[k] = nr;
-            im[k] = nm;
-            amp1[k] *= dec1[k];
-            amp2[k] *= dec2[k];
-            sum += nm * aSum;
+            const float r = rArr[i];
+            const float m = mArr[i];
+            const float nr = r * cArr[i] - m * sArr[i];
+            const float nm = r * sArr[i] + m * cArr[i];
+            rArr[i] = nr;
+            mArr[i] = nm;
+            const float a1 = a1Arr[i];
+            const float a2 = a2Arr[i];
+            sum += nm * (a1 + a2);
+            a1Arr[i] = a1 * d1Arr[i];
+            a2Arr[i] = a2 * d2Arr[i];
         }
-        count = live;
         return sum;
     }
 };
@@ -438,6 +518,8 @@ struct MelodicVoice
     SynthModel model { SynthModel::fletcherPiano };
     float velocity { 0.8f };
     float pan { 0.0f };
+    float panGainL { 0.70710678f };
+    float panGainR { 0.70710678f };
     float basePitch { 60.0f };
     float currentPitch { 60.0f };
     float targetPitch { 60.0f };
@@ -475,6 +557,8 @@ struct MelodicVoice
     int wgLineSize { 0 };
     int wgMask { 0 };
     int wgCursor { 0 };
+    int wgIntDelay { 4 };
+    float wgEta { 0.0f };
     float wgLpV { 0.0f };
     float wgLpH { 0.0f };
     float apV_x1 { 0.0f }, apV_y1 { 0.0f };
@@ -482,6 +566,20 @@ struct MelodicVoice
     float wgDamp { 0.994f };
 
     std::uint32_t rng { 0x12345678u };
+
+    void updateWaveguideTuning(float fs) noexcept
+    {
+        const float exactDelay = clampf(fs / cachedHz - 0.5f, 2.5f, static_cast<float>(wgMask - 4));
+        int intDelay = static_cast<int>(std::floor(exactDelay));
+        float frac = exactDelay - static_cast<float>(intDelay);
+        if (frac < 0.5f)
+        {
+            --intDelay;
+            frac += 1.0f;
+        }
+        wgIntDelay = intDelay;
+        wgEta = (1.0f - frac) / (1.0f + frac);
+    }
 
     void clearState() noexcept
     {
@@ -528,17 +626,33 @@ struct DrumVoice
     float chokeGain { 1.0f };
     float velocity { 0.8f };
     float pan { 0.0f };
+    float panGainL { 0.70710678f };
+    float panGainR { 0.70710678f };
     float ageSec { 0.0f };
     float maxDurationSec { 1.0f };
+    float tailFadeStartSec { 0.985f };
+    float onsetRamp { 0.0f };
+    float wireRamp { 0.0f };
+    int silentFrames { 0 };
     DrumKitStyle style { DrumKitStyle::acoustic };
 
+    // 4 ms stereo de-click steal tail
+    float stealFadeL { 0.0f };
+    float stealFadeR { 0.0f };
+    float stealStep { 0.0f };
+    float lastSampleL { 0.0f };
+    float lastSampleR { 0.0f };
+
     // Bessel / modal / B20 bronze state
+    int besselActiveModes { 0 };
     std::array<float, besselModes> bPhase {};
     std::array<float, besselModes> bAmp {};
     std::array<float, besselModes> bDec {};
     float baseFreq { 100.0f };
     float pitchDropSt { 0.0f };
     float pitchDropRate { 25.0f };
+    float pitchDropEnv { 0.0f };
+    float pitchDropDec { 1.0f };
     float wireDelaySec { 0.0f };
     float wireEnv { 0.0f };
     float noiseEnv { 0.0f };
@@ -550,14 +664,14 @@ struct DrumVoice
     float dec2 { 0.99f };
 
     // 22-partial B20 bronze cymbal bank
+    bool isMetal { false };
     int metalCount { 0 };
-    std::array<float, cymbalPartials> mRe {};
-    std::array<float, cymbalPartials> mIm {};
-    std::array<float, cymbalPartials> mCos {};
-    std::array<float, cymbalPartials> mSin {};
-    std::array<float, cymbalPartials> mAmp {};
-    std::array<float, cymbalPartials> mDec {};
-    int renormCounter { 0 };
+    alignas(32) std::array<float, cymbalPartials> mRe {};
+    alignas(32) std::array<float, cymbalPartials> mIm {};
+    alignas(32) std::array<float, cymbalPartials> mCos {};
+    alignas(32) std::array<float, cymbalPartials> mSin {};
+    alignas(32) std::array<float, cymbalPartials> mAmp {};
+    alignas(32) std::array<float, cymbalPartials> mDec {};
 
     SvfFilter svf1;
     SvfFilter svf2;
@@ -569,15 +683,38 @@ struct DrumVoice
         choking = false;
         chokeGain = 1.0f;
         ageSec = 0.0f;
+        maxDurationSec = 1.0f;
+        tailFadeStartSec = 0.985f;
+        onsetRamp = 0.0f;
+        wireRamp = 0.0f;
+        silentFrames = 0;
+        stealFadeL = stealFadeR = 0.0f;
+        lastSampleL = lastSampleR = 0.0f;
+        besselActiveModes = 0;
+        isMetal = false;
         metalCount = 0;
+        baseFreq = 100.0f;
+        pitchDropSt = 0.0f;
+        pitchDropRate = 25.0f;
+        pitchDropEnv = 0.0f;
+        pitchDropDec = 1.0f;
+        wireDelaySec = 0.0f;
+        wireEnv = 0.0f;
+        noiseEnv = 0.0f;
+        bodyPhase = 0.0f;
+        bodyPhase2 = 0.0f;
+        env1 = 0.0f;
+        env2 = 0.0f;
+        dec1 = 0.99f;
+        dec2 = 0.99f;
         bPhase.fill(0.0f);
         bAmp.fill(0.0f);
+        bDec.fill(0.99f);
         mRe.fill(0.0f);
         mIm.fill(0.0f);
         mAmp.fill(0.0f);
         svf1.reset();
         svf2.reset();
-        renormCounter = 0;
     }
 };
 
@@ -673,6 +810,8 @@ struct Engine::State
     float chokeDecayCoeff { 0.99f };
     float xover90Alpha { 0.01f };
     float stealDecayCoeff { 0.98f };
+    float brassScoopDec { 0.999f };
+    float drumOnsetStep { 0.04f };
     int drumBusTailFrames { 0 };
 
     Effects effects;
@@ -682,6 +821,7 @@ struct Engine::State
     std::array<MelodicVoice, maxMelodicVoices> melodic;
     std::array<DrumVoice, maxDrumVoices> drums;
     Sub808Voice sub808;
+    std::array<std::uint16_t, maxNoteEventsPerBlock> noteOrder {};
 
     // Single contiguous waveguide arena (32 voices x 2 polarizations)
     std::vector<float> wgPool;
@@ -696,6 +836,8 @@ struct Engine::State
         chokeDecayCoeff = std::exp(-4.5f * dt / 0.014f);
         xover90Alpha = poleAlpha(90.0f, fs);
         stealDecayCoeff = std::exp(-5.0f / std::max(1.0f, 0.004f * fs));
+        brassScoopDec = std::exp(-dt / 0.025f);
+        drumOnsetStep = dt / 0.0005f;
         sub808.fmEnvDec = std::exp(-2.2f * dt);
         chunkCap = std::clamp(maxBlockSize, 64, 1024);
 
@@ -748,13 +890,13 @@ struct Engine::State
 
     bool anyActiveVoice() const noexcept
     {
-        if (sub808.active || sub808.cutTail > 1e-5f)
+        if (sub808.active || std::abs(sub808.cutTail) > 1e-5f)
             return true;
         for (const auto& v : melodic)
             if (v.active || std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f)
                 return true;
         for (const auto& d : drums)
-            if (d.active)
+            if (d.active || std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f)
                 return true;
         return false;
     }
@@ -810,7 +952,7 @@ struct Engine::State
     DrumVoice& allocateDrumVoice() noexcept
     {
         for (auto& d : drums)
-            if (!d.active)
+            if (!d.active && std::abs(d.stealFadeL) <= 1e-5f && std::abs(d.stealFadeR) <= 1e-5f)
                 return d;
 
         DrumVoice* candidate = &drums[0];
@@ -821,6 +963,11 @@ struct Engine::State
             else if (!candidate->choking && d.birthOrder < candidate->birthOrder)
                 candidate = &d;
         }
+
+        // 4 ms stereo de-click fade from previous output sample
+        candidate->stealFadeL = candidate->lastSampleL;
+        candidate->stealFadeR = candidate->lastSampleR;
+        candidate->stealStep = stealDecayCoeff;
         return *candidate;
     }
 
@@ -848,6 +995,8 @@ struct Engine::State
                 lastMelodicPitch = notePitch;
                 return;
             }
+            if (ev.velocity <= 0.0f)
+                return;
         }
 
         auto& v = allocateMelodicVoice();
@@ -870,6 +1019,8 @@ struct Engine::State
         v.model = prog.model;
         v.velocity = clampf(ev.velocity, 0.01f, 1.0f);
         v.pan = clampf(ev.pan, -1.0f, 1.0f);
+        v.panGainL = panLeftGain(v.pan);
+        v.panGainR = panRightGain(v.pan);
         v.modX = clampf(ev.modX, 0.0f, 1.0f);
         v.modY = clampf(ev.modY, 0.0f, 1.0f);
         v.basePitch = notePitch;
@@ -909,6 +1060,12 @@ struct Engine::State
                 const int pCount = std::min(maxPartials, std::max(1, static_cast<int>(0.42f * fs / f0)));
                 const float detuneCents = (v.program == 4) ? (3.5f + 6.0f * macro2) : (0.6f + 1.8f * macro2);
                 const float detuneRatio = std::exp2(detuneCents / 1200.0f);
+                const float rollExp = -(1.15f + 1.35f * (1.0f - hammerHardness));
+                const float velScale = 0.28f + 0.72f * v.velocity;
+                const float pitchDecayScale = std::pow(261.63f / std::max(55.0f, f0), 0.55f);
+                const float decayBase = 0.65f * pitchDecayScale * (0.5f + patch.macros[5]);
+                const bool isEp = (v.program == 5 || v.program == 6);
+                const bool isBrightPiano = (v.program == 2);
 
                 for (int n = 1; n <= pCount; ++n)
                 {
@@ -917,19 +1074,23 @@ struct Engine::State
                     if (fn >= 0.43f * fs)
                         break;
 
-                    const float roll = std::pow(nf, -(1.15f + 1.35f * (1.0f - hammerHardness)));
-                    const float epTilt = (v.program == 5 || v.program == 6) ? (n <= 4 ? 1.25f : 0.45f) : 1.0f;
-                    const float brightTilt = (v.program == 2) ? (1.0f + 0.08f * nf) : 1.0f;
-                    const float amp = (roll * epTilt * brightTilt) * (0.28f + 0.72f * v.velocity);
+                    const float roll = (n == 1) ? 1.0f : std::exp(rollExp * logPartialIndex[static_cast<std::size_t>(n - 1)]);
+                    const float epTilt = isEp ? (n <= 4 ? 1.25f : 0.45f) : 1.0f;
+                    const float brightTilt = isBrightPiano ? (1.0f + 0.08f * nf) : 1.0f;
+                    const float amp = (roll * epTilt * brightTilt) * velScale;
 
                     // Weinreich dual-decay: fast Prompt + ~3.8x slower Aftersound
-                    const float pitchDecayScale = std::pow(261.63f / std::max(55.0f, f0), 0.55f);
-                    const float promptSec = clampf((0.65f / (1.0f + 0.22f * nf)) * pitchDecayScale * (0.5f + patch.macros[5]), 0.08f, 4.0f);
+                    const float promptSec = clampf(decayBase / (1.0f + 0.22f * nf), 0.08f, 4.0f);
                     const float afterSec = promptSec * 3.8f;
 
-                    const float phaseJitter = nextNoise(v.rng) * 0.25f;
+                    // Small-angle Taylor for phaseJitter in [-0.25, +0.25] rad (error < 1e-6, zero CRT cos/sin)
+                    const float pj = nextNoise(v.rng) * 0.25f;
+                    const float pj2 = pj * pj;
+                    const float re0 = 1.0f - 0.5f * pj2 + (1.0f / 24.0f) * pj2 * pj2;
+                    const float im0 = pj * (1.0f - (1.0f / 6.0f) * pj2);
                     const float unisonFactor = (n % 3 == 0 && v.program != 5) ? detuneRatio : 1.0f;
-                    v.partials.addMode(n - 1, fn * unisonFactor, amp * 0.72f, promptSec, amp * 0.28f, afterSec, phaseJitter, fs);
+                    v.partials.addModeRawPhase(n - 1, fn * unisonFactor, amp * 0.72f, promptSec,
+                                               amp * 0.28f, afterSec, re0, im0, fs);
                 }
                 v.keybedThumpLeft = 0.018f * fs;
                 v.keybedLenInv = 1.0f / std::max(1.0f, v.keybedThumpLeft);
@@ -980,7 +1141,9 @@ struct Engine::State
                          : (v.program == 33 || v.program == 34 || v.program == 35 || v.program == 36) ? 0.992f
                          : (v.program == 47 || v.program == 105) ? 0.9965f
                          : 0.9945f;
-                configureBodyBands(v.bodyBands, 41, fs);
+                // Only bodyBands[0] is used by waveguide rendering; avoid configuring 6 unused filters
+                v.bodyBands[0].setPeaking(278.0f, 6.0f, 4.2f, fs);
+                v.updateWaveguideTuning(fs);
                 break;
             }
             case SynthModel::helmholtzBowed:
@@ -1030,6 +1193,12 @@ struct Engine::State
                 }
                 break;
             }
+            case SynthModel::lipReedBrass:
+            {
+                v.auxState[0] = 1.0f; // 1-pole pitch-scoop envelope
+                v.oscPhase[0] = 0.0f;
+                break;
+            }
             default:
             {
                 for (std::size_t i = 0; i < v.oscPhase.size(); ++i)
@@ -1052,6 +1221,12 @@ struct Engine::State
                 v.sliding = false;
             }
             v.cachedHz = clampf(midiToHz(v.currentPitch), 18.0f, 0.42f * fs);
+            if (v.model == SynthModel::thiranWaveguide
+                || v.model == SynthModel::worldWaveguide
+                || v.model == SynthModel::waveguideBass)
+            {
+                v.updateWaveguideTuning(fs);
+            }
         }
 
         const float env = v.volEnv.next(patch.volEnv, dt, volDecCoeff, volRelCoeff);
@@ -1104,17 +1279,9 @@ struct Engine::State
                     break;
                 }
 
-                // Dual-polarization Thiran 1st-order all-pass fractional delay waveguide.
-                // Total loop delay = intDelay + frac (Thiran) + 0.50 (2-point linear-phase FIR loss).
-                const float exactDelay = clampf(fs / f0 - 0.5f, 2.5f, static_cast<float>(v.wgMask - 4));
-                int intDelay = static_cast<int>(std::floor(exactDelay));
-                float frac = exactDelay - static_cast<float>(intDelay);
-                if (frac < 0.5f)
-                {
-                    --intDelay;
-                    frac += 1.0f;
-                }
-                const float eta = (1.0f - frac) / (1.0f + frac);
+                // Dual-polarization Thiran 1st-order all-pass fractional delay waveguide (cached tuning when not sliding).
+                const int intDelay = v.wgIntDelay;
+                const float eta = v.wgEta;
 
                 const int rdIdx = (v.wgCursor - intDelay) & v.wgMask;
                 const float rawV = v.wgVData[rdIdx];
@@ -1286,10 +1453,11 @@ struct Engine::State
             }
             case SynthModel::lipReedBrass:
             {
-                // Micro pitch scoop + lip-reed harmonic bloom
-                const float scoop = 1.0f - 0.035f * std::exp(-v.ageSec / 0.025f);
+                // Micro pitch scoop (1-pole decay, zero per-sample exp) + lip-reed harmonic bloom
+                v.auxState[0] *= brassScoopDec;
+                const float scoop = 1.0f - 0.035f * v.auxState[0];
                 const float inc = f0 * scoop * dt;
-                v.oscPhase[0] = wrap01(v.oscPhase[0] + inc);
+                v.oscPhase[0] = advancePhase01(v.oscPhase[0], inc);
                 const float saw = 2.0f * v.oscPhase[0] - 1.0f - polyBlep(v.oscPhase[0], inc);
                 float lp = 0.0f, bp = 0.0f, hp = 0.0f;
                 const float cut = clampf(f0 * (1.6f + 6.5f * v.velocity * (0.25f + 0.75f * fenv) * (0.4f + 0.8f * m1)), 180.0f, 12000.0f);
@@ -1300,9 +1468,10 @@ struct Engine::State
             case SynthModel::conicalReed:
             {
                 const float inc = f0 * dt;
-                v.oscPhase[0] = wrap01(v.oscPhase[0] + inc);
+                v.oscPhase[0] = advancePhase01(v.oscPhase[0], inc);
                 const float p = v.oscPhase[0];
-                const float sq = (p < 0.5f ? 1.0f : -1.0f) + polyBlep(p, inc) - polyBlep(wrap01(p + 0.5f), inc);
+                const float pHalf = (p < 0.5f) ? (p + 0.5f) : (p - 0.5f);
+                const float sq = (p < 0.5f ? 1.0f : -1.0f) + polyBlep(p, inc) - polyBlep(pHalf, inc);
                 const float saw = 2.0f * p - 1.0f - polyBlep(p, inc);
                 // Clarinet (GM 72) is odd-harmonic cylindrical bore; Sax/Oboe conical
                 const float raw = (v.program == 72) ? sq : (0.55f * saw + 0.45f * sq);
@@ -1489,9 +1658,15 @@ struct Engine::State
         }
 
         auto& d = allocateDrumVoice();
+        const float carriedStealL = d.stealFadeL;
+        const float carriedStealR = d.stealFadeR;
+        const float carriedStep = d.stealStep;
         const auto savedRng = d.rng;
         d.clearState();
         d.rng = savedRng;
+        d.stealFadeL = carriedStealL;
+        d.stealFadeR = carriedStealR;
+        d.stealStep = carriedStep > 0.0f ? carriedStep : stealDecayCoeff;
 
         d.active = true;
         d.id = ev.id;
@@ -1503,6 +1678,8 @@ struct Engine::State
 
         const float defaultPan = info ? info->defaultPan : 0.0f;
         d.pan = clampf((ev.pan != 0.0f ? ev.pan : defaultPan) * patch.drum.overheadWidth, -1.0f, 1.0f);
+        d.panGainL = panLeftGain(d.pan);
+        d.panGainR = panRightGain(d.pan);
 
         const float pitchMult = std::exp2(patch.drum.kitPitchSemi / 12.0f);
         const float decScale = clampf(patch.drum.kitDecayScale, 0.25f, 3.0f);
@@ -1515,9 +1692,12 @@ struct Engine::State
             d.baseFreq = f0 * pitchMult;
             d.pitchDropSt = dropSt;
             d.pitchDropRate = dropRate;
+            d.pitchDropEnv = (dropSt > 0.001f) ? 1.0f : 0.0f;
+            d.pitchDropDec = std::exp(-dropRate * dt);
             d.wireDelaySec = wireLagSec;
             d.noiseEnv = noiseAmt * styleBright;
             d.dec2 = std::exp(-1.0f / std::max(0.01f, baseDec * 0.65f * decScale) * dt);
+            d.besselActiveModes = besselModes;
             for (std::size_t i = 0; i < besselModes; ++i)
             {
                 d.bAmp[i] = (i == 0 ? 1.0f : (0.55f / static_cast<float>(i + 1)));
@@ -1531,18 +1711,21 @@ struct Engine::State
             d.noiseEnv = noiseAmt;
             d.env1 = 1.0f;
             d.dec1 = std::exp(-1.0f / std::max(0.015f, decaySec * decScale) * dt);
+            d.isMetal = true;
             d.metalCount = cymbalPartials;
             for (int i = 0; i < cymbalPartials; ++i)
             {
-                const float f = clampf(baseHz * b20Ratios[static_cast<std::size_t>(i)] * pitchMult, 200.0f, 0.43f * fs);
+                const auto k = static_cast<std::size_t>(i);
+                const float f = clampf(baseHz * b20Ratios[k] * pitchMult, 200.0f, 0.43f * fs);
                 const float w = tau * f * dt;
-                d.mCos[static_cast<std::size_t>(i)] = std::cos(w);
-                d.mSin[static_cast<std::size_t>(i)] = std::sin(w);
-                const float ph = nextNoise(d.rng) * pi;
-                d.mRe[static_cast<std::size_t>(i)] = std::cos(ph);
-                d.mIm[static_cast<std::size_t>(i)] = std::sin(ph);
-                d.mAmp[static_cast<std::size_t>(i)] = 0.08f + 0.04f * (1.0f - static_cast<float>(i) / 22.0f);
-                d.mDec[static_cast<std::size_t>(i)] = std::exp(-1.0f / std::max(0.015f, decaySec * decScale / (1.0f + 0.05f * static_cast<float>(i))) * dt);
+                d.mCos[k] = std::cos(w);
+                d.mSin[k] = std::sin(w);
+                const float ph01 = 0.5f * (nextNoise(d.rng) + 1.0f);
+                const float phCos = ph01 + 0.25f;
+                d.mRe[k] = fastSinUnit(phCos >= 1.0f ? phCos - 1.0f : phCos);
+                d.mIm[k] = fastSinUnit(ph01);
+                d.mAmp[k] = 0.08f + 0.04f * (1.0f - static_cast<float>(i) / 22.0f);
+                d.mDec[k] = std::exp(-1.0f / std::max(0.015f, decaySec * decScale / (1.0f + 0.05f * static_cast<float>(i))) * dt);
             }
             d.maxDurationSec = decaySec * decScale * 4.2f + 0.08f;
         };
@@ -1599,72 +1782,25 @@ struct Engine::State
             case 81: setupB20Cymbal(1680.0f, 0.72f, 0.05f); break; // Open Triangle
             default: setupBessel(150.0f, 10.0f, 25.0f, 0.22f, 0.0f, 0.2f); break;
         }
+        d.tailFadeStartSec = std::max(0.005f, d.maxDurationSec - 0.015f);
     }
 
-    float renderDrumSample(DrumVoice& d) noexcept
+    float renderSpecialDrumSample(DrumVoice& d) noexcept
     {
-        if (d.choking)
-        {
-            d.chokeGain *= chokeDecayCoeff; // 14 ms exponential choke fade
-            if (d.chokeGain < 0.0005f)
-            {
-                d.active = false;
-                return 0.0f;
-            }
-        }
-
-        d.ageSec += dt;
-        if (d.ageSec >= d.maxDurationSec)
-        {
-            d.active = false;
-            return 0.0f;
-        }
-
         float sig = 0.0f;
-
-        if (d.metalCount > 0)
-        {
-            // 22-partial B20 bronze cymbal bank
-            float metallic = 0.0f;
-            const bool renorm = ((++d.renormCounter & 127) == 0);
-            for (int i = 0; i < d.metalCount; ++i)
-            {
-                const auto k = static_cast<std::size_t>(i);
-                const float r = d.mRe[k];
-                const float m = d.mIm[k];
-                float nr = r * d.mCos[k] - m * d.mSin[k];
-                float nm = r * d.mSin[k] + m * d.mCos[k];
-                if (renorm)
-                {
-                    const float magSq = nr * nr + nm * nm;
-                    if (magSq > 1e-8f)
-                    {
-                        const float inv = 0.5f * (3.0f - magSq);
-                        nr *= inv;
-                        nm *= inv;
-                    }
-                }
-                d.mRe[k] = nr;
-                d.mIm[k] = nm;
-                d.mAmp[k] *= d.mDec[k];
-                metallic += nm * d.mAmp[k];
-            }
-            d.env1 *= d.dec1;
-            const float n = nextNoise(d.rng);
-            float lp = 0.0f, bp = 0.0f, hp = 0.0f;
-            d.svf1.process(n, 6400.0f, 0.9f, fs, lp, bp, hp);
-            sig = metallic * 0.42f + hp * d.noiseEnv * d.env1 * 0.55f;
-        }
-        else if (d.note == 39) // Hand Clap (5-flam staggered palm bursts)
+        if (d.note == 39) // Hand Clap (5-flam staggered palm bursts)
         {
             d.env1 *= d.dec1;
             float flam = 0.0f;
-            constexpr std::array<float, 5> offsets { 0.0f, 0.011f, 0.022f, 0.032f, 0.044f };
-            for (float off : offsets)
+            if (d.ageSec < 0.060f)
             {
-                const float rel = d.ageSec - off;
-                if (rel >= 0.0f && rel < 0.015f)
-                    flam += std::exp(-rel / 0.0045f);
+                constexpr std::array<float, 5> offsets { 0.0f, 0.011f, 0.022f, 0.032f, 0.044f };
+                for (float off : offsets)
+                {
+                    const float rel = d.ageSec - off;
+                    if (rel >= 0.0f && rel < 0.015f)
+                        flam += std::exp(-rel / 0.0045f);
+                }
             }
             float lp = 0.0f, bp = 0.0f, hp = 0.0f;
             d.svf1.process(nextNoise(d.rng), 1450.0f, 1.8f, fs, lp, bp, hp);
@@ -1673,7 +1809,7 @@ struct Engine::State
         else if (d.note == 54 || d.note == 69 || d.note == 70) // Tambourine / Cabasa / Maracas
         {
             d.env1 *= d.dec1;
-            const float grain = 0.5f + 0.5f * std::abs(std::sin(tau * (d.note == 69 ? 48.0f : 34.0f) * d.ageSec));
+            const float grain = 0.5f + 0.5f * std::abs(fastSin01((d.note == 69 ? 48.0f : 34.0f) * d.ageSec));
             float lp = 0.0f, bp = 0.0f, hp = 0.0f;
             d.svf1.process(nextNoise(d.rng), (d.note == 54 ? 7200.0f : 5400.0f), 1.4f, fs, lp, bp, hp);
             sig = hp * d.env1 * grain * 0.85f;
@@ -1683,8 +1819,8 @@ struct Engine::State
             d.env1 *= d.dec1;
             const float f1 = d.baseFreq;
             const float f2 = d.baseFreq * (d.note == 56 ? 1.49f : 1.38f);
-            d.bodyPhase = wrap01(d.bodyPhase + f1 * dt);
-            d.bodyPhase2 = wrap01(d.bodyPhase2 + f2 * dt);
+            d.bodyPhase = advancePhase01(d.bodyPhase, f1 * dt);
+            d.bodyPhase2 = advancePhase01(d.bodyPhase2, f2 * dt);
             const float s = (d.bodyPhase < 0.5f ? 0.6f : -0.6f) + (d.bodyPhase2 < 0.5f ? 0.6f : -0.6f);
             float lp = 0.0f, bp = 0.0f, hp = 0.0f;
             d.svf1.process(s, d.baseFreq * 1.3f, 2.2f, fs, lp, bp, hp);
@@ -1693,7 +1829,7 @@ struct Engine::State
         else if (d.note == 58) // Vibraslap
         {
             d.env1 *= d.dec1;
-            const float rattle = 0.35f + 0.65f * std::abs(std::sin(tau * 28.0f * d.ageSec));
+            const float rattle = 0.35f + 0.65f * std::abs(fastSin01(28.0f * d.ageSec));
             float lp = 0.0f, bp = 0.0f, hp = 0.0f;
             d.svf1.process(nextNoise(d.rng), 1950.0f, 3.0f, fs, lp, bp, hp);
             sig = bp * d.env1 * rattle * 1.1f;
@@ -1701,14 +1837,14 @@ struct Engine::State
         else if (d.note == 71 || d.note == 72) // Pea Whistle FM (CH2)
         {
             d.env1 *= d.dec1;
-            const float mod = std::sin(tau * 38.0f * d.ageSec) * 0.42f;
-            d.bodyPhase = wrap01(d.bodyPhase + d.baseFreq * dt);
-            sig = (std::sin(tau * d.bodyPhase + mod) * 0.62f + nextNoise(d.rng) * 0.08f) * d.env1;
+            const float mod = fastSin01(38.0f * d.ageSec) * (0.42f / tau);
+            d.bodyPhase = advancePhase01(d.bodyPhase, d.baseFreq * dt);
+            sig = (fastSin01(d.bodyPhase + mod) * 0.62f + nextNoise(d.rng) * 0.08f) * d.env1;
         }
         else if (d.note == 73 || d.note == 74) // Guiro (CH3)
         {
             d.env1 *= d.dec1;
-            const float scrape = std::sin(tau * 42.0f * d.ageSec) > 0.2f ? 1.0f : 0.15f;
+            const float scrape = fastSin01(42.0f * d.ageSec) > 0.2f ? 1.0f : 0.15f;
             float lp = 0.0f, bp = 0.0f, hp = 0.0f;
             d.svf1.process(nextNoise(d.rng), 2850.0f, 3.5f, fs, lp, bp, hp);
             sig = bp * d.env1 * scrape * 1.1f;
@@ -1718,55 +1854,349 @@ struct Engine::State
             d.env1 *= d.dec1;
             for (std::size_t i = 0; i < woodbarRatios.size(); ++i)
             {
-                d.bPhase[i] = wrap01(d.bPhase[i] + d.baseFreq * woodbarRatios[i] * dt);
-                sig += std::sin(tau * d.bPhase[i]) * (0.55f / static_cast<float>(i + 1));
+                d.bPhase[i] = advancePhase01(d.bPhase[i], d.baseFreq * woodbarRatios[i] * dt);
+                sig += fastSinUnit(d.bPhase[i]) * (0.55f / static_cast<float>(i + 1));
             }
             sig *= d.env1;
         }
-        else if (d.note == 78 || d.note == 79) // Cuica friction drum (CH4)
+        else // Cuica friction drum (CH4: 78, 79)
         {
             d.env1 *= d.dec1;
             const float bend = (d.note == 78) ? 1.18f : (0.85f + 0.55f * (1.0f - d.env1));
-            d.bodyPhase = wrap01(d.bodyPhase + d.baseFreq * bend * dt);
-            sig = (std::sin(tau * d.bodyPhase) + 0.3f * std::sin(2.0f * tau * d.bodyPhase)) * d.env1 * 0.65f;
+            d.bodyPhase = advancePhase01(d.bodyPhase, d.baseFreq * bend * dt);
+            const float p2 = d.bodyPhase + d.bodyPhase;
+            sig = (fastSinUnit(d.bodyPhase) + 0.3f * fastSinUnit(p2 >= 1.0f ? p2 - 1.0f : p2)) * d.env1 * 0.65f;
         }
-        else
+        return sig;
+    }
+
+    void renderDrumVoiceChunk(DrumVoice& d, float* dstL, float* dstR, int frames) noexcept
+    {
+        const float gL = d.panGainL;
+        const float gR = d.panGainR;
+        const float velScale = d.velocity * 0.75f;
+        const float hardCeiling = d.maxDurationSec + 0.030f;
+
+        if (!d.active)
         {
-            // Bessel membrane modes {1.00, 1.59, 2.14, 2.30, 2.65} with pitch droop
-            const float instFreq = d.baseFreq * std::exp2((d.pitchDropSt * std::exp(-d.pitchDropRate * d.ageSec)) / 12.0f);
-            float body = 0.0f;
-            for (std::size_t i = 0; i < besselModes; ++i)
+            for (int i = 0; i < frames; ++i)
             {
-                d.bPhase[i] = wrap01(d.bPhase[i] + instFreq * besselRatios[i] * dt);
-                d.bAmp[i] *= d.bDec[i];
-                body += std::sin(tau * d.bPhase[i]) * d.bAmp[i];
+                if (std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f)
+                {
+                    dstL[i] += d.stealFadeL;
+                    dstR[i] += d.stealFadeR;
+                    d.lastSampleL = d.stealFadeL;
+                    d.lastSampleR = d.stealFadeR;
+                    d.stealFadeL *= d.stealStep;
+                    d.stealFadeR *= d.stealStep;
+                }
+                else
+                {
+                    d.stealFadeL = 0.0f;
+                    d.stealFadeR = 0.0f;
+                    d.lastSampleL = 0.0f;
+                    d.lastSampleR = 0.0f;
+                    break;
+                }
             }
-
-            // 3.5 ms delayed snare wire noise burst (or beater/stick click)
-            float noisePart = 0.0f;
-            if (d.noiseEnv > 0.001f && d.ageSec >= d.wireDelaySec)
-            {
-                const float n = nextNoise(d.rng);
-                float lp = 0.0f, bp = 0.0f, hp = 0.0f;
-                const float fc = (d.note == 38 || d.note == 40) ? 3400.0f : 1200.0f;
-                d.svf1.process(n, fc, 1.0f, fs, lp, bp, hp);
-                d.wireEnv = (d.ageSec - d.wireDelaySec < 0.005f) ? 1.0f : (d.wireEnv * d.dec2);
-                noisePart = ((d.note == 38 || d.note == 40) ? (0.5f * bp + 0.5f * hp) : lp) * d.noiseEnv * d.wireEnv * 0.72f;
-            }
-            sig = softTanh((body * 0.68f + noisePart) * (1.0f + 0.35f * d.velocity));
+            return;
         }
 
-        return sanitize(sig) * d.velocity * d.chokeGain * 0.75f;
+        const bool isCymbal = d.isMetal;
+        const bool isBessel = !isCymbal
+            && d.note != 39 && d.note != 54 && d.note != 56 && d.note != 58
+            && !(d.note >= 67 && d.note <= 79);
+
+        int pos = 0;
+        while (pos < frames)
+        {
+            const int slice = std::min(frames - pos, 256);
+
+            if (isCymbal && d.active)
+            {
+                // Prune dead partials and renormalize once per slice so the inner loop auto-vectorizes.
+                int k = 0;
+                while (k < d.metalCount)
+                {
+                    const auto idx = static_cast<std::size_t>(k);
+                    if (d.mAmp[idx] < 1e-5f)
+                    {
+                        --d.metalCount;
+                        if (k < d.metalCount)
+                        {
+                            const auto last = static_cast<std::size_t>(d.metalCount);
+                            d.mRe[idx] = d.mRe[last];
+                            d.mIm[idx] = d.mIm[last];
+                            d.mCos[idx] = d.mCos[last];
+                            d.mSin[idx] = d.mSin[last];
+                            d.mAmp[idx] = d.mAmp[last];
+                            d.mDec[idx] = d.mDec[last];
+                        }
+                        continue;
+                    }
+                    const float r = d.mRe[idx];
+                    const float m = d.mIm[idx];
+                    const float magSq = r * r + m * m;
+                    if (magSq > 1e-8f)
+                    {
+                        const float inv = 0.5f * (3.0f - magSq);
+                        d.mRe[idx] = r * inv;
+                        d.mIm[idx] = m * inv;
+                    }
+                    ++k;
+                }
+
+                const int mCount = d.metalCount;
+                float* __restrict rArr = d.mRe.data();
+                float* __restrict mArr = d.mIm.data();
+                const float* __restrict cArr = d.mCos.data();
+                const float* __restrict sArr = d.mSin.data();
+                float* __restrict aArr = d.mAmp.data();
+                const float* __restrict decArr = d.mDec.data();
+
+                for (int i = 0; i < slice; ++i)
+                {
+                    float s = 0.0f;
+                    if (d.active)
+                    {
+                        d.ageSec += dt;
+                        if (d.ageSec >= d.tailFadeStartSec)
+                            d.choking = true;
+                        if (d.choking)
+                        {
+                            d.chokeGain *= chokeDecayCoeff;
+                            if (d.chokeGain < 0.0005f)
+                                d.active = false;
+                        }
+                        if (d.active && d.ageSec >= hardCeiling)
+                            d.active = false;
+                    }
+
+                    if (d.active)
+                    {
+                        float metallic = 0.0f;
+                        for (int p = 0; p < mCount; ++p)
+                        {
+                            const float r = rArr[p];
+                            const float m = mArr[p];
+                            const float nr = r * cArr[p] - m * sArr[p];
+                            const float nm = r * sArr[p] + m * cArr[p];
+                            rArr[p] = nr;
+                            mArr[p] = nm;
+                            const float amp = aArr[p] * decArr[p];
+                            aArr[p] = amp;
+                            metallic += nm * amp;
+                        }
+                        d.env1 *= d.dec1;
+                        const float n = nextNoise(d.rng);
+                        float lp = 0.0f, bp = 0.0f, hp = 0.0f;
+                        d.svf1.process(n, 6400.0f, 0.9f, fs, lp, bp, hp);
+                        const float sig = metallic * 0.42f + hp * d.noiseEnv * d.env1 * 0.55f;
+                        if (d.onsetRamp < 1.0f)
+                            d.onsetRamp = std::min(1.0f, d.onsetRamp + drumOnsetStep);
+                        s = sanitize(sig) * velScale * d.chokeGain * d.onsetRamp;
+
+                        if (d.ageSec > 0.070f && std::abs(s) < 1.78e-4f)
+                        {
+                            if (++d.silentFrames >= 128)
+                                d.active = false;
+                        }
+                        else
+                        {
+                            d.silentFrames = 0;
+                        }
+                    }
+
+                    float l = s * gL;
+                    float r = s * gR;
+                    if (std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f)
+                    {
+                        l += d.stealFadeL;
+                        r += d.stealFadeR;
+                        d.stealFadeL *= d.stealStep;
+                        d.stealFadeR *= d.stealStep;
+                    }
+                    else
+                    {
+                        d.stealFadeL = 0.0f;
+                        d.stealFadeR = 0.0f;
+                    }
+                    dstL[pos + i] += l;
+                    dstR[pos + i] += r;
+                    d.lastSampleL = l;
+                    d.lastSampleR = r;
+                }
+            }
+            else if (isBessel && d.active)
+            {
+                // Prune dead trailing Bessel modes once per slice
+                while (d.besselActiveModes > 0 && d.bAmp[static_cast<std::size_t>(d.besselActiveModes - 1)] < 1e-5f)
+                    --d.besselActiveModes;
+                const int bModes = d.besselActiveModes;
+                const bool isSnare = (d.note == 38 || d.note == 40);
+                const float noiseFc = isSnare ? 3400.0f : 1200.0f;
+                const float drive = 1.0f + 0.35f * d.velocity;
+
+                for (int i = 0; i < slice; ++i)
+                {
+                    float s = 0.0f;
+                    if (d.active)
+                    {
+                        d.ageSec += dt;
+                        if (d.ageSec >= d.tailFadeStartSec)
+                            d.choking = true;
+                        if (d.choking)
+                        {
+                            d.chokeGain *= chokeDecayCoeff;
+                            if (d.chokeGain < 0.0005f)
+                                d.active = false;
+                        }
+                        if (d.active && d.ageSec >= hardCeiling)
+                            d.active = false;
+                    }
+
+                    if (d.active)
+                    {
+                        d.pitchDropEnv *= d.pitchDropDec;
+                        const float instFreq = (d.pitchDropEnv > 1e-4f)
+                            ? (d.baseFreq * fastExp2Pos(d.pitchDropSt * d.pitchDropEnv * (1.0f / 12.0f)))
+                            : d.baseFreq;
+                        const float instDt = instFreq * dt;
+
+                        float body = 0.0f;
+                        for (int m = 0; m < bModes; ++m)
+                        {
+                            const auto k = static_cast<std::size_t>(m);
+                            const float ph = advancePhase01(d.bPhase[k], instDt * besselRatios[k]);
+                            d.bPhase[k] = ph;
+                            const float amp = d.bAmp[k] * d.bDec[k];
+                            d.bAmp[k] = amp;
+                            body += fastSinUnit(ph) * amp;
+                        }
+
+                        // 3.5 ms delayed snare wire noise burst (with 0.5 ms onset ramp) or beater click
+                        float noisePart = 0.0f;
+                        if (d.noiseEnv > 0.001f && d.ageSec >= d.wireDelaySec)
+                        {
+                            const float n = nextNoise(d.rng);
+                            float lp = 0.0f, bp = 0.0f, hp = 0.0f;
+                            d.svf1.process(n, noiseFc, 1.0f, fs, lp, bp, hp);
+                            d.wireEnv = (d.ageSec - d.wireDelaySec < 0.005f) ? 1.0f : (d.wireEnv * d.dec2);
+                            if (d.wireRamp < 1.0f)
+                                d.wireRamp = std::min(1.0f, d.wireRamp + drumOnsetStep);
+                            noisePart = (isSnare ? (0.5f * bp + 0.5f * hp) : lp) * d.noiseEnv * d.wireEnv * d.wireRamp * 0.72f;
+                        }
+
+                        const float sig = softTanh((body * 0.68f + noisePart) * drive);
+                        if (d.onsetRamp < 1.0f)
+                            d.onsetRamp = std::min(1.0f, d.onsetRamp + drumOnsetStep);
+                        s = sanitize(sig) * velScale * d.chokeGain * d.onsetRamp;
+
+                        if (d.ageSec > 0.070f && std::abs(s) < 1.78e-4f)
+                        {
+                            if (++d.silentFrames >= 128)
+                                d.active = false;
+                        }
+                        else
+                        {
+                            d.silentFrames = 0;
+                        }
+                    }
+
+                    float l = s * gL;
+                    float r = s * gR;
+                    if (std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f)
+                    {
+                        l += d.stealFadeL;
+                        r += d.stealFadeR;
+                        d.stealFadeL *= d.stealStep;
+                        d.stealFadeR *= d.stealStep;
+                    }
+                    else
+                    {
+                        d.stealFadeL = 0.0f;
+                        d.stealFadeR = 0.0f;
+                    }
+                    dstL[pos + i] += l;
+                    dstR[pos + i] += r;
+                    d.lastSampleL = l;
+                    d.lastSampleR = r;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < slice; ++i)
+                {
+                    float s = 0.0f;
+                    if (d.active)
+                    {
+                        d.ageSec += dt;
+                        if (d.ageSec >= d.tailFadeStartSec)
+                            d.choking = true;
+                        if (d.choking)
+                        {
+                            d.chokeGain *= chokeDecayCoeff;
+                            if (d.chokeGain < 0.0005f)
+                                d.active = false;
+                        }
+                        if (d.active && d.ageSec >= hardCeiling)
+                            d.active = false;
+                    }
+
+                    if (d.active)
+                    {
+                        const float sig = renderSpecialDrumSample(d);
+                        if (d.onsetRamp < 1.0f)
+                            d.onsetRamp = std::min(1.0f, d.onsetRamp + drumOnsetStep);
+                        s = sanitize(sig) * velScale * d.chokeGain * d.onsetRamp;
+
+                        if (d.ageSec > 0.070f && std::abs(s) < 1.78e-4f)
+                        {
+                            if (++d.silentFrames >= 128)
+                                d.active = false;
+                        }
+                        else
+                        {
+                            d.silentFrames = 0;
+                        }
+                    }
+
+                    float l = s * gL;
+                    float r = s * gR;
+                    if (std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f)
+                    {
+                        l += d.stealFadeL;
+                        r += d.stealFadeR;
+                        d.stealFadeL *= d.stealStep;
+                        d.stealFadeR *= d.stealStep;
+                    }
+                    else
+                    {
+                        d.stealFadeL = 0.0f;
+                        d.stealFadeR = 0.0f;
+                    }
+                    dstL[pos + i] += l;
+                    dstR[pos + i] += r;
+                    d.lastSampleL = l;
+                    d.lastSampleR = r;
+                }
+            }
+
+            pos += slice;
+        }
     }
 
     void trigger808Note(const NoteEvent& ev, const Patch& patch) noexcept
     {
+        if (ev.isSlide && ev.velocity <= 0.0f && !sub808.active)
+            return;
+
         const auto& p = patch.sub808;
         const float notePitch = static_cast<float>(ev.pitch) + ev.finePitchSemi;
         const float nextHz = clampf(midiToHz(notePitch), 20.0f, 520.0f);
 
         const bool wasActive = sub808.active;
-        if (wasActive && p.monoCut4ms)
+        if (wasActive && p.monoCut4ms && !ev.isSlide)
         {
             sub808.cutTail = sub808.lastSample;
             sub808.cutDec = std::exp(-5.0f / std::max(1.0f, 0.004f * fs));
@@ -1778,7 +2208,8 @@ struct Engine::State
 
         sub808.active = true;
         sub808.id = ev.id;
-        sub808.velocity = clampf(ev.velocity, 0.05f, 1.0f);
+        if (ev.velocity > 0.0f)
+            sub808.velocity = clampf(ev.velocity, 0.05f, 1.0f);
         sub808.targetHz = nextHz;
         if (glide && prevHz > 18.0f)
         {
@@ -1839,17 +2270,17 @@ struct Engine::State
         sub808.ageSec += dt;
         sub808.currentHz += sub808.glideAlpha * (sub808.targetHz - sub808.currentHz);
         sub808.pitchEnv *= sub808.pitchEnvDec;
-        const float instHz = clampf(sub808.currentHz * std::exp2((p.pitchDropSt * sub808.pitchEnv) / 12.0f), 18.0f, 1600.0f);
+        const float instHz = clampf(sub808.currentHz * fastExp2Pos((p.pitchDropSt * sub808.pitchEnv) * (1.0f / 12.0f)), 18.0f, 1600.0f);
 
-        sub808.phase = wrap01(sub808.phase + instHz * dt);
-        sub808.modPhase = wrap01(sub808.modPhase + instHz * 2.0f * dt);
+        sub808.phase = advancePhase01(sub808.phase, instHz * dt);
+        sub808.modPhase = advancePhase01(sub808.modPhase, instHz * 2.0f * dt);
 
         sub808.fmEnv *= sub808.fmEnvDec;
         const float fm = p.fmGrit * 2.4f * std::sin(tau * sub808.modPhase) * sub808.fmEnv;
         const float osc = std::sin(tau * sub808.phase + fm);
 
         sub808.clickEnv *= sub808.clickDec;
-        const float click = p.click * sub808.clickEnv * (0.65f * nextNoise(sub808.rng) + 0.35f * std::sin(tau * sub808.phase * 7.0f));
+        const float click = p.click * sub808.clickEnv * (0.65f * nextNoise(sub808.rng) + 0.35f * fastSin01(sub808.phase * 7.0f));
 
         const float raw = osc + click;
 
@@ -1891,12 +2322,12 @@ struct Engine::State
 
     void handleNoteEvent(const NoteEvent& ev, const Patch& patch) noexcept
     {
-        if (ev.velocity > 0.0f)
+        if (ev.isSlide || ev.velocity > 0.0f)
         {
             switch (patch.mode)
             {
                 case PresetType::melodic: triggerMelodicNote(ev, patch); break;
-                case PresetType::drum:    triggerDrumNote(ev, patch); break;
+                case PresetType::drum:    if (ev.velocity > 0.0f) triggerDrumNote(ev, patch); break;
                 case PresetType::sub808:  trigger808Note(ev, patch); break;
             }
         }
@@ -1924,39 +2355,23 @@ struct Engine::State
         }
     }
 
-    void renderChunk(float* outL, float* outR, int frames, const Patch& patch) noexcept
+    void renderMelodicVoiceChunk(MelodicVoice& v, float* dstL, float* dstR, int frames,
+                                 const Patch& patch, float volDecCoeff, float volRelCoeff,
+                                 float fltDecCoeff, float fltRelCoeff) noexcept
     {
-        std::fill_n(melodicL.data(), frames, 0.0f);
-        std::fill_n(melodicR.data(), frames, 0.0f);
-        std::fill_n(drumL.data(), frames, 0.0f);
-        std::fill_n(drumR.data(), frames, 0.0f);
-        std::fill_n(subL.data(), frames, 0.0f);
-        std::fill_n(subR.data(), frames, 0.0f);
+        const float gL = v.panGainL;
+        const float gR = v.panGainR;
 
-        // Precompute AHDSR decay/release coefficients once per chunk (eliminates 64 exp()/sample)
-        const float volDecCoeff = 1.0f - std::exp(-4.6f * dt / std::max(0.03f, patch.volEnv.decaySec));
-        const float volRelCoeff = 1.0f - std::exp(-5.5f * dt / std::max(0.03f, patch.volEnv.releaseSec));
-        const float fltDecCoeff = 1.0f - std::exp(-4.6f * dt / std::max(0.03f, patch.fltEnv.decaySec));
-        const float fltRelCoeff = 1.0f - std::exp(-5.5f * dt / std::max(0.03f, patch.fltEnv.releaseSec));
-
-        int activeMel = 0;
-        for (auto& v : melodic)
+        if (!v.active)
         {
-            const bool hasSteal = std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f;
-            if (!v.active && !hasSteal)
-                continue;
-            ++activeMel;
-            const float gL = panLeftGain(v.pan);
-            const float gR = panRightGain(v.pan);
             for (int i = 0; i < frames; ++i)
             {
-                const float s = renderMelodicSample(v, patch, volDecCoeff, volRelCoeff, fltDecCoeff, fltRelCoeff);
-                float l = s * gL;
-                float r = s * gR;
                 if (std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f)
                 {
-                    l += v.stealFadeL;
-                    r += v.stealFadeR;
+                    dstL[i] += v.stealFadeL;
+                    dstR[i] += v.stealFadeR;
+                    v.lastSampleL = v.stealFadeL;
+                    v.lastSampleR = v.stealFadeR;
                     v.stealFadeL *= v.stealStep;
                     v.stealFadeR *= v.stealStep;
                 }
@@ -1964,62 +2379,268 @@ struct Engine::State
                 {
                     v.stealFadeL = 0.0f;
                     v.stealFadeR = 0.0f;
+                    v.lastSampleL = 0.0f;
+                    v.lastSampleR = 0.0f;
+                    break;
                 }
-                melodicL[static_cast<std::size_t>(i)] += l;
-                melodicR[static_cast<std::size_t>(i)] += r;
-                v.lastSampleL = l;
-                v.lastSampleR = r;
             }
+            return;
         }
 
-        int activeDrums = 0;
+        const bool usesModalBank = (v.model == SynthModel::fletcherPiano
+                                    || v.model == SynthModel::modalIdiophone
+                                    || v.model == SynthModel::tunedMembraneBar);
+
+        int pos = 0;
+        while (pos < frames)
+        {
+            const int slice = std::min(frames - pos, 256);
+            if (usesModalBank && v.active)
+                v.partials.prepareChunk();
+
+            if (v.model == SynthModel::fletcherPiano && !v.sliding)
+            {
+                const float velGain = v.velocity * 0.55f;
+                for (int i = 0; i < slice; ++i)
+                {
+                    float out = 0.0f;
+                    if (v.active)
+                    {
+                        const float env = v.volEnv.next(patch.volEnv, dt, volDecCoeff, volRelCoeff);
+                        v.ageSec += dt;
+                        if (v.volEnv.stage == AhdsrState::Stage::release)
+                            v.releaseAgeSec += dt;
+
+                        float sig = v.partials.step() * 0.36f;
+                        if (v.keybedThumpLeft > 0.0f)
+                        {
+                            v.keybedThumpPhase = advancePhase01(v.keybedThumpPhase, v.keybedFreq * dt);
+                            const float normPos = v.keybedThumpLeft * v.keybedLenInv;
+                            const float window = 0.5f * (1.0f - fastSin01(normPos + 0.25f));
+                            sig += 0.16f * v.velocity * window * fastSinUnit(v.keybedThumpPhase);
+                            v.keybedThumpLeft -= 1.0f;
+                        }
+
+                        out = sanitize(sig) * env * velGain;
+                        const bool hasSteal = std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f;
+                        if (!hasSteal && v.volEnv.stage == AhdsrState::Stage::release)
+                        {
+                            if (std::abs(out) < 1e-5f)
+                            {
+                                if (++v.silentFrames >= 256)
+                                    v.active = false;
+                            }
+                            else
+                            {
+                                v.silentFrames = 0;
+                            }
+                        }
+                        else if (v.partials.count == 0 && v.keybedThumpLeft <= 0.0f && !hasSteal)
+                        {
+                            v.active = false;
+                        }
+                        if (!v.volEnv.active() && !hasSteal)
+                            v.active = false;
+                    }
+
+                    float l = out * gL;
+                    float r = out * gR;
+                    if (std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f)
+                    {
+                        l += v.stealFadeL;
+                        r += v.stealFadeR;
+                        v.stealFadeL *= v.stealStep;
+                        v.stealFadeR *= v.stealStep;
+                    }
+                    else
+                    {
+                        v.stealFadeL = 0.0f;
+                        v.stealFadeR = 0.0f;
+                    }
+                    dstL[pos + i] += l;
+                    dstR[pos + i] += r;
+                    v.lastSampleL = l;
+                    v.lastSampleR = r;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < slice; ++i)
+                {
+                    const float s = v.active
+                        ? renderMelodicSample(v, patch, volDecCoeff, volRelCoeff, fltDecCoeff, fltRelCoeff)
+                        : 0.0f;
+                    float l = s * gL;
+                    float r = s * gR;
+                    if (std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f)
+                    {
+                        l += v.stealFadeL;
+                        r += v.stealFadeR;
+                        v.stealFadeL *= v.stealStep;
+                        v.stealFadeR *= v.stealStep;
+                    }
+                    else
+                    {
+                        v.stealFadeL = 0.0f;
+                        v.stealFadeR = 0.0f;
+                    }
+                    dstL[pos + i] += l;
+                    dstR[pos + i] += r;
+                    v.lastSampleL = l;
+                    v.lastSampleR = r;
+                }
+            }
+
+            pos += slice;
+        }
+    }
+
+    void renderVoicesSlice(int offset, int frames, int outerFrames, const Patch& patch,
+                           bool& touchedMel, bool& touchedDrum, bool& touchedSub,
+                           bool& ahdsrReady, float& volDecCoeff, float& volRelCoeff,
+                           float& fltDecCoeff, float& fltRelCoeff) noexcept
+    {
+        for (auto& v : melodic)
+        {
+            const bool hasSteal = std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f;
+            if (!v.active && !hasSteal)
+                continue;
+            if (!touchedMel)
+            {
+                std::fill_n(melodicL.data(), outerFrames, 0.0f);
+                std::fill_n(melodicR.data(), outerFrames, 0.0f);
+                touchedMel = true;
+            }
+            if (!ahdsrReady)
+            {
+                volDecCoeff = 1.0f - std::exp(-4.6f * dt / std::max(0.03f, patch.volEnv.decaySec));
+                volRelCoeff = 1.0f - std::exp(-5.5f * dt / std::max(0.03f, patch.volEnv.releaseSec));
+                fltDecCoeff = 1.0f - std::exp(-4.6f * dt / std::max(0.03f, patch.fltEnv.decaySec));
+                fltRelCoeff = 1.0f - std::exp(-5.5f * dt / std::max(0.03f, patch.fltEnv.releaseSec));
+                ahdsrReady = true;
+            }
+            renderMelodicVoiceChunk(v, melodicL.data() + offset, melodicR.data() + offset, frames,
+                                    patch, volDecCoeff, volRelCoeff, fltDecCoeff, fltRelCoeff);
+        }
+
         for (auto& d : drums)
         {
-            if (!d.active)
+            const bool hasSteal = std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f;
+            if (!d.active && !hasSteal)
                 continue;
-            ++activeDrums;
-            const float gL = panLeftGain(d.pan);
-            const float gR = panRightGain(d.pan);
-            for (int i = 0; i < frames; ++i)
+            if (!touchedDrum)
             {
-                const float s = renderDrumSample(d);
-                drumL[static_cast<std::size_t>(i)] += s * gL;
-                drumR[static_cast<std::size_t>(i)] += s * gR;
+                std::fill_n(drumL.data(), outerFrames, 0.0f);
+                std::fill_n(drumR.data(), outerFrames, 0.0f);
+                touchedDrum = true;
             }
-        }
-
-        if (activeDrums > 0 && patch.drum.roomMix > 0.001f)
-            drumBusTailFrames = static_cast<int>(0.5f * fs);
-        if (activeDrums > 0 || drumBusTailFrames > 0)
-        {
-            effects.processDrumBusBlock(drumL.data(), drumR.data(), frames, patch.drum);
-            if (activeDrums == 0)
-                drumBusTailFrames = std::max(0, drumBusTailFrames - frames);
+            renderDrumVoiceChunk(d, drumL.data() + offset, drumR.data() + offset, frames);
         }
 
         const bool subActive = sub808.active || std::abs(sub808.cutTail) > 1e-5f;
         if (subActive)
         {
+            if (!touchedSub)
+            {
+                std::fill_n(subL.data(), outerFrames, 0.0f);
+                std::fill_n(subR.data(), outerFrames, 0.0f);
+                touchedSub = true;
+            }
+            float* sL = subL.data() + offset;
+            float* sR = subR.data() + offset;
             for (int i = 0; i < frames; ++i)
             {
                 const float s = render808Sample(patch);
-                subL[static_cast<std::size_t>(i)] = s;
-                subR[static_cast<std::size_t>(i)] = s;
+                sL[i] = s;
+                sR[i] = s;
+            }
+        }
+    }
+
+    void finishOuterChunk(float* outL, float* outR, int frames, const Patch& patch,
+                          bool touchedMel, bool touchedDrum, bool touchedSub) noexcept
+    {
+        int activeMel = 0;
+        for (const auto& v : melodic)
+            if (v.active || std::abs(v.stealFadeL) > 1e-5f || std::abs(v.stealFadeR) > 1e-5f)
+                ++activeMel;
+
+        int activeDrums = 0;
+        for (const auto& d : drums)
+            if (d.active || std::abs(d.stealFadeL) > 1e-5f || std::abs(d.stealFadeR) > 1e-5f)
+                ++activeDrums;
+
+        // Drum room + tape glue bus runs ONCE per outer block (not per note sub-chunk)
+        const bool wantRoom = patch.drum.roomMix > 0.0005f;
+        const bool wantGlue = patch.drum.tapeGlue > 0.0005f;
+        if (touchedDrum && wantRoom)
+            drumBusTailFrames = static_cast<int>(0.85f * fs);
+        if (!wantRoom && drumBusTailFrames > 0)
+        {
+            drumBusTailFrames = 0;
+            effects.clearDrumRoom();
+        }
+        if ((touchedDrum && (wantRoom || wantGlue)) || drumBusTailFrames > 0)
+        {
+            if (!touchedDrum)
+            {
+                std::fill_n(drumL.data(), frames, 0.0f);
+                std::fill_n(drumR.data(), frames, 0.0f);
+                touchedDrum = true;
+            }
+            effects.processDrumBusBlock(drumL.data(), drumR.data(), frames, patch.drum);
+            if (activeDrums == 0 && drumBusTailFrames > 0)
+            {
+                drumBusTailFrames = std::max(0, drumBusTailFrames - frames);
+                if (drumBusTailFrames == 0 || (drumBusTailFrames < static_cast<int>(0.70f * fs) && effects.drumRoomEnergy() < 1e-5f))
+                {
+                    drumBusTailFrames = 0;
+                    effects.clearDrumRoom();
+                }
             }
         }
 
-        // Sum into output buffers (overwrite semantics per Engine.h)
-        for (int i = 0; i < frames; ++i)
+        // Sum only touched voice pools into output buffers (overwrite semantics per Engine.h)
+        const int touchedMask = (touchedMel ? 1 : 0) | (touchedDrum ? 2 : 0) | (touchedSub ? 4 : 0);
+        if (touchedMask == 0)
         {
-            const auto idx = static_cast<std::size_t>(i);
-            outL[i] = sanitize(melodicL[idx] + drumL[idx] + subL[idx]);
-            outR[i] = sanitize(melodicR[idx] + drumR[idx] + subR[idx]);
+            std::fill_n(outL, frames, 0.0f);
+            std::fill_n(outR, frames, 0.0f);
+        }
+        else if (touchedMask == 1)
+        {
+            std::copy_n(melodicL.data(), frames, outL);
+            std::copy_n(melodicR.data(), frames, outR);
+        }
+        else if (touchedMask == 2)
+        {
+            std::copy_n(drumL.data(), frames, outL);
+            std::copy_n(drumR.data(), frames, outR);
+        }
+        else if (touchedMask == 4)
+        {
+            std::copy_n(subL.data(), frames, outL);
+            std::copy_n(subR.data(), frames, outR);
+        }
+        else
+        {
+            for (int i = 0; i < frames; ++i)
+            {
+                const auto idx = static_cast<std::size_t>(i);
+                float l = 0.0f;
+                float r = 0.0f;
+                if (touchedMel) { l += melodicL[idx]; r += melodicR[idx]; }
+                if (touchedDrum) { l += drumL[idx]; r += drumR[idx]; }
+                if (touchedSub) { l += subL[idx]; r += subR[idx]; }
+                outL[i] = sanitize(l);
+                outR[i] = sanitize(r);
+            }
         }
 
-        // Master FX chain (GM 11k Cutout -> Sat -> Chorus -> Delay -> Hall -> Gain -> Soft Limiter)
+        // Master FX chain runs ONCE per outer block
         effects.processBlock(outL, outR, frames, patch);
 
-        // Scope ring buffer + lock-free telemetry
+        // Scope ring buffer + lock-free telemetry updated ONCE per outer block
         scopeRing.pushBlock(outL, outR, frames);
 
         float pkL = 0.0f;
@@ -2100,17 +2721,80 @@ void Engine::render(float* left, float* right, int frames, double bpm, const Pat
         return;
     }
 
-    std::size_t noteIdx = 0;
-    int pos = 0;
-    while (pos < frames)
+    const std::size_t noteCount = std::min(notes.size(), maxNoteEventsPerBlock);
+    bool useOrder = false;
+    if (noteCount > 1)
     {
-        while (noteIdx < notes.size() && notes[noteIdx].frame <= pos)
-            s.handleNoteEvent(notes[noteIdx++], patch);
+        int prevFrame = std::clamp(notes[0].frame, 0, frames - 1);
+        for (std::size_t i = 1; i < noteCount; ++i)
+        {
+            const int curFrame = std::clamp(notes[i].frame, 0, frames - 1);
+            if (curFrame < prevFrame)
+            {
+                useOrder = true;
+                break;
+            }
+            prevFrame = curFrame;
+        }
+        if (useOrder)
+        {
+            for (std::size_t i = 0; i < noteCount; ++i)
+                s.noteOrder[i] = static_cast<std::uint16_t>(i);
+            // Zero-allocation stable insertion sort by clamped frame
+            for (std::size_t i = 1; i < noteCount; ++i)
+            {
+                const std::uint16_t keyIdx = s.noteOrder[i];
+                const int keyFrame = std::clamp(notes[keyIdx].frame, 0, frames - 1);
+                std::size_t j = i;
+                while (j > 0 && std::clamp(notes[s.noteOrder[j - 1]].frame, 0, frames - 1) > keyFrame)
+                {
+                    s.noteOrder[j] = s.noteOrder[j - 1];
+                    --j;
+                }
+                s.noteOrder[j] = keyIdx;
+            }
+        }
+    }
 
-        const int nextEvent = (noteIdx < notes.size()) ? std::min(frames, notes[noteIdx].frame) : frames;
-        const int chunkFrames = std::min(nextEvent - pos, s.chunkCap);
-        s.renderChunk(left + pos, right + pos, chunkFrames, patch);
-        pos += chunkFrames;
+    auto noteAt = [&](std::size_t idx) noexcept -> const NoteEvent&
+    {
+        return notes[useOrder ? static_cast<std::size_t>(s.noteOrder[idx]) : idx];
+    };
+    auto noteFrameAt = [&](std::size_t idx) noexcept -> int
+    {
+        return std::clamp(noteAt(idx).frame, 0, frames - 1);
+    };
+
+    std::size_t noteIdx = 0;
+    int outerPos = 0;
+    while (outerPos < frames)
+    {
+        const int outerFrames = std::min(frames - outerPos, s.chunkCap);
+        const int outerEnd = outerPos + outerFrames;
+
+        bool touchedMel = false;
+        bool touchedDrum = false;
+        bool touchedSub = false;
+        bool ahdsrReady = false;
+        float volDecCoeff = 0.0f, volRelCoeff = 0.0f, fltDecCoeff = 0.0f, fltRelCoeff = 0.0f;
+
+        int subPos = outerPos;
+        while (subPos < outerEnd)
+        {
+            while (noteIdx < noteCount && noteFrameAt(noteIdx) <= subPos)
+                s.handleNoteEvent(noteAt(noteIdx++), patch);
+
+            const int nextEvent = (noteIdx < noteCount) ? std::min(outerEnd, noteFrameAt(noteIdx)) : outerEnd;
+            const int sliceFrames = nextEvent - subPos;
+            s.renderVoicesSlice(subPos - outerPos, sliceFrames, outerFrames, patch,
+                                touchedMel, touchedDrum, touchedSub,
+                                ahdsrReady, volDecCoeff, volRelCoeff, fltDecCoeff, fltRelCoeff);
+            subPos += sliceFrames;
+        }
+
+        s.finishOuterChunk(left + outerPos, right + outerPos, outerFrames, patch,
+                           touchedMel, touchedDrum, touchedSub);
+        outerPos += outerFrames;
     }
 }
 

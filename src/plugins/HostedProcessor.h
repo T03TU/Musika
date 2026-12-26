@@ -98,6 +98,8 @@ private:
     std::atomic<std::uint64_t> lastTweakedSeq { 0 };
     std::atomic<bool> applyingAutomation { false };
     juce::CriticalSection configuration;
+    std::atomic<int> nonVstState { 0 };
+    std::atomic<double> preparedRateAtomic { 0.0 };
     double preparedRate {};
     bool offlineInstance {};
     PositionInfo position;

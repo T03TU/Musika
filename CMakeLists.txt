@@ -253,6 +253,7 @@ add_executable(MusikaTests
     tests/AudioInputRecordingTests.cpp
     tests/ChannelSamplerTests.cpp
     tests/AutomationClipTests.cpp
+    tests/SampleProjectTests.cpp
     src/ui/HexionEditor.cpp
     src/ui/OctaformEditor.cpp
     src/ui/OctaformEditor.h
@@ -271,6 +272,10 @@ add_executable(MusikaTests
     src/ui/AudioMonitorComponent.cpp
     src/ui/TopRibbonComponent.cpp
     src/ui/FileSettingsPanel.cpp
+)
+
+target_compile_definitions(MusikaTests PRIVATE
+    MUSIKA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 target_link_libraries(MusikaTests PRIVATE

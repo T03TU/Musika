@@ -41,8 +41,10 @@ private:
     {
         std::vector<float> data;
         int write {};
+        int mask {};
         void prepare(int size);
         float read(double lag) const noexcept;
+        float readAt(int whole, float frac) const noexcept;
         void push(float sample) noexcept;
     };
 
@@ -69,5 +71,29 @@ private:
     juce::Reverb legacyReverb;
     std::array<float, 2> legacyFilter {};
     juce::AudioBuffer<float> legacyWet;
+
+    // Cached block-level coefficients (invalidated when parameters or sample rate change)
+    bool compCacheValid { false };
+    engine::EffectParameters cachedCompParams {};
+    float cachedCompAttack {}, cachedCompRelease {}, cachedCompMakeup { 1.0f }, cachedCompKneeStartLin {};
+
+    bool reverbCacheValid { false };
+    engine::EffectParameters cachedReverbParams {};
+    float cachedReverbTone {};
+    double cachedReverbPreDelay {};
+    std::array<double, 4> cachedReverbTargets {};
+    std::array<float, 4> cachedReverbFeedback {};
+
+    bool delayCacheValid { false };
+    engine::EffectParameters cachedDelayParams {};
+    double cachedDelayBpm {};
+    std::array<double, 2> cachedDelayTargets {};
+    float cachedDelayTone {};
+
+    bool filterCacheValid { false };
+    engine::EffectParameters cachedFilterParams {};
+    std::array<engine::Biquad, 3> cachedFilterTargets {};
+    float cachedFilterExtra {}, cachedFilterBoost { 1.0f }, cachedFilterDriveMix {};
+    bool filterConverged { false };
 };
 }
