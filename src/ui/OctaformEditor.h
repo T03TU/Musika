@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "PluginWindowFrame.h"
 #include "../engine/Pattern.h"
 #include "../octaform/Catalog.h"
 #include "../octaform/Effects.h"
@@ -49,6 +50,7 @@ public:
     void setChannelId(int id) noexcept { channelId = id; }
     int getChannelId() const noexcept { return channelId; }
     void setPatch(std::shared_ptr<const octaform::Patch> patch);
+    void applyTheme(const WorkspaceTheme& theme);
 
     // Programmatic view and preset helpers
     void setView(View view);
@@ -132,7 +134,10 @@ private:
     void advanceSub808Step(int step);
     void stepOctave(int delta);
     bool handleQwertyNoteKey(int keyCode, bool down);
+    void refreshThemeColours();
 
+    workspace::PluginColours colors { workspace::resolvePluginColours(workspace::palettes.front()) };
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
     std::unique_ptr<Look> look;
     std::shared_ptr<const octaform::Patch> published;
     octaform::Patch model;
@@ -311,10 +316,13 @@ private:
     std::size_t scopeValidCount { 0 };
 };
 
-class OctaformWindow final : public juce::DocumentWindow
+class OctaformWindow final : public PluginWindowFrame
 {
 public:
-    OctaformWindow(const juce::String& title, std::unique_ptr<OctaformEditor> content);
+    OctaformWindow(const juce::String& title,
+                   std::unique_ptr<OctaformEditor> content,
+                   PluginWindowHost* host = nullptr,
+                   const WorkspaceTheme* theme = nullptr);
     ~OctaformWindow() override;
 
     void closeButtonPressed() override;
@@ -323,5 +331,8 @@ public:
 
     OctaformEditor& editor();
     std::function<bool(const juce::KeyPress&)> onShortcut;
+
+protected:
+    void onThemeChanged(const WorkspaceTheme& theme) override;
 };
 } // namespace musika::ui

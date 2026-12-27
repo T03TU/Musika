@@ -13,27 +13,14 @@ using namespace octaform;
 
 namespace
 {
-const juce::Colour kBg           { 0xff0b0d11 };
-const juce::Colour kSurface      { 0xff12151c };
-const juce::Colour kElevated     { 0xff191d27 };
-const juce::Colour kElevatedHov  { 0xff212634 };
-const juce::Colour kBorder       { 0x18ffffff };
-const juce::Colour kBorderStrong { 0x29ffffff };
-const juce::Colour kInk          { 0xfff3f5f8 };
-const juce::Colour kTextSec      { 0xff9aa3b2 };
-const juce::Colour kTextMuted    { 0xff646e80 };
-const juce::Colour kAmber        { 0xfff59e0b };
-const juce::Colour kAmberSoft    { 0x24f59e0b };
-const juce::Colour kAmberBorder  { 0x6bf59e0b };
-const juce::Colour kCoral        { 0xfff87171 };
-const juce::Colour kCoralBorder  { 0x80f87171 };
-const juce::Colour kBlue         { 0xff38bdf8 };
-const juce::Colour kBlueSoft     { 0x2038bdf8 };
-const juce::Colour kBlueBorder   { 0x5938bdf8 };
-
 constexpr int kTopBarHeight = 56;
 constexpr int kPad = 14;
 constexpr int kGap = 8;
+
+juce::Colour subtleOverlay(const workspace::PluginColours& c, float alpha) noexcept
+{
+    return (c.isLight ? juce::Colours::black : juce::Colours::white).withAlpha(alpha);
+}
 
 juce::Font makeFont(float size, int style = juce::Font::plain)
 {
@@ -45,8 +32,8 @@ juce::Font makeMono(float size, int style = juce::Font::plain)
     return juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), size, style));
 }
 
-void drawCard(juce::Graphics& g, juce::Rectangle<int> r, float radius = 8.0f,
-              juce::Colour fill = kSurface, juce::Colour stroke = kBorder)
+void drawCard(juce::Graphics& g, juce::Rectangle<int> r, float radius,
+              juce::Colour fill, juce::Colour stroke)
 {
     if (r.isEmpty())
         return;
@@ -58,7 +45,7 @@ void drawCard(juce::Graphics& g, juce::Rectangle<int> r, float radius = 8.0f,
 }
 
 void styleLabel(juce::Label& lbl, const juce::String& text, float size,
-                juce::Colour col = kInk, int style = juce::Font::plain,
+                juce::Colour col, int style = juce::Font::plain,
                 juce::Justification just = juce::Justification::centredLeft,
                 bool mono = false)
 {
@@ -162,32 +149,41 @@ int qwertyOffsetForKey(int keyCode) noexcept
 } // namespace
 
 // ============================================================================
-// Custom Dark Studio LookAndFeel
+// Theme-Aware Studio LookAndFeel
 // ============================================================================
 class OctaformEditor::Look final : public juce::LookAndFeel_V4
 {
 public:
     Look()
     {
-        setColour(juce::ResizableWindow::backgroundColourId, kBg);
-        setColour(juce::PopupMenu::backgroundColourId, kSurface);
-        setColour(juce::PopupMenu::textColourId, kInk);
-        setColour(juce::PopupMenu::highlightedBackgroundColourId, kAmberSoft);
-        setColour(juce::PopupMenu::highlightedTextColourId, kAmber);
-        setColour(juce::ComboBox::backgroundColourId, kElevated);
-        setColour(juce::ComboBox::outlineColourId, kBorderStrong);
-        setColour(juce::ComboBox::textColourId, kInk);
-        setColour(juce::ComboBox::arrowColourId, kTextSec);
-        setColour(juce::TextEditor::backgroundColourId, kBg);
-        setColour(juce::TextEditor::textColourId, kInk);
-        setColour(juce::TextEditor::outlineColourId, kBorderStrong);
-        setColour(juce::TextEditor::focusedOutlineColourId, kAmberBorder);
-        setColour(juce::ListBox::backgroundColourId, kBg);
-        setColour(juce::ListBox::outlineColourId, kBorder);
-        setColour(juce::ScrollBar::thumbColourId, juce::Colour(0x389aa3b2));
-        setColour(juce::ToggleButton::textColourId, kTextSec);
-        setColour(juce::ToggleButton::tickColourId, kAmber);
-        setColour(juce::ToggleButton::tickDisabledColourId, kTextMuted);
+        applyColours(workspace::resolvePluginColours(workspace::palettes.front()),
+                     workspace::ThemeOverrides::defaultCornerRadius);
+    }
+
+    void applyColours(const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        cornerRadius = radius;
+
+        setColour(juce::ResizableWindow::backgroundColourId, c.bg);
+        setColour(juce::PopupMenu::backgroundColourId, c.surface);
+        setColour(juce::PopupMenu::textColourId, c.ink);
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, c.accentSoft);
+        setColour(juce::PopupMenu::highlightedTextColourId, c.accent);
+        setColour(juce::ComboBox::backgroundColourId, c.elevated);
+        setColour(juce::ComboBox::outlineColourId, c.borderStrong);
+        setColour(juce::ComboBox::textColourId, c.ink);
+        setColour(juce::ComboBox::arrowColourId, c.textSec);
+        setColour(juce::TextEditor::backgroundColourId, c.canvas);
+        setColour(juce::TextEditor::textColourId, c.ink);
+        setColour(juce::TextEditor::outlineColourId, c.borderStrong);
+        setColour(juce::TextEditor::focusedOutlineColourId, c.accentBorder);
+        setColour(juce::ListBox::backgroundColourId, c.bg);
+        setColour(juce::ListBox::outlineColourId, c.border);
+        setColour(juce::ScrollBar::thumbColourId, c.textSec.withAlpha(0.28f));
+        setColour(juce::ToggleButton::textColourId, c.textSec);
+        setColour(juce::ToggleButton::tickColourId, c.accent);
+        setColour(juce::ToggleButton::tickDisabledColourId, c.textMuted);
     }
 
     void drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&,
@@ -196,65 +192,70 @@ public:
         const auto role = b.getComponentID();
         const bool on = b.getToggleState();
         const auto r = b.getLocalBounds().toFloat().reduced(0.5f);
+        const float btnRadius = role == "step"
+            ? std::clamp(cornerRadius * 0.55f, 0.0f, 4.0f)
+            : std::clamp(cornerRadius * 0.85f, 0.0f, 8.0f);
 
-        juce::Colour fill = kElevated;
-        juce::Colour stroke = kBorderStrong;
+        juce::Colour fill = colors.elevated;
+        juce::Colour stroke = colors.borderStrong;
 
         if (role == "nav")
         {
-            fill = on ? kAmberSoft : (hovered ? juce::Colour(0x0dffffff) : juce::Colours::transparentBlack);
-            stroke = on ? kAmberBorder : juce::Colours::transparentBlack;
+            fill = on ? colors.accentSoft : (hovered ? subtleOverlay(colors, 0.055f) : juce::Colours::transparentBlack);
+            stroke = on ? colors.accentBorder : juce::Colours::transparentBlack;
         }
         else if (role == "primary")
         {
-            fill = pressed ? kAmber.darker(0.15f) : (hovered ? kAmber.brighter(0.1f) : kAmber);
-            stroke = kAmber;
+            fill = pressed ? colors.accent.darker(0.18f)
+                 : (hovered ? (colors.isLight ? colors.accent.darker(0.08f) : colors.accent.brighter(0.10f))
+                            : colors.accent);
+            stroke = colors.accent;
         }
         else if (role == "blue")
         {
-            fill = on ? kBlueSoft : (hovered ? kElevatedHov : kElevated);
-            stroke = on ? kBlueBorder : kBorderStrong;
+            fill = on ? colors.audioSoft : (hovered ? colors.elevatedHover : colors.elevated);
+            stroke = on ? colors.audioBorder : colors.borderStrong;
         }
         else if (role == "pill")
         {
-            fill = on ? kElevated : (hovered ? juce::Colour(0x0dffffff) : juce::Colours::transparentBlack);
-            stroke = on ? kAmberBorder : kBorder;
+            fill = on ? colors.elevated : (hovered ? subtleOverlay(colors, 0.055f) : juce::Colours::transparentBlack);
+            stroke = on ? colors.accentBorder : colors.border;
         }
         else if (role == "ghost")
         {
-            fill = hovered ? juce::Colour(0x0effffff) : juce::Colours::transparentBlack;
-            stroke = kBorder;
+            fill = hovered ? subtleOverlay(colors, 0.06f) : juce::Colours::transparentBlack;
+            stroke = colors.border;
         }
         else if (role == "pad")
         {
-            fill = pressed ? kAmberSoft : (on ? kAmberSoft : (hovered ? kElevatedHov : kElevated));
-            stroke = (pressed || on) ? kAmber : kBorderStrong;
+            fill = (pressed || on) ? colors.accentSoft : (hovered ? colors.elevatedHover : colors.elevated);
+            stroke = (pressed || on) ? colors.accent : colors.borderStrong;
         }
         else if (role == "step")
         {
-            fill = on ? kAmber : (hovered ? kElevatedHov : kBg);
-            stroke = on ? kAmber : kBorderStrong;
+            fill = on ? colors.accent : (hovered ? colors.elevatedHover : colors.bg);
+            stroke = on ? colors.accent : colors.borderStrong;
         }
         else if (on)
         {
-            fill = kAmberSoft;
-            stroke = kAmberBorder;
+            fill = colors.accentSoft;
+            stroke = colors.accentBorder;
         }
         else if (pressed)
         {
-            fill = kElevated.darker(0.15f);
+            fill = colors.elevated.darker(0.15f);
         }
         else if (hovered)
         {
-            fill = kElevatedHov;
+            fill = colors.elevatedHover;
         }
 
         g.setColour(fill.withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.45f));
-        g.fillRoundedRectangle(r, 5.0f);
+        g.fillRoundedRectangle(r, btnRadius);
         if (stroke.getAlpha() > 0)
         {
             g.setColour(stroke.withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.45f));
-            g.drawRoundedRectangle(r, 5.0f, 1.0f);
+            g.drawRoundedRectangle(r, btnRadius, 1.0f);
         }
     }
 
@@ -262,21 +263,21 @@ public:
     {
         const auto role = b.getComponentID();
         const bool on = b.getToggleState();
-        juce::Colour col = kInk;
+        juce::Colour col = colors.ink;
         if (role == "primary")
-            col = kBg;
+            col = colors.onAccent;
         else if (role == "step" && on)
-            col = kBg;
+            col = colors.onAccent;
         else if (role == "nav")
-            col = on ? kAmber : kTextSec;
+            col = on ? colors.accent : colors.textSec;
         else if (role == "blue")
-            col = on ? kBlue : kTextSec;
+            col = on ? colors.audio : colors.textSec;
         else if (role == "pill")
-            col = on ? kAmber : kTextSec;
+            col = on ? colors.accent : colors.textSec;
         else if (role == "ghost")
-            col = kTextSec;
+            col = colors.textSec;
         else if (on)
-            col = kAmber;
+            col = colors.accent;
 
         g.setColour(col.withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.45f));
         g.setFont(makeFont(role == "step" ? 10.0f : 12.0f,
@@ -290,7 +291,8 @@ public:
     {
         const bool isVert = (style == juce::Slider::LinearVertical || style == juce::Slider::LinearBarVertical);
         const auto fill = slider.isColourSpecified(juce::Slider::trackColourId)
-            ? slider.findColour(juce::Slider::trackColourId) : kAmber;
+            ? slider.findColour(juce::Slider::trackColourId) : colors.accent;
+        const auto trackBg = subtleOverlay(colors, colors.isLight ? 0.16f : 0.14f);
 
         if (isVert)
         {
@@ -300,11 +302,11 @@ public:
             const float bot = static_cast<float>(y + h - 6);
             const float pos = std::clamp(sliderPos, top, bot);
 
-            g.setColour(juce::Colour(0x22ffffff));
+            g.setColour(trackBg);
             g.fillRoundedRectangle(cx - trackW * 0.5f, top, trackW, std::max(1.0f, bot - top), 2.0f);
             g.setColour(fill);
             g.fillRoundedRectangle(cx - trackW * 0.5f, pos, trackW, std::max(0.0f, bot - pos), 2.0f);
-            g.setColour(kInk);
+            g.setColour(colors.isLight ? juce::Colours::white : colors.ink);
             g.fillEllipse(cx - 6.0f, pos - 6.0f, 12.0f, 12.0f);
             g.setColour(fill);
             g.drawEllipse(cx - 6.0f, pos - 6.0f, 12.0f, 12.0f, 1.5f);
@@ -317,11 +319,11 @@ public:
             const float right = static_cast<float>(x + w - 6);
             const float pos = std::clamp(sliderPos, left, right);
 
-            g.setColour(juce::Colour(0x22ffffff));
+            g.setColour(trackBg);
             g.fillRoundedRectangle(left, cy - trackH * 0.5f, std::max(1.0f, right - left), trackH, 2.0f);
             g.setColour(fill);
             g.fillRoundedRectangle(left, cy - trackH * 0.5f, std::max(0.0f, pos - left), trackH, 2.0f);
-            g.setColour(kInk);
+            g.setColour(colors.isLight ? juce::Colours::white : colors.ink);
             g.fillEllipse(pos - 6.0f, cy - 6.0f, 12.0f, 12.0f);
             g.setColour(fill);
             g.drawEllipse(pos - 6.0f, cy - 6.0f, 12.0f, 12.0f, 1.5f);
@@ -334,11 +336,11 @@ public:
         const auto r = tb.getLocalBounds().toFloat();
         const bool on = tb.getToggleState();
         const auto box = juce::Rectangle<float>(r.getX() + 2.0f, r.getCentreY() - 7.0f, 14.0f, 14.0f);
-        const auto accent = tb.getComponentID() == "blue" ? kBlue : kAmber;
+        const auto accent = tb.getComponentID() == "blue" ? colors.audio : colors.accent;
 
-        g.setColour(on ? accent.withAlpha(0.22f) : (hovered ? kElevatedHov : kBg));
+        g.setColour(on ? accent.withAlpha(0.22f) : (hovered ? colors.elevatedHover : colors.bg));
         g.fillRoundedRectangle(box, 3.0f);
-        g.setColour(on ? accent : kBorderStrong);
+        g.setColour(on ? accent : colors.borderStrong);
         g.drawRoundedRectangle(box, 3.0f, 1.2f);
         if (on)
         {
@@ -349,15 +351,76 @@ public:
             g.setColour(accent);
             g.strokePath(tick, juce::PathStrokeType(1.8f));
         }
-        g.setColour(on ? kInk : kTextSec);
+        g.setColour(on ? colors.ink : colors.textSec);
         g.setFont(makeFont(12.0f, on ? juce::Font::bold : juce::Font::plain));
         g.drawText(tb.getButtonText(),
                    tb.getLocalBounds().withTrimmedLeft(22),
                    juce::Justification::centredLeft, true);
     }
 
+    void drawComboBox(juce::Graphics& g, int width, int height, bool,
+                      int, int, int, int, juce::ComboBox& box) override
+    {
+        const auto r = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width),
+                                              static_cast<float>(height)).reduced(0.5f);
+        const float rad = std::clamp(cornerRadius * 0.85f, 0.0f, 8.0f);
+        g.setColour(box.findColour(juce::ComboBox::backgroundColourId));
+        g.fillRoundedRectangle(r, rad);
+        g.setColour(box.hasKeyboardFocus(true) ? colors.accentBorder
+                                               : box.findColour(juce::ComboBox::outlineColourId));
+        g.drawRoundedRectangle(r, rad, 1.0f);
+
+        const float ax = static_cast<float>(width) - 16.0f;
+        const float ay = static_cast<float>(height) * 0.5f;
+        juce::Path arrow;
+        arrow.startNewSubPath(ax - 3.5f, ay - 2.0f);
+        arrow.lineTo(ax, ay + 2.0f);
+        arrow.lineTo(ax + 3.5f, ay - 2.0f);
+        g.setColour(box.findColour(juce::ComboBox::arrowColourId));
+        g.strokePath(arrow, juce::PathStrokeType(1.4f));
+    }
+
+    void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override
+    {
+        const auto r = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width),
+                                              static_cast<float>(height));
+        g.setColour(colors.surface);
+        g.fillRect(r);
+        g.setColour(colors.borderStrong);
+        g.drawRect(r.reduced(0.5f), 1.0f);
+    }
+
+    void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
+                           bool isSeparator, bool isActive, bool isHighlighted,
+                           bool isTicked, bool hasSubMenu,
+                           const juce::String& text, const juce::String& shortcutKeyText,
+                           const juce::Drawable* icon, const juce::Colour* textColourToUse) override
+    {
+        if (isSeparator)
+        {
+            g.setColour(colors.border);
+            g.fillRect(area.reduced(8, 0).withHeight(1).withY(area.getCentreY()));
+            return;
+        }
+        if (isHighlighted && isActive)
+        {
+            g.setColour(colors.accentSoft);
+            g.fillRoundedRectangle(area.toFloat().reduced(3.0f, 1.0f),
+                                   std::clamp(cornerRadius * 0.6f, 0.0f, 5.0f));
+        }
+        juce::LookAndFeel_V4::drawPopupMenuItem(g, area, false, isActive, false,
+                                                isTicked, hasSubMenu, text, shortcutKeyText,
+                                                icon,
+                                                textColourToUse != nullptr ? textColourToUse
+                                                    : (isHighlighted && isActive ? &colors.accent : &colors.ink));
+    }
+
     juce::Font getComboBoxFont(juce::ComboBox&) override { return makeFont(12.0f); }
     juce::Font getPopupMenuFont() override { return makeFont(12.0f); }
+
+private:
+    workspace::PluginColours colors { workspace::resolvePluginColours(workspace::palettes.front()) };
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
 };
 
 // ============================================================================
@@ -376,7 +439,7 @@ public:
         const auto r = getLocalBounds();
         if (r.isEmpty())
             return;
-        drawCard(g, r, 6.0f, kBg, kBorder);
+        drawCard(g, r, std::clamp(editor.cornerRadius * 0.85f, 0.0f, 8.0f), editor.colors.bg, editor.colors.border);
         const auto area = r.toFloat().reduced(8.0f);
         if (area.getWidth() < 20.0f || area.getHeight() < 20.0f)
             return;
@@ -399,7 +462,8 @@ public:
 private:
     void paintWaveform(juce::Graphics& g, juce::Rectangle<float> area) const
     {
-        g.setColour(juce::Colour(0x14ffffff));
+        const auto& c = editor.colors;
+        g.setColour(subtleOverlay(c, c.isLight ? 0.10f : 0.08f));
         g.drawHorizontalLine(juce::roundToInt(area.getCentreY()), area.getX(), area.getRight());
         for (int i = 1; i < 4; ++i)
         {
@@ -410,7 +474,7 @@ private:
         const int n = static_cast<int>(editor.scopeValidCount);
         if (n < 2)
         {
-            g.setColour(kTextMuted);
+            g.setColour(c.textMuted);
             g.setFont(makeMono(10.5f));
             g.drawText("Awaiting audio...", area, juce::Justification::centred);
             return;
@@ -438,12 +502,12 @@ private:
                 pR.lineTo(x, yR);
             }
         }
-        g.setColour(kAmber.withAlpha(0.45f));
+        g.setColour(c.accent.withAlpha(0.45f));
         g.strokePath(pR, juce::PathStrokeType(1.3f));
-        g.setColour(kBlue);
+        g.setColour(c.audio);
         g.strokePath(pL, juce::PathStrokeType(1.7f));
 
-        g.setColour(kTextMuted);
+        g.setColour(c.textMuted);
         g.setFont(makeMono(10.0f));
         g.drawText("L/R TIME DOMAIN", area, juce::Justification::topLeft);
     }
@@ -471,6 +535,7 @@ private:
 
     void paintSpectrum(juce::Graphics& g, juce::Rectangle<float> area) const
     {
+        const auto& c = editor.colors;
         constexpr float minHz = 20.0f;
         constexpr float maxHz = 20000.0f;
         const auto hzToX = [&](float hz)
@@ -485,21 +550,21 @@ private:
         {
             const float x = hzToX(hz);
             const bool isCut = std::abs(hz - 11000.0f) < 10.0f;
-            g.setColour(isCut && editor.model.cutout.enabled ? kAmberBorder : juce::Colour(0x14ffffff));
+            g.setColour(isCut && editor.model.cutout.enabled ? c.accentBorder : subtleOverlay(c, c.isLight ? 0.10f : 0.08f));
             g.drawVerticalLine(juce::roundToInt(x), area.getY(), area.getBottom() - 12.0f);
-            g.setColour(isCut && editor.model.cutout.enabled ? kAmber : kTextMuted);
+            g.setColour(isCut && editor.model.cutout.enabled ? c.accent : c.textMuted);
             const juce::String lbl = hz >= 1000.0f ? (juce::String(juce::roundToInt(hz / 1000.0f)) + "k")
                                                    : juce::String(juce::roundToInt(hz));
             g.drawText(lbl, juce::roundToInt(x) - 14, juce::roundToInt(area.getBottom() - 12.0f), 28, 12,
                        juce::Justification::centred);
         }
 
-        // Amber band at ~11 kHz when Cutout enabled
+        // Accent band at ~11 kHz when Cutout enabled
         if (editor.model.cutout.enabled)
         {
             const float x0 = hzToX(9200.0f);
             const float x1 = hzToX(13000.0f);
-            g.setColour(kAmberSoft);
+            g.setColour(c.accentSoft);
             g.fillRect(x0, area.getY(), std::max(4.0f, x1 - x0), area.getHeight() - 12.0f);
         }
 
@@ -534,9 +599,9 @@ private:
         }
         specFill.lineTo(plotArea.getRight(), plotArea.getBottom());
         specFill.closeSubPath();
-        g.setColour(kBlue.withAlpha(0.18f));
+        g.setColour(c.audio.withAlpha(0.18f));
         g.fillPath(specFill);
-        g.setColour(kBlue);
+        g.setColour(c.audio);
         g.strokePath(spec, juce::PathStrokeType(1.5f));
 
         // Analytic GM 11 kHz Cutout overlay curve
@@ -554,10 +619,10 @@ private:
             else
                 notch.lineTo(x, y);
         }
-        g.setColour(editor.model.cutout.enabled ? kAmber : kTextMuted.withAlpha(0.6f));
+        g.setColour(editor.model.cutout.enabled ? c.accent : c.textMuted.withAlpha(0.6f));
         g.strokePath(notch, juce::PathStrokeType(1.4f));
 
-        g.setColour(kTextMuted);
+        g.setColour(c.textMuted);
         g.setFont(makeMono(9.5f));
         g.drawText(editor.model.cutout.enabled ? "FFT + 11 kHz NOTCH ACTIVE" : "FFT FULL RANGE",
                    plotArea, juce::Justification::topLeft);
@@ -565,9 +630,10 @@ private:
 
     void paintStereoScope(juce::Graphics& g, juce::Rectangle<float> area) const
     {
+        const auto& c = editor.colors;
         const auto topHalf = area.withHeight(area.getHeight() * 0.48f);
         const auto botHalf = area.withTrimmedTop(area.getHeight() * 0.52f);
-        g.setColour(juce::Colour(0x14ffffff));
+        g.setColour(subtleOverlay(c, c.isLight ? 0.10f : 0.08f));
         g.drawHorizontalLine(juce::roundToInt(topHalf.getCentreY()), topHalf.getX(), topHalf.getRight());
         g.drawHorizontalLine(juce::roundToInt(botHalf.getCentreY()), botHalf.getX(), botHalf.getRight());
 
@@ -585,23 +651,24 @@ private:
                 if (i == 0) { pL.startNewSubPath(x, yL); pR.startNewSubPath(x, yR); }
                 else        { pL.lineTo(x, yL); pR.lineTo(x, yR); }
             }
-            g.setColour(kBlue);
+            g.setColour(c.audio);
             g.strokePath(pL, juce::PathStrokeType(1.5f));
-            g.setColour(kAmber);
+            g.setColour(c.accent);
             g.strokePath(pR, juce::PathStrokeType(1.5f));
         }
         g.setFont(makeMono(9.5f));
-        g.setColour(kBlue);
+        g.setColour(c.audio);
         g.drawText("LEFT", topHalf, juce::Justification::topLeft);
-        g.setColour(kAmber);
+        g.setColour(c.accent);
         g.drawText("RIGHT", botHalf, juce::Justification::topLeft);
     }
 
     void paintVectorScope(juce::Graphics& g, juce::Rectangle<float> area) const
     {
+        const auto& c = editor.colors;
         const float size = std::min(area.getWidth(), area.getHeight()) - 6.0f;
         const auto sq = juce::Rectangle<float>(size, size).withCentre(area.getCentre());
-        g.setColour(juce::Colour(0x16ffffff));
+        g.setColour(subtleOverlay(c, c.isLight ? 0.11f : 0.09f));
         g.drawEllipse(sq, 1.0f);
         g.drawVerticalLine(juce::roundToInt(sq.getCentreX()), sq.getY(), sq.getBottom());
         g.drawHorizontalLine(juce::roundToInt(sq.getCentreY()), sq.getX(), sq.getRight());
@@ -625,16 +692,17 @@ private:
                 if (i == 0) path.startNewSubPath(x, y);
                 else        path.lineTo(x, y);
             }
-            g.setColour(kBlue.withAlpha(0.85f));
+            g.setColour(c.audio.withAlpha(0.85f));
             g.strokePath(path, juce::PathStrokeType(1.3f));
         }
-        g.setColour(kTextMuted);
+        g.setColour(c.textMuted);
         g.setFont(makeMono(9.5f));
         g.drawText("M/S VECTORSCOPE", area, juce::Justification::topLeft);
     }
 
     void paintSubSpectrum(juce::Graphics& g, juce::Rectangle<float> area) const
     {
+        const auto& c = editor.colors;
         constexpr float minHz = 30.0f;
         constexpr float maxHz = 1000.0f;
         const auto hzToX = [&](float hz)
@@ -649,16 +717,16 @@ private:
         {
             const float x = hzToX(hz);
             const bool isXover = std::abs(hz - 90.0f) < 1.0f;
-            g.setColour(isXover && editor.model.sub808.subSafeXover90Hz ? kAmberBorder : juce::Colour(0x14ffffff));
+            g.setColour(isXover && editor.model.sub808.subSafeXover90Hz ? c.accentBorder : subtleOverlay(c, c.isLight ? 0.10f : 0.08f));
             g.drawVerticalLine(juce::roundToInt(x), plotArea.getY(), plotArea.getBottom());
-            g.setColour(isXover && editor.model.sub808.subSafeXover90Hz ? kAmber : kTextMuted);
+            g.setColour(isXover && editor.model.sub808.subSafeXover90Hz ? c.accent : c.textMuted);
             g.drawText(juce::String(juce::roundToInt(hz)), juce::roundToInt(x) - 16,
                        juce::roundToInt(plotArea.getBottom() + 1.0f), 32, 12, juce::Justification::centred);
         }
 
         if (editor.model.sub808.subSafeXover90Hz)
         {
-            g.setColour(kBlueSoft);
+            g.setColour(c.audioSoft);
             g.fillRect(plotArea.getX(), plotArea.getY(), hzToX(90.0f) - plotArea.getX(), plotArea.getHeight());
         }
 
@@ -679,14 +747,14 @@ private:
             if (i == 0) curve.startNewSubPath(x, y);
             else        curve.lineTo(x, y);
         }
-        g.setColour(kBlue);
+        g.setColour(c.audio);
         g.strokePath(curve, juce::PathStrokeType(1.8f));
 
         // Fundamental marker
         if (editor.last808HzSeen >= minHz && editor.last808HzSeen <= maxHz)
         {
             const float fx = hzToX(editor.last808HzSeen);
-            g.setColour(kAmber);
+            g.setColour(c.accent);
             g.drawVerticalLine(juce::roundToInt(fx), plotArea.getY(), plotArea.getBottom());
         }
     }
@@ -701,15 +769,17 @@ private:
 class OctaformEditor::EnvelopeCanvas final : public juce::Component
 {
 public:
-    EnvelopeCanvas(OctaformEditor& owner, bool isFilter, juce::Colour accent)
-        : editor(owner), filterEnv(isFilter), col(accent) {}
+    EnvelopeCanvas(OctaformEditor& owner, bool isFilter)
+        : editor(owner), filterEnv(isFilter) {}
 
     void paint(juce::Graphics& g) override
     {
+        const auto& c = editor.colors;
+        const auto col = filterEnv ? c.audio : c.accent;
         const auto r = getLocalBounds();
         if (r.isEmpty())
             return;
-        drawCard(g, r, 5.0f, kBg, kBorder);
+        drawCard(g, r, std::clamp(editor.cornerRadius * 0.75f, 0.0f, 7.0f), c.bg, c.border);
         const auto a = r.toFloat().reduced(10.0f, 8.0f);
         if (a.getWidth() < 20.0f || a.getHeight() < 16.0f)
             return;
@@ -753,13 +823,13 @@ public:
         // Node dots
         for (const auto pt : { juce::Point<float>(xA, yTop), { xH, yTop }, { xD, ySus }, { xS, ySus } })
         {
-            g.setColour(kBg);
+            g.setColour(c.bg);
             g.fillEllipse(pt.x - 3.5f, pt.y - 3.5f, 7.0f, 7.0f);
             g.setColour(col);
             g.drawEllipse(pt.x - 3.5f, pt.y - 3.5f, 7.0f, 7.0f, 1.5f);
         }
 
-        g.setColour(kTextMuted);
+        g.setColour(c.textMuted);
         g.setFont(makeMono(9.5f));
         g.drawText("A  ->  H  ->  D  ->  S  ->  R", r.reduced(8, 3), juce::Justification::topRight);
     }
@@ -767,7 +837,6 @@ public:
 private:
     OctaformEditor& editor;
     bool filterEnv { false };
-    juce::Colour col;
 };
 
 // ============================================================================
@@ -780,16 +849,22 @@ public:
 
     void paint(juce::Graphics& g) override
     {
+        const auto& c = editor.colors;
         const auto r = getLocalBounds();
         if (r.isEmpty())
             return;
-        drawCard(g, r, 6.0f, kBg, kBorder);
+        drawCard(g, r, std::clamp(editor.cornerRadius * 0.85f, 0.0f, 8.0f), c.bg, c.border);
         const auto inner = r.toFloat().reduced(3.0f);
         const int baseNote = (editor.model.baseOctave + 1) * 12;
 
         // 15 white keys across 2 octaves + top C (0..24 inclusive)
         const int numWhite = 15;
         const float ww = inner.getWidth() / static_cast<float>(numWhite);
+
+        const auto whiteKeyFill = c.isLight ? juce::Colour(0xffffffff) : juce::Colour(0xffe7ebf0);
+        const auto whiteKeyOutline = c.isLight ? c.borderStrong : juce::Colour(0xff232934);
+        const auto blackKeyFill = c.isLight ? juce::Colour(0xff222834) : juce::Colour(0xff181c24);
+        const auto blackKeyOutline = c.isLight ? juce::Colour(0xff12161e) : juce::Colour(0xff343c4a);
 
         // Pass 1: white keys
         int wIdx = 0;
@@ -800,14 +875,14 @@ public:
             const int note = baseNote + i;
             const bool active = editor.heldKeys.contains(note);
             const auto kr = juce::Rectangle<float>(inner.getX() + wIdx * ww, inner.getY(), ww - 1.5f, inner.getHeight());
-            g.setColour(active ? kAmber : juce::Colour(0xffe7ebf0));
+            g.setColour(active ? c.accent : whiteKeyFill);
             g.fillRoundedRectangle(kr, 3.0f);
-            g.setColour(juce::Colour(0xff232934));
+            g.setColour(whiteKeyOutline);
             g.drawRoundedRectangle(kr, 3.0f, 1.0f);
 
             if (i % 12 == 0)
             {
-                g.setColour(active ? kBg : kTextMuted);
+                g.setColour(active ? c.onAccent : (c.isLight ? c.textSec : c.textMuted));
                 g.setFont(makeMono(9.0f, juce::Font::bold));
                 g.drawText(formatMidiNote(note), kr.reduced(2.0f, 4.0f), juce::Justification::centredBottom);
             }
@@ -830,9 +905,9 @@ public:
             const float bh = inner.getHeight() * 0.60f;
             const float bx = inner.getX() + wIdx * ww - bw * 0.5f - 0.75f;
             const auto kr = juce::Rectangle<float>(bx, inner.getY(), bw, bh);
-            g.setColour(active ? kBlue : juce::Colour(0xff181c24));
+            g.setColour(active ? c.audio : blackKeyFill);
             g.fillRoundedRectangle(kr, 2.5f);
-            g.setColour(active ? kInk : juce::Colour(0xff343c4a));
+            g.setColour(active ? (c.isLight ? c.audio.darker(0.25f) : c.ink) : blackKeyOutline);
             g.drawRoundedRectangle(kr, 2.5f, 1.0f);
         }
     }
@@ -937,10 +1012,11 @@ public:
 
     void paint(juce::Graphics& g) override
     {
+        const auto& c = editor.colors;
         const auto r = getLocalBounds();
         if (r.isEmpty())
             return;
-        drawCard(g, r, 6.0f, kBg, kBorder);
+        drawCard(g, r, std::clamp(editor.cornerRadius * 0.85f, 0.0f, 8.0f), c.bg, c.border);
 
         const int labelW = 112;
         const int pad = 6;
@@ -948,11 +1024,12 @@ public:
         const int gridH = std::max(12, r.getHeight() - pad * 2);
         const float cellW = static_cast<float>(gridW) / static_cast<float>(seqSteps);
         const float cellH = static_cast<float>(gridH) / static_cast<float>(drumSeqLanes);
+        const float cellRadius = std::clamp(editor.cornerRadius * 0.5f, 0.0f, 4.0f);
 
         for (int lane = 0; lane < drumSeqLanes; ++lane)
         {
             const float y = static_cast<float>(pad) + lane * cellH;
-            g.setColour(kTextSec);
+            g.setColour(c.textSec);
             g.setFont(makeMono(11.0f));
             g.drawText(drumSeqLanesInfo[static_cast<std::size_t>(lane)].label,
                        pad, juce::roundToInt(y), labelW - 6, juce::roundToInt(cellH),
@@ -966,23 +1043,23 @@ public:
                 const bool isPlayhead = (editor.drumSeqPlaying && editor.drumSeqStep == step);
                 const bool isBeat = (step % 4 == 0);
 
-                juce::Colour fill = isBeat ? kElevated : kSurface;
-                juce::Colour stroke = isPlayhead ? kAmber : kBorder;
+                juce::Colour fill = isBeat ? c.elevated : c.surface;
+                juce::Colour stroke = isPlayhead ? c.accent : c.border;
                 if (val == 1)
                 {
-                    fill = kBlueSoft;
-                    stroke = kBlueBorder;
+                    fill = c.audioSoft;
+                    stroke = c.audioBorder;
                 }
                 else if (val == 2)
                 {
-                    fill = kAmber;
-                    stroke = kAmber;
+                    fill = c.accent;
+                    stroke = c.accent;
                 }
 
                 g.setColour(fill);
-                g.fillRoundedRectangle(cell, 3.0f);
+                g.fillRoundedRectangle(cell, cellRadius);
                 g.setColour(stroke);
-                g.drawRoundedRectangle(cell, 3.0f, isPlayhead ? 1.8f : 1.0f);
+                g.drawRoundedRectangle(cell, cellRadius, isPlayhead ? 1.8f : 1.0f);
             }
         }
     }
@@ -1030,10 +1107,11 @@ public:
 
     void paint(juce::Graphics& g) override
     {
+        const auto& c = editor.colors;
         const auto r = getLocalBounds();
         if (r.isEmpty())
             return;
-        drawCard(g, r, 8.0f, kBg, kBorder);
+        drawCard(g, r, std::clamp(editor.cornerRadius, 0.0f, 10.0f), c.bg, c.border);
         const auto a = r.toFloat().reduced(16.0f);
         if (a.getWidth() < 40.0f || a.getHeight() < 40.0f)
             return;
@@ -1050,19 +1128,21 @@ private:
     void paintBox(juce::Graphics& g, juce::Rectangle<float> box, const juce::String& tag,
                   const juce::String& title, const juce::StringArray& lines, juce::Colour accent) const
     {
-        g.setColour(kSurface);
-        g.fillRoundedRectangle(box, 6.0f);
+        const auto& c = editor.colors;
+        const float boxRadius = std::clamp(editor.cornerRadius * 0.85f, 0.0f, 8.0f);
+        g.setColour(c.surface);
+        g.fillRoundedRectangle(box, boxRadius);
         g.setColour(accent);
-        g.drawRoundedRectangle(box, 6.0f, 1.2f);
+        g.drawRoundedRectangle(box, boxRadius, 1.2f);
         auto inner = box.reduced(10.0f, 8.0f);
         g.setColour(accent);
         g.setFont(makeMono(9.5f, juce::Font::bold));
         g.drawText(tag, inner.removeFromTop(14.0f), juce::Justification::centredLeft);
-        g.setColour(kInk);
+        g.setColour(c.ink);
         g.setFont(makeFont(12.5f, juce::Font::bold));
         g.drawText(title, inner.removeFromTop(18.0f), juce::Justification::centredLeft);
         inner.removeFromTop(4.0f);
-        g.setColour(kTextSec);
+        g.setColour(c.textSec);
         g.setFont(makeFont(10.5f));
         for (const auto& l : lines)
             g.drawText(l, inner.removeFromTop(15.0f), juce::Justification::centredLeft, true);
@@ -1076,6 +1156,7 @@ private:
 
     void paintPipeline(juce::Graphics& g, juce::Rectangle<float> a) const
     {
+        const auto& c = editor.colors;
         struct Stage { const char* tag; const char* title; const char* l1; const char* l2; const char* l3; bool amber; };
         constexpr std::array<Stage, 5> stages {{
             { "01 · INPUT",      "MIDI / Note Router", "Velocity & Sustain",   "Ch.10 Choke Arbiter",  "Mono 4ms 808 Steal", true },
@@ -1093,14 +1174,15 @@ private:
             const float x = a.getX() + i * (boxW + gap);
             const auto& s = stages[static_cast<std::size_t>(i)];
             paintBox(g, { x, y, boxW, boxH }, s.tag, s.title, { s.l1, s.l2, s.l3 },
-                     s.amber ? kAmberBorder : kBlueBorder);
+                     s.amber ? c.accentBorder : c.audioBorder);
             if (i < 4)
-                paintArrow(g, x + boxW + 2.0f, a.getCentreY(), x + boxW + gap - 2.0f, a.getCentreY(), kAmber);
+                paintArrow(g, x + boxW + 2.0f, a.getCentreY(), x + boxW + gap - 2.0f, a.getCentreY(), c.accent);
         }
     }
 
     void paintCutoutCurve(juce::Graphics& g, juce::Rectangle<float> a) const
     {
+        const auto& c = editor.colors;
         auto plot = a.withTrimmedLeft(40.0f).withTrimmedBottom(20.0f).withTrimmedTop(16.0f);
         constexpr float minHz = 20.0f;
         constexpr float maxHz = 20000.0f;
@@ -1113,11 +1195,11 @@ private:
         // Highlight ~11 kHz notch band
         const float x0 = hzToX(9200.0f);
         const float x1 = hzToX(13000.0f);
-        g.setColour(kAmberSoft);
+        g.setColour(c.accentSoft);
         g.fillRect(x0, plot.getY(), std::max(8.0f, x1 - x0), plot.getHeight());
-        g.setColour(kAmberBorder);
+        g.setColour(c.accentBorder);
         g.drawRect(x0, plot.getY(), std::max(8.0f, x1 - x0), plot.getHeight(), 1.0f);
-        g.setColour(kAmber);
+        g.setColour(c.accent);
         g.setFont(makeMono(10.0f, juce::Font::bold));
         g.drawText("~11 kHz Notch", juce::roundToInt((x0 + x1) * 0.5f) - 48,
                    juce::roundToInt(plot.getY() - 16.0f), 96, 14, juce::Justification::centred);
@@ -1127,16 +1209,16 @@ private:
         for (float db : { 0.0f, -6.0f, -12.0f, -18.0f })
         {
             const float y = plot.getY() + (-db / 22.0f) * plot.getHeight();
-            g.setColour(juce::Colour(0x16ffffff));
+            g.setColour(subtleOverlay(c, c.isLight ? 0.11f : 0.09f));
             g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
-            g.setColour(kTextMuted);
+            g.setColour(c.textMuted);
             g.drawText(juce::String(juce::roundToInt(db)) + " dB",
                        juce::roundToInt(a.getX()), juce::roundToInt(y) - 6, 36, 12,
                        juce::Justification::centredRight);
         }
 
         // Bypass flat reference line
-        g.setColour(kBlue.withAlpha(0.5f));
+        g.setColour(c.audio.withAlpha(0.5f));
         g.drawHorizontalLine(juce::roundToInt(plot.getY()), plot.getX(), plot.getRight());
 
         // Live curve via octaform::cutoutMagnitude()
@@ -1155,14 +1237,14 @@ private:
             if (i == 0) curve.startNewSubPath(x, y);
             else        curve.lineTo(x, y);
         }
-        g.setColour(kAmber);
+        g.setColour(c.accent);
         g.strokePath(curve, juce::PathStrokeType(2.4f));
 
         // Freq axis
         for (float hz : { 20.0f, 100.0f, 1000.0f, 5000.0f, 11000.0f, 20000.0f })
         {
             const float x = hzToX(hz);
-            g.setColour(std::abs(hz - 11000.0f) < 10.0f ? kAmber : kTextMuted);
+            g.setColour(std::abs(hz - 11000.0f) < 10.0f ? c.accent : c.textMuted);
             const juce::String lbl = hz >= 1000.0f ? juce::String(juce::roundToInt(hz / 1000.0f)) + " kHz"
                                                    : juce::String(juce::roundToInt(hz)) + " Hz";
             g.drawText(lbl, juce::roundToInt(x) - 24, juce::roundToInt(plot.getBottom() + 4.0f), 48, 14,
@@ -1172,26 +1254,27 @@ private:
 
     void paintMidiDiagram(juce::Graphics& g, juce::Rectangle<float> a) const
     {
+        const auto& c = editor.colors;
         const float colW = (a.getWidth() - 56.0f) / 3.0f;
         const float h = std::min(120.0f, a.getHeight() * 0.72f);
         const float cy = a.getCentreY();
         paintBox(g, { a.getX(), cy - h * 0.5f, colW, h },
                  "1 · SMF .MID PARSER", "MThd / MTrk Chunks",
-                 { "Reads format 0 / 1 / 2", "Extracts 0xCn PC# & Tempo", "960 PPQ tick conversion" }, kBlueBorder);
+                 { "Reads format 0 / 1 / 2", "Extracts 0xCn PC# & Tempo", "960 PPQ tick conversion" }, c.audioBorder);
         paintBox(g, { a.getX() + colW + 28.0f, cy - h * 0.5f, colW, h },
                  "2 · CHANNEL ROUTER", "Single-Timbral Split",
-                 { "1 OCTAFORM per MIDI ch", "Auto-applies BPM if empty", "Single undo history step" }, kAmberBorder);
+                 { "1 OCTAFORM per MIDI ch", "Auto-applies BPM if empty", "Single undo history step" }, c.accentBorder);
         const float rightX = a.getX() + (colW + 28.0f) * 2.0f;
         const float halfH = (h - 10.0f) * 0.5f;
         paintBox(g, { rightX, cy - h * 0.5f, colW, halfH },
                  "CH 1-9, 11-16 · MELODIC", "GM1 Prog 001-128",
-                 { "Wire 0x00-0x7F -> Patch" }, kBlueBorder);
+                 { "Wire 0x00-0x7F -> Patch" }, c.audioBorder);
         paintBox(g, { rightX, cy - h * 0.5f + halfH + 10.0f, colW, halfH },
                  "CH 10 · PERCUSSION", "Studio Drum Kit",
-                 { "Notes 35-81, CH1-CH4" }, kAmberBorder);
-        paintArrow(g, a.getX() + colW + 2.0f, cy, a.getX() + colW + 26.0f, cy, kBlue);
-        paintArrow(g, a.getX() + colW * 2.0f + 30.0f, cy - 12.0f, rightX - 2.0f, cy - h * 0.25f, kBlue);
-        paintArrow(g, a.getX() + colW * 2.0f + 30.0f, cy + 12.0f, rightX - 2.0f, cy + h * 0.25f, kAmber);
+                 { "Notes 35-81, CH1-CH4" }, c.accentBorder);
+        paintArrow(g, a.getX() + colW + 2.0f, cy, a.getX() + colW + 26.0f, cy, c.audio);
+        paintArrow(g, a.getX() + colW * 2.0f + 30.0f, cy - 12.0f, rightX - 2.0f, cy - h * 0.25f, c.audio);
+        paintArrow(g, a.getX() + colW * 2.0f + 30.0f, cy + 12.0f, rightX - 2.0f, cy + h * 0.25f, c.accent);
     }
 
     OctaformEditor& editor;
@@ -1211,26 +1294,27 @@ public:
     {
         if (row < 0 || row >= static_cast<int>(editor.quickFilteredIndices.size()))
             return;
+        const auto& c = editor.colors;
         const int gIdx = editor.quickFilteredIndices[static_cast<std::size_t>(row)];
         const auto& p = presetAt(gIdx);
         const bool isCurrent = (gIdx == editor.activeGlobalPresetIndex());
         if (selected || isCurrent)
         {
-            g.setColour(isCurrent ? kAmberSoft : kElevated);
+            g.setColour(isCurrent ? c.accentSoft : c.elevated);
             g.fillRect(0, 0, w, h);
         }
-        g.setColour(kAmber);
+        g.setColour(c.accent);
         g.setFont(makeMono(10.5f, juce::Font::bold));
         const juce::String badge = p.type == PresetType::drum ? "KIT"
                                  : p.type == PresetType::sub808 ? "808"
                                  : juce::String(p.program).paddedLeft('0', 3);
         g.drawText(badge, 8, 0, 38, h, juce::Justification::centredLeft);
 
-        g.setColour(isCurrent ? kAmber : kInk);
+        g.setColour(isCurrent ? c.accent : c.ink);
         g.setFont(makeFont(12.0f, isCurrent ? juce::Font::bold : juce::Font::plain));
         g.drawText(p.name, 50, 0, std::max(10, w - 200), h, juce::Justification::centredLeft, true);
 
-        g.setColour(kTextMuted);
+        g.setColour(c.textMuted);
         g.setFont(makeMono(10.5f));
         g.drawText(p.familyName, std::max(50, w - 145), 0, 137, h, juce::Justification::centredRight, true);
     }
@@ -1255,23 +1339,24 @@ public:
     {
         if (row < 0 || row >= static_cast<int>(editor.gmFilteredPrograms.size()))
             return;
+        const auto& c = editor.colors;
         const int progNum = editor.gmFilteredPrograms[static_cast<std::size_t>(row)];
         const auto& info = gmProgram(progNum);
         const bool active = (progNum == editor.gmSelectedProgram);
         if (selected || active)
         {
-            g.setColour(active ? kAmberSoft : kElevated);
+            g.setColour(active ? c.accentSoft : c.elevated);
             g.fillRect(0, 0, w, h);
         }
-        g.setColour(kAmber);
+        g.setColour(c.accent);
         g.setFont(makeMono(10.5f, juce::Font::bold));
         g.drawText(juce::String(info.program).paddedLeft('0', 3), 8, 0, 38, h, juce::Justification::centredLeft);
 
-        g.setColour(active ? kAmber : kInk);
+        g.setColour(active ? c.accent : c.ink);
         g.setFont(makeFont(12.0f, active ? juce::Font::bold : juce::Font::plain));
         g.drawText(info.name, 48, 0, std::max(10, w - 210), h, juce::Justification::centredLeft, true);
 
-        g.setColour(kTextSec);
+        g.setColour(c.textSec);
         g.setFont(makeMono(10.5f));
         g.drawText(synthModelName(info.model), std::max(48, w - 156), 0, 148, h, juce::Justification::centredRight, true);
     }
@@ -1309,32 +1394,33 @@ public:
     {
         if (row < 0 || row >= static_cast<int>(editor.map47FilteredNotes.size()))
             return;
+        const auto& c = editor.colors;
         const int note = editor.map47FilteredNotes[static_cast<std::size_t>(row)];
         const auto* key = findDrumKey(note);
         if (!key)
             return;
         if (selected)
         {
-            g.setColour(kElevated);
+            g.setColour(c.elevated);
             g.fillRect(0, 0, w, h);
         }
-        g.setColour(kAmber);
+        g.setColour(c.accent);
         g.setFont(makeMono(10.5f, juce::Font::bold));
         g.drawText(juce::String(key->note), 8, 0, 32, h, juce::Justification::centredLeft);
 
-        g.setColour(kInk);
+        g.setColour(c.ink);
         g.setFont(makeFont(12.0f, juce::Font::bold));
         g.drawText(key->name, 44, 0, 170, h, juce::Justification::centredLeft, true);
 
-        g.setColour(kTextSec);
+        g.setColour(c.textSec);
         g.setFont(makeMono(10.5f));
         g.drawText(categoryLabel(key->category), 220, 0, 86, h, juce::Justification::centredLeft);
 
         const bool hasChoke = key->chokeGroup != ChokeGroup::none;
-        g.setColour(hasChoke ? kBlue : kTextMuted);
+        g.setColour(hasChoke ? c.audio : c.textMuted);
         g.drawText(chokeBadge(key->chokeGroup), 310, 0, 84, h, juce::Justification::centredLeft);
 
-        g.setColour(kTextMuted);
+        g.setColour(c.textMuted);
         g.setFont(makeFont(11.0f));
         g.drawText(key->description, 400, 0, std::max(10, w - 410), h, juce::Justification::centredLeft, true);
     }
@@ -1392,10 +1478,10 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
         b.onClick = [this, i] { setView(static_cast<View>(i)); };
         addAndMakeVisible(b);
     }
-    styleLabel(activePresetPill, "Acoustic Grand Piano", 11.5f, kTextSec, juce::Font::plain,
+    styleLabel(activePresetPill, "Acoustic Grand Piano", 11.5f, colors.textSec, juce::Font::plain,
                juce::Justification::centredLeft, false);
     addAndMakeVisible(activePresetPill);
-    styleLabel(perfLabel, "CPU -- · RAM -- · 0v", 10.5f, kTextSec, juce::Font::plain,
+    styleLabel(perfLabel, "CPU -- · RAM -- · 0v", 10.5f, colors.textSec, juce::Font::plain,
                juce::Justification::centred, true);
     perfLabel.setTooltip("Audio CPU is the share of the audio buffer deadline used by Musika. RAM is the Musika process working set. Voice count shows active OCTAFORM voices.");
     addAndMakeVisible(perfLabel);
@@ -1407,8 +1493,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     // View 1: Workstation
     // ------------------------------------------------------------------------
     addChildComponent(wsView);
-    styleLabel(wsProgTag, "", 10.5f, kAmber, juce::Font::bold, juce::Justification::centredLeft, true);
-    styleLabel(wsPresetTitle, "", 17.0f, kInk, juce::Font::bold, juce::Justification::centredLeft, false);
+    styleLabel(wsProgTag, "", 10.5f, colors.accent, juce::Font::bold, juce::Justification::centredLeft, true);
+    styleLabel(wsPresetTitle, "", 17.0f, colors.ink, juce::Font::bold, juce::Justification::centredLeft, false);
     wsView.addAndMakeVisible(wsProgTag);
     wsView.addAndMakeVisible(wsPresetTitle);
 
@@ -1454,11 +1540,11 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     };
     wsView.addAndMakeVisible(wsSustainBtn);
 
-    styleLabel(wsVelLabel, "mf 96", 11.0f, kBlue, juce::Font::bold, juce::Justification::centredRight, true);
+    styleLabel(wsVelLabel, "mf 96", 11.0f, colors.audio, juce::Font::bold, juce::Justification::centredRight, true);
     wsVelSlider.setRange(1.0, 127.0, 1.0);
     wsVelSlider.setValue(previewVelocity, juce::dontSendNotification);
     wsVelSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    wsVelSlider.setColour(juce::Slider::trackColourId, kBlue);
+    wsVelSlider.setColour(juce::Slider::trackColourId, colors.audio);
     wsVelSlider.onValueChange = [this]
     {
         previewVelocity = juce::roundToInt(wsVelSlider.getValue());
@@ -1499,7 +1585,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
         s.setSliderStyle(juce::Slider::LinearVertical);
         s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         s.setRange(0.0, 1.0, 0.01);
-        s.setColour(juce::Slider::trackColourId, (i % 2 == 0) ? kAmber : kBlue);
+        s.setColour(juce::Slider::trackColourId, (i % 2 == 0) ? colors.accent : colors.audio);
         s.onDragStart = [this] { beginGesture(); };
         s.onDragEnd = [this] { finishGesture(); };
         s.onValueChange = [this, i]
@@ -1510,8 +1596,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
                 juce::dontSendNotification);
             emitPatch(false);
         };
-        styleLabel(l, "Macro " + juce::String(i + 1), 10.5f, kTextSec, juce::Font::plain, juce::Justification::centred);
-        styleLabel(v, "50%", 10.0f, kBlue, juce::Font::bold, juce::Justification::centred, true);
+        styleLabel(l, "Macro " + juce::String(i + 1), 10.5f, colors.textSec, juce::Font::plain, juce::Justification::centred);
+        styleLabel(v, "50%", 10.0f, colors.audio, juce::Font::bold, juce::Justification::centred, true);
         wsView.addAndMakeVisible(s);
         wsView.addAndMakeVisible(l);
         wsView.addAndMakeVisible(v);
@@ -1529,8 +1615,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
 
     // Sub-tab 0: Dual AHDSR Envelopes
     wsView.addChildComponent(wsEnvPane);
-    volEnvCanvas = std::make_unique<EnvelopeCanvas>(*this, false, kAmber);
-    fltEnvCanvas = std::make_unique<EnvelopeCanvas>(*this, true, kBlue);
+    volEnvCanvas = std::make_unique<EnvelopeCanvas>(*this, false);
+    fltEnvCanvas = std::make_unique<EnvelopeCanvas>(*this, true);
     wsEnvPane.addAndMakeVisible(*volEnvCanvas);
     wsEnvPane.addAndMakeVisible(*fltEnvCanvas);
 
@@ -1546,7 +1632,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
             s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
             const double minVal = (!isFlt && i == 3) ? 0.05 : envMins[static_cast<std::size_t>(i)];
             s.setRange(minVal, envMaxs[static_cast<std::size_t>(i)], 0.001);
-            s.setColour(juce::Slider::trackColourId, isFlt ? kBlue : kAmber);
+            s.setColour(juce::Slider::trackColourId, isFlt ? colors.audio : colors.accent);
             s.onDragStart = [this] { beginGesture(); };
             s.onDragEnd = [this] { finishGesture(); };
             s.onValueChange = [this, i, isFlt, &s, &vals]
@@ -1568,8 +1654,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
                 if (!isFlt && volEnvCanvas) volEnvCanvas->repaint();
                 emitPatch(false);
             };
-            styleLabel(lbs[static_cast<std::size_t>(i)], envNames[static_cast<std::size_t>(i)], 11.0f, kTextSec);
-            styleLabel(vals[static_cast<std::size_t>(i)], "", 10.5f, isFlt ? kBlue : kAmber,
+            styleLabel(lbs[static_cast<std::size_t>(i)], envNames[static_cast<std::size_t>(i)], 11.0f, colors.textSec);
+            styleLabel(vals[static_cast<std::size_t>(i)], "", 10.5f, isFlt ? colors.audio : colors.accent,
                        juce::Font::plain, juce::Justification::centredRight, true);
             wsEnvPane.addAndMakeVisible(s);
             wsEnvPane.addAndMakeVisible(lbs[static_cast<std::size_t>(i)]);
@@ -1601,7 +1687,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     {
         s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         s.setRange(lo, hi, step);
-        s.setColour(juce::Slider::trackColourId, (idx % 2 == 0) ? kAmber : kBlue);
+        s.setColour(juce::Slider::trackColourId, (idx % 2 == 0) ? colors.accent : colors.audio);
         s.onDragStart = [this] { beginGesture(); };
         s.onDragEnd = [this] { finishGesture(); };
         s.onValueChange = [this, idx, &s, apply, fmt]
@@ -1611,8 +1697,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
             fxVals[static_cast<std::size_t>(idx)].setText(fmt(v), juce::dontSendNotification);
             emitPatch(false);
         };
-        styleLabel(fxLabels[static_cast<std::size_t>(idx)], lbl, 11.0f, kTextSec);
-        styleLabel(fxVals[static_cast<std::size_t>(idx)], "", 10.5f, kBlue,
+        styleLabel(fxLabels[static_cast<std::size_t>(idx)], lbl, 11.0f, colors.textSec);
+        styleLabel(fxVals[static_cast<std::size_t>(idx)], "", 10.5f, colors.audio,
                    juce::Font::plain, juce::Justification::centredRight, true);
         wsFxPane.addAndMakeVisible(s);
         wsFxPane.addAndMakeVisible(fxLabels[static_cast<std::size_t>(idx)]);
@@ -1642,7 +1728,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
         b.onClick = [this, i] { quickFilter = i; rebuildQuickList(); };
         wsQuickPane.addAndMakeVisible(b);
     }
-    quickSearch.setTextToShowWhenEmpty("Search 148 presets...", kTextMuted);
+    quickSearch.setTextToShowWhenEmpty("Search 148 presets...", colors.textMuted);
     quickSearch.onTextChange = [this] { rebuildQuickList(); };
     wsQuickPane.addAndMakeVisible(quickSearch);
     quickModel = std::make_unique<QuickPresetModel>(*this);
@@ -1671,8 +1757,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     // Keyboard bar
     octDownBtn.onClick = [this] { stepOctave(-1); };
     octUpBtn.onClick = [this] { stepOctave(1); };
-    styleLabel(wsOctaveLabel, "Oct 3", 11.0f, kTextSec, juce::Font::bold, juce::Justification::centred, true);
-    styleLabel(wsMidiReadout, "QWERTY Z-M / Q-U · Space Sustain", 10.5f, kTextMuted, juce::Font::plain,
+    styleLabel(wsOctaveLabel, "Oct 3", 11.0f, colors.textSec, juce::Font::bold, juce::Justification::centred, true);
+    styleLabel(wsMidiReadout, "QWERTY Z-M / Q-U · Space Sustain", 10.5f, colors.textMuted, juce::Font::plain,
                juce::Justification::centredRight, true);
     wsView.addAndMakeVisible(octDownBtn);
     wsView.addAndMakeVisible(octUpBtn);
@@ -1685,7 +1771,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     // View 2: GM1 Bank (128)
     // ------------------------------------------------------------------------
     addChildComponent(gmView);
-    gmSearch.setTextToShowWhenEmpty("Filter GM1 programs...", kTextMuted);
+    gmSearch.setTextToShowWhenEmpty("Filter GM1 programs...", colors.textMuted);
     gmSearch.onTextChange = [this] { rebuildGmList(); };
     gmView.addAndMakeVisible(gmSearch);
 
@@ -1706,13 +1792,13 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     gmList.setRowHeight(24);
     gmView.addAndMakeVisible(gmList);
 
-    styleLabel(gmInsProg, "PROG 001", 10.5f, kAmber, juce::Font::bold, juce::Justification::centredLeft, true);
-    styleLabel(gmInsName, "", 16.0f, kInk, juce::Font::bold);
-    styleLabel(gmInsModel, "", 12.0f, kBlue, juce::Font::bold);
-    styleLabel(gmInsExc, "", 11.5f, kTextSec);
-    styleLabel(gmInsRes, "", 11.5f, kTextSec);
-    styleLabel(gmInsHarm, "", 11.5f, kTextSec);
-    styleLabel(gmInsMacros, "", 11.0f, kAmber, juce::Font::plain, juce::Justification::topLeft, true);
+    styleLabel(gmInsProg, "PROG 001", 10.5f, colors.accent, juce::Font::bold, juce::Justification::centredLeft, true);
+    styleLabel(gmInsName, "", 16.0f, colors.ink, juce::Font::bold);
+    styleLabel(gmInsModel, "", 12.0f, colors.audio, juce::Font::bold);
+    styleLabel(gmInsExc, "", 11.5f, colors.textSec);
+    styleLabel(gmInsRes, "", 11.5f, colors.textSec);
+    styleLabel(gmInsHarm, "", 11.5f, colors.textSec);
+    styleLabel(gmInsMacros, "", 11.0f, colors.accent, juce::Font::plain, juce::Justification::topLeft, true);
     gmInsExc.setMinimumHorizontalScale(0.9f);
     gmInsRes.setMinimumHorizontalScale(0.9f);
     gmInsHarm.setMinimumHorizontalScale(0.9f);
@@ -1761,7 +1847,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     {
         s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         s.setRange(lo, hi, 0.01);
-        s.setColour(juce::Slider::trackColourId, kBlue);
+        s.setColour(juce::Slider::trackColourId, colors.audio);
         s.onDragStart = [this] { beginGesture(); };
         s.onDragEnd = [this] { finishGesture(); };
         s.onValueChange = [this, &s, &v, member]
@@ -1770,8 +1856,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
             v.setText(juce::String(juce::roundToInt(model.drum.*member * 100.0f)) + "%", juce::dontSendNotification);
             emitPatch(false);
         };
-        styleLabel(l, txt, 11.0f, kTextSec);
-        styleLabel(v, "", 10.5f, kBlue, juce::Font::bold, juce::Justification::centredRight, true);
+        styleLabel(l, txt, 11.0f, colors.textSec);
+        styleLabel(v, "", 10.5f, colors.audio, juce::Font::bold, juce::Justification::centredRight, true);
         drumsView.addAndMakeVisible(s);
         drumsView.addAndMakeVisible(l);
         drumsView.addAndMakeVisible(v);
@@ -1851,24 +1937,24 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     drumBpmSlider.setRange(60.0, 200.0, 1.0);
     drumBpmSlider.setValue(drumSeqBpm, juce::dontSendNotification);
     drumBpmSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    drumBpmSlider.setColour(juce::Slider::trackColourId, kAmber);
+    drumBpmSlider.setColour(juce::Slider::trackColourId, colors.accent);
     drumBpmSlider.onValueChange = [this]
     {
         drumSeqBpm = drumBpmSlider.getValue();
         drumBpmLabel.setText("BPM " + juce::String(juce::roundToInt(drumSeqBpm)), juce::dontSendNotification);
     };
-    styleLabel(drumBpmLabel, "BPM 110", 11.0f, kAmber, juce::Font::bold, juce::Justification::centredLeft, true);
+    styleLabel(drumBpmLabel, "BPM 110", 11.0f, colors.accent, juce::Font::bold, juce::Justification::centredLeft, true);
 
     drumSwingSlider.setRange(0.0, 0.60, 0.01);
     drumSwingSlider.setValue(drumSeqSwing, juce::dontSendNotification);
     drumSwingSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    drumSwingSlider.setColour(juce::Slider::trackColourId, kBlue);
+    drumSwingSlider.setColour(juce::Slider::trackColourId, colors.audio);
     drumSwingSlider.onValueChange = [this]
     {
         drumSeqSwing = static_cast<float>(drumSwingSlider.getValue());
         drumSwingLabel.setText("Swing " + juce::String(juce::roundToInt(drumSeqSwing * 100.0f)) + "%", juce::dontSendNotification);
     };
-    styleLabel(drumSwingLabel, "Swing 12%", 11.0f, kBlue, juce::Font::bold, juce::Justification::centredLeft, true);
+    styleLabel(drumSwingLabel, "Swing 12%", 11.0f, colors.audio, juce::Font::bold, juce::Justification::centredLeft, true);
     drumsCorePane.addAndMakeVisible(drumBpmSlider);
     drumsCorePane.addAndMakeVisible(drumBpmLabel);
     drumsCorePane.addAndMakeVisible(drumSwingSlider);
@@ -1894,7 +1980,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
         b.onClick = [this, c] { map47Category = c - 1; rebuildMap47List(); };
         drumsMapPane.addAndMakeVisible(b);
     }
-    styleLabel(map47ChokeReadout, "Active Choke: None", 11.0f, kBlue, juce::Font::bold, juce::Justification::centredRight, true);
+    styleLabel(map47ChokeReadout, "Active Choke: None", 11.0f, colors.audio, juce::Font::bold, juce::Justification::centredRight, true);
     drumsMapPane.addAndMakeVisible(map47ChokeReadout);
     map47Model = std::make_unique<Map47Model>(*this);
     map47List.setModel(map47Model.get());
@@ -1920,7 +2006,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
 
     subScope = std::make_unique<ScopeCanvas>(*this, true);
     subView.addAndMakeVisible(*subScope);
-    styleLabel(subHzReadout, "Fundamental: 43.7 Hz (F1)", 11.0f, kAmber, juce::Font::bold, juce::Justification::centredRight, true);
+    styleLabel(subHzReadout, "Fundamental: 43.7 Hz (F1)", 11.0f, colors.accent, juce::Font::bold, juce::Justification::centredRight, true);
     subView.addAndMakeVisible(subHzReadout);
 
     subMonoToggle.onClick = [this]
@@ -1959,7 +2045,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
         auto& s = subSculptSliders[static_cast<std::size_t>(idx)];
         s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         s.setRange(lo, hi, step);
-        s.setColour(juce::Slider::trackColourId, (idx % 2 == 0) ? kAmber : kBlue);
+        s.setColour(juce::Slider::trackColourId, (idx % 2 == 0) ? colors.accent : colors.audio);
         s.onDragStart = [this] { beginGesture(); };
         s.onDragEnd = [this] { finishGesture(); };
         s.onValueChange = [this, idx, &s, apply, fmt]
@@ -1969,8 +2055,8 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
             subSculptVals[static_cast<std::size_t>(idx)].setText(fmt(v), juce::dontSendNotification);
             emitPatch(false);
         };
-        styleLabel(subSculptLabels[static_cast<std::size_t>(idx)], lbl, 11.0f, kTextSec);
-        styleLabel(subSculptVals[static_cast<std::size_t>(idx)], "", 10.5f, kBlue,
+        styleLabel(subSculptLabels[static_cast<std::size_t>(idx)], lbl, 11.0f, colors.textSec);
+        styleLabel(subSculptVals[static_cast<std::size_t>(idx)], "", 10.5f, colors.audio,
                    juce::Font::plain, juce::Justification::centredRight, true);
         subView.addAndMakeVisible(s);
         subView.addAndMakeVisible(subSculptLabels[static_cast<std::size_t>(idx)]);
@@ -2067,13 +2153,13 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     subBpmSlider.setRange(70.0, 190.0, 1.0);
     subBpmSlider.setValue(subSeqBpm, juce::dontSendNotification);
     subBpmSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    subBpmSlider.setColour(juce::Slider::trackColourId, kAmber);
+    subBpmSlider.setColour(juce::Slider::trackColourId, colors.accent);
     subBpmSlider.onValueChange = [this]
     {
         subSeqBpm = subBpmSlider.getValue();
         subBpmLabel.setText("BPM " + juce::String(juce::roundToInt(subSeqBpm)), juce::dontSendNotification);
     };
-    styleLabel(subBpmLabel, "BPM 140", 11.0f, kAmber, juce::Font::bold, juce::Justification::centredLeft, true);
+    styleLabel(subBpmLabel, "BPM 140", 11.0f, colors.accent, juce::Font::bold, juce::Justification::centredLeft, true);
     subSendBtn.setComponentID("primary");
     subSendBtn.onClick = [this] { sendSub808PatternToHost(); };
     subView.addAndMakeVisible(subPlayBtn);
@@ -2154,6 +2240,7 @@ OctaformEditor::OctaformEditor(std::shared_ptr<const Patch> patch, double sample
     }
 
     // Initial sync & visibility
+    refreshThemeColours();
     rebuildQuickList();
     rebuildGmList();
     rebuildMap47List();
@@ -2179,6 +2266,155 @@ OctaformEditor::~OctaformEditor()
     gmList.setModel(nullptr);
     map47List.setModel(nullptr);
     setLookAndFeel(nullptr);
+}
+
+void OctaformEditor::applyTheme(const WorkspaceTheme& theme)
+{
+    colors = theme.pluginColours();
+    cornerRadius = theme.cornerRadius();
+    refreshThemeColours();
+    sendLookAndFeelChange();
+    repaint();
+    if (wsScope) wsScope->repaint();
+    if (subScope) subScope->repaint();
+    if (volEnvCanvas) volEnvCanvas->repaint();
+    if (fltEnvCanvas) fltEnvCanvas->repaint();
+    if (keyboard) keyboard->repaint();
+    if (drumGrid) drumGrid->repaint();
+    if (specPipeDiagram) specPipeDiagram->repaint();
+    if (specCutoutDiagram) specCutoutDiagram->repaint();
+    if (specMidiDiagram) specMidiDiagram->repaint();
+    quickList.repaint();
+    gmList.repaint();
+    map47List.repaint();
+    wsView.repaint();
+    gmView.repaint();
+    drumsView.repaint();
+    subView.repaint();
+    specView.repaint();
+}
+
+void OctaformEditor::refreshThemeColours()
+{
+    if (look)
+        look->applyColours(colors, cornerRadius);
+
+    // Top bar
+    activePresetPill.setColour(juce::Label::textColourId, colors.textSec);
+    perfLabel.setColour(juce::Label::textColourId,
+                        lastPerfTier == 2 ? colors.crit : (lastPerfTier == 1 ? colors.warn : colors.textSec));
+
+    // Workstation labels & sliders
+    wsProgTag.setColour(juce::Label::textColourId, colors.accent);
+    wsPresetTitle.setColour(juce::Label::textColourId, colors.ink);
+    wsVelLabel.setColour(juce::Label::textColourId, colors.audio);
+    wsVelSlider.setColour(juce::Slider::trackColourId, colors.audio);
+    wsOctaveLabel.setColour(juce::Label::textColourId, colors.textSec);
+    wsMidiReadout.setColour(juce::Label::textColourId, colors.textMuted);
+
+    for (int i = 0; i < macroCount; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        macroSliders[idx].setColour(juce::Slider::trackColourId, (i % 2 == 0) ? colors.accent : colors.audio);
+        macroLabels[idx].setColour(juce::Label::textColourId, colors.textSec);
+        macroValues[idx].setColour(juce::Label::textColourId, colors.audio);
+    }
+
+    for (int i = 0; i < 5; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        volEnvSliders[idx].setColour(juce::Slider::trackColourId, colors.accent);
+        volEnvLabels[idx].setColour(juce::Label::textColourId, colors.textSec);
+        volEnvVals[idx].setColour(juce::Label::textColourId, colors.accent);
+        fltEnvSliders[idx].setColour(juce::Slider::trackColourId, colors.audio);
+        fltEnvLabels[idx].setColour(juce::Label::textColourId, colors.textSec);
+        fltEnvVals[idx].setColour(juce::Label::textColourId, colors.audio);
+    }
+
+    const std::array<juce::Slider*, 10> fxSliders {
+        &fxSatDrive, &fxSatTone, &fxChorusRate, &fxChorusMix,
+        &fxDelayTime, &fxDelayFeedback, &fxDelayMix, &fxReverbMix,
+        &fxLimiterThresh, &fxMasterGain
+    };
+    for (int i = 0; i < 10; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        fxSliders[idx]->setColour(juce::Slider::trackColourId, (i % 2 == 0) ? colors.accent : colors.audio);
+        fxLabels[idx].setColour(juce::Label::textColourId, colors.textSec);
+        fxVals[idx].setColour(juce::Label::textColourId, colors.audio);
+    }
+
+    // Text editors
+    const auto styleSearchEditor = [&](juce::TextEditor& ed, const juce::String& placeholder)
+    {
+        ed.setColour(juce::TextEditor::backgroundColourId, colors.canvas);
+        ed.setColour(juce::TextEditor::textColourId, colors.ink);
+        ed.setColour(juce::TextEditor::outlineColourId, colors.borderStrong);
+        ed.setColour(juce::TextEditor::focusedOutlineColourId, colors.accentBorder);
+        ed.setTextToShowWhenEmpty(placeholder, colors.textMuted);
+        ed.applyColourToAllText(colors.ink);
+    };
+    styleSearchEditor(quickSearch, "Search 148 presets...");
+    styleSearchEditor(gmSearch, "Filter GM1 programs...");
+
+    specCodeBox.setColour(juce::TextEditor::backgroundColourId, colors.lcdBg);
+    specCodeBox.setColour(juce::TextEditor::textColourId, colors.lcdText);
+    specCodeBox.setColour(juce::TextEditor::outlineColourId, colors.borderStrong);
+    specCodeBox.setColour(juce::TextEditor::focusedOutlineColourId, colors.accentBorder);
+    specCodeBox.applyColourToAllText(colors.lcdText);
+
+    // GM1 inspector
+    gmInsProg.setColour(juce::Label::textColourId, colors.accent);
+    gmInsName.setColour(juce::Label::textColourId, colors.ink);
+    gmInsModel.setColour(juce::Label::textColourId, colors.audio);
+    gmInsExc.setColour(juce::Label::textColourId, colors.textSec);
+    gmInsRes.setColour(juce::Label::textColourId, colors.textSec);
+    gmInsHarm.setColour(juce::Label::textColourId, colors.textSec);
+    gmInsMacros.setColour(juce::Label::textColourId, colors.accent);
+
+    // Drums
+    drumRoomSlider.setColour(juce::Slider::trackColourId, colors.audio);
+    drumWidthSlider.setColour(juce::Slider::trackColourId, colors.audio);
+    drumGlueSlider.setColour(juce::Slider::trackColourId, colors.audio);
+    drumRoomLabel.setColour(juce::Label::textColourId, colors.textSec);
+    drumWidthLabel.setColour(juce::Label::textColourId, colors.textSec);
+    drumGlueLabel.setColour(juce::Label::textColourId, colors.textSec);
+    drumRoomVal.setColour(juce::Label::textColourId, colors.audio);
+    drumWidthVal.setColour(juce::Label::textColourId, colors.audio);
+    drumGlueVal.setColour(juce::Label::textColourId, colors.audio);
+    drumBpmSlider.setColour(juce::Slider::trackColourId, colors.accent);
+    drumBpmLabel.setColour(juce::Label::textColourId, colors.accent);
+    drumSwingSlider.setColour(juce::Slider::trackColourId, colors.audio);
+    drumSwingLabel.setColour(juce::Label::textColourId, colors.audio);
+    map47ChokeReadout.setColour(juce::Label::textColourId, colors.audio);
+
+    // 808 Sub Lab
+    subHzReadout.setColour(juce::Label::textColourId, colors.accent);
+    for (int i = 0; i < 8; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        subSculptSliders[idx].setColour(juce::Slider::trackColourId, (i % 2 == 0) ? colors.accent : colors.audio);
+        subSculptLabels[idx].setColour(juce::Label::textColourId, colors.textSec);
+        subSculptVals[idx].setColour(juce::Label::textColourId, colors.audio);
+    }
+    subBpmSlider.setColour(juce::Slider::trackColourId, colors.accent);
+    subBpmLabel.setColour(juce::Label::textColourId, colors.accent);
+
+    // Toggles
+    for (auto* tb : { &wsCutoutToggle, &fxSatToggle, &fxChorusToggle, &fxDelayToggle,
+                      &fxReverbToggle, &fxLimiterToggle, &subMonoToggle, &subXoverToggle,
+                      &subBackingToggle })
+    {
+        tb->setColour(juce::ToggleButton::textColourId, colors.textSec);
+        tb->setColour(juce::ToggleButton::tickColourId, colors.accent);
+        tb->setColour(juce::ToggleButton::tickDisabledColourId, colors.textMuted);
+    }
+    for (auto& tb : specChecklist)
+    {
+        tb.setColour(juce::ToggleButton::textColourId, colors.textSec);
+        tb.setColour(juce::ToggleButton::tickColourId, colors.accent);
+        tb.setColour(juce::ToggleButton::tickDisabledColourId, colors.textMuted);
+    }
 }
 
 int OctaformEditor::activeGlobalPresetIndex() const noexcept
@@ -2945,7 +3181,7 @@ void OctaformEditor::updatePerformanceReadout()
         lastPerfTier = tier;
         perfLabel.setText(text, juce::dontSendNotification);
         perfLabel.setColour(juce::Label::textColourId,
-                            tier == 2 ? kCoral : (tier == 1 ? kAmber : kTextSec));
+                            tier == 2 ? colors.crit : (tier == 1 ? colors.warn : colors.textSec));
         repaint(perfLabel.getBounds().expanded(10, 6));
     }
 }
@@ -2979,23 +3215,23 @@ void OctaformEditor::timerCallback()
 // ============================================================================
 void OctaformEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(kBg);
+    g.fillAll(colors.bg);
 
     // Sticky 56px top bar
-    g.setColour(juce::Colour(0xeb0b0d11));
+    g.setColour(colors.bg.withAlpha(0.92f));
     g.fillRect(0, 0, getWidth(), kTopBarHeight);
-    g.setColour(kBorder);
+    g.setColour(colors.border);
     g.drawHorizontalLine(kTopBarHeight - 1, 0.0f, static_cast<float>(getWidth()));
 
     // OF brand mark
     const juce::Rectangle<float> mark(16.0f, 14.0f, 28.0f, 28.0f);
-    g.setColour(kAmber);
-    g.fillRoundedRectangle(mark, 6.0f);
-    g.setColour(kBg);
+    g.setColour(colors.accent);
+    g.fillRoundedRectangle(mark, std::clamp(cornerRadius, 0.0f, 8.0f));
+    g.setColour(colors.onAccent);
     g.setFont(makeMono(12.0f, juce::Font::bold));
     g.drawText("OF", mark, juce::Justification::centred);
 
-    g.setColour(kInk);
+    g.setColour(colors.ink);
     g.setFont(makeFont(13.5f, juce::Font::bold));
     g.drawText("OCTAFORM", 52, 14, 96, 28, juce::Justification::centredLeft);
 
@@ -3003,11 +3239,11 @@ void OctaformEditor::paint(juce::Graphics& g)
     if (activePresetPill.isVisible() && activePresetPill.getWidth() > 24)
     {
         const auto pillR = activePresetPill.getBounds().expanded(10, 4).withTrimmedLeft(-12).toFloat();
-        g.setColour(kSurface);
+        g.setColour(colors.surface);
         g.fillRoundedRectangle(pillR, 12.0f);
-        g.setColour(kBorder);
+        g.setColour(colors.border);
         g.drawRoundedRectangle(pillR, 12.0f, 1.0f);
-        g.setColour(audioActive ? kAmber : (audioReady ? kBlue : kTextMuted));
+        g.setColour(audioActive ? colors.accent : (audioReady ? colors.audio : colors.textMuted));
         g.fillEllipse(pillR.getX() + 9.0f, pillR.getCentreY() - 3.5f, 7.0f, 7.0f);
     }
 
@@ -3015,9 +3251,9 @@ void OctaformEditor::paint(juce::Graphics& g)
     if (perfLabel.isVisible() && perfLabel.getWidth() >= 60)
     {
         const auto perfR = perfLabel.getBounds().expanded(6, 4).toFloat();
-        g.setColour(kSurface);
+        g.setColour(colors.surface);
         g.fillRoundedRectangle(perfR, 12.0f);
-        g.setColour(lastPerfTier == 2 ? kCoralBorder : (lastPerfTier == 1 ? kAmberBorder : kBorder));
+        g.setColour(lastPerfTier == 2 ? colors.critBorder : (lastPerfTier == 1 ? colors.warnBorder : colors.border));
         g.drawRoundedRectangle(perfR, 12.0f, 1.0f);
     }
 
@@ -3026,31 +3262,32 @@ void OctaformEditor::paint(juce::Graphics& g)
     if (body.getWidth() < 200 || body.getHeight() < 200)
         return;
 
+    const float cardRadius = std::clamp(cornerRadius, 0.0f, 10.0f);
     if (activeView == View::workstation)
     {
         const auto wsOff = wsView.getPosition();
         if (wsScope && wsScope->isVisible())
         {
             const auto sr = wsScope->getBounds().translated(wsOff.x, wsOff.y).expanded(8, 30).withTrimmedBottom(-6);
-            drawCard(g, sr, 8.0f);
+            drawCard(g, sr, cardRadius, colors.surface, colors.border);
             const auto mr = macroSliders[0].getBounds().getUnion(macroValues[7].getBounds())
                                 .translated(wsOff.x, wsOff.y).expanded(8, 22).withTop(sr.getY()).withBottom(sr.getBottom());
-            drawCard(g, mr, 8.0f);
+            drawCard(g, mr, cardRadius, colors.surface, colors.border);
         }
         if (wsSubTab == 0 && volEnvCanvas && fltEnvCanvas)
         {
             const auto eo = wsOff + wsEnvPane.getPosition();
             drawCard(g, volEnvCanvas->getBounds().translated(eo.x, eo.y).expanded(10, 8)
-                            .withBottom(eo.y + volEnvSliders[4].getBottom() + 10), 8.0f);
+                            .withBottom(eo.y + volEnvSliders[4].getBottom() + 10), cardRadius, colors.surface, colors.border);
             drawCard(g, fltEnvCanvas->getBounds().translated(eo.x, eo.y).expanded(10, 8)
-                            .withBottom(eo.y + fltEnvSliders[4].getBottom() + 10), 8.0f);
+                            .withBottom(eo.y + fltEnvSliders[4].getBottom() + 10), cardRadius, colors.surface, colors.border);
         }
     }
     else if (activeView == View::gm1Bank)
     {
         const auto go = gmView.getPosition();
         drawCard(g, gmInsProg.getBounds().translated(go.x, go.y).expanded(12, 10)
-                        .withBottom(go.y + gmLoadBtn.getBottom() + 12), 8.0f);
+                        .withBottom(go.y + gmLoadBtn.getBottom() + 12), cardRadius, colors.surface, colors.border);
     }
 }
 
@@ -3556,20 +3793,31 @@ void OctaformEditor::layoutSpec(juce::Rectangle<int> a)
 // ============================================================================
 // OctaformWindow
 // ============================================================================
-OctaformWindow::OctaformWindow(const juce::String& title, std::unique_ptr<OctaformEditor> content)
-    : DocumentWindow(title, kBg, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
+OctaformWindow::OctaformWindow(const juce::String& title,
+                               std::unique_ptr<OctaformEditor> content,
+                               PluginWindowHost* host,
+                               const WorkspaceTheme* theme)
+    : PluginWindowFrame(title, host, theme)
 {
-    setUsingNativeTitleBar(true);
     setResizable(true, false);
     setResizeLimits(1060, 740, 1920, 1280);
     setContentOwned(content.release(), true);
-    centreWithSize(getWidth(), getHeight());
+    if (theme != nullptr)
+        editor().applyTheme(*theme);
+    placeAttachedInitial(getWidth(), getHeight());
 }
 
 OctaformWindow::~OctaformWindow()
 {
-    editor().releaseKeys();
+    if (getContentComponent() != nullptr)
+        editor().releaseKeys();
     clearContentComponent();
+}
+
+void OctaformWindow::onThemeChanged(const WorkspaceTheme& theme)
+{
+    if (getContentComponent() != nullptr)
+        editor().applyTheme(theme);
 }
 
 OctaformEditor& OctaformWindow::editor()
@@ -3586,6 +3834,7 @@ void OctaformWindow::closeButtonPressed()
 
 void OctaformWindow::activeWindowStatusChanged()
 {
+    PluginWindowFrame::activeWindowStatusChanged();
     if (!isActiveWindow() && getContentComponent() != nullptr)
         editor().releaseKeys();
 }
@@ -3596,6 +3845,6 @@ bool OctaformWindow::keyPressed(const juce::KeyPress& key)
     const auto safe = SafePointer(this);
     if (shortcut && shortcut(key))
         return true;
-    return safe && DocumentWindow::keyPressed(key);
+    return safe && PluginWindowFrame::keyPressed(key);
 }
 } // namespace musika::ui
