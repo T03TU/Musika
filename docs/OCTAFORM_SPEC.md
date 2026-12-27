@@ -15,6 +15,7 @@ A completed control gesture, preset selection, or **Send to Piano Roll** action 
 The top bar (`56 px`) houses the **OF / OCTAFORM** badge, five view tabs, the active preset pill with a live audio activity indicator, a compact **CPU / RAM / Active Voices** monitor pill, and **Panic / Stop**.
 
 - **Performance & Memory Monitor**: Polls Audio CPU (percentage of the audio buffer deadline), Musika working-set RAM, and live active voices (`melodic + drum + 808`) at a throttled `500 ms` interval (matching Hexion's monitor), displayed as e.g. `CPU 12% · RAM 184 MB · 4v`. The pill highlights **amber** when Audio CPU `≥ 70%` or active voices `≥ 24`, and **coral** when Audio CPU `≥ 90%`. The preset pill hides gracefully when needed to keep controls legible down to the `1060 px` minimum window width.
+- **Window Chrome & Live Theme Sync**: `OctaformWindow` derives from `PluginWindowFrame` with a custom theme-synced `30 px` title bar (`setUsingNativeTitleBar(false)`) and attach/detach subwindow hosting (title-bar **Detach** `↗` / **Attach** `↙` button or double-click). `OctaformEditor::applyTheme(const WorkspaceTheme&)` updates all cards, controls, canvases, tables, keyboard contrast, and the performance pill via `workspace::PluginColours` across all 9 presets (including light-mode **Daylight Studio**) and overrides—with zero DSP or runtime performance changes. See [Workspace UI specification](WORKSPACE_UI_SPEC.md).
 
 | View | Controls and workflow |
 | --- | --- |

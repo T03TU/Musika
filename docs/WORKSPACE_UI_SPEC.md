@@ -10,7 +10,37 @@ Musika's workspace chrome (`WorkspaceTheme`, `MainWindow`, `TopRibbonComponent`,
 - **Theme-Aware Header Logo**: `MainContentComponent::updateHeaderLogo()` recolors the `128 × 128 px` brand icon from the active theme palette (`panel`, `raised`/`canvas`, `accent`, and `text`), adapting contrast for light (`background.getPerceivedBrightness() > 0.5f`) versus dark themes.
 - **Title-Bar Ribbon Mode Button**: `TitleBarRibbonButton` (`28 px` wide, placed immediately left of the window buttons in `MainWindow::resized()`) opens `MainContentComponent::showRibbonModeMenu()` to switch **Ribbon Display Mode**, **Icon & UI Density**, or open **Settings → Workspace**.
 - **Custom Vector Window Buttons**: `MusikaWindowButton` (`36 px` wide × title bar height) draws vector **Minimise**, **Maximise/Restore**, and **Close** glyphs with `1.4 px` strokes. **Close** highlights in `#E04355` (hover) and `#C9303E` (pressed) with a white cross; **Minimise** and **Maximise** highlight using `raised` and `text`/`muted` palette colours.
-- **Secondary Windows**: Floating and modal tool windows (`ChannelSamplerEditor`, `AutomationClipEditor`, `EffectEditor`, `HexionEditor`, `ChannelCustomizeDialog`, `TempoTapperDialog`) retain native OS title bars (`setUsingNativeTitleBar(true)`).
+- **Secondary Windows**: All native plugin and effect windows (`ChannelSamplerWindow`, `AutomationClipWindow`, `EffectWindow`, `HexionWindow`, `OctaformWindow`, `KinetikWindow`) and hosted VST3 editors (`ExternalPluginWindow`) use `PluginWindowFrame` with a custom theme-synced `30 px` title bar (`setUsingNativeTitleBar(false)`, `WorkspaceTheme::pluginTitleBarHeight = 30`). Non-plugin utility windows (`TempoTapperWindow`, `ChannelCustomizeDialog`, `Settings`, and `About`) retain their existing title bars for now.
+
+## Plugin Subwindows, Custom Title Bars & Live Theming
+
+`PluginWindowHost` and `PluginWindowFrame` (`src/ui/PluginWindowFrame.h/.cpp`) unify window chrome, workspace hosting, and live theme updates across every native generator/effect editor and hosted VST3 plugin without touching audio DSP or real-time thread performance:
+
+- **Custom `30 px` Plugin Title Bar (`PluginWindowFrame`)**:
+  - Disables the OS window frame (`setUsingNativeTitleBar(false)`) and renders through `WorkspaceTheme::drawDocumentWindowTitleBar()` at `WorkspaceTheme::pluginTitleBarHeight = 30` (preserving `customTitleBarHeight = 32` on `MainWindow`), inheriting the theme-synced `2 px` top `accent` hairline and `1 px` bottom `line` divider.
+  - Adds a vector **Detach / Attach** toggle button (`↗` / `↙`, `DetachButton`, `30 px` wide left of the window buttons) with tooltips (*"Detach plugin into separate window"* / *"Attach plugin inside Musika window"*). Double-clicking the title bar outside its buttons also toggles attach/detach state.
+  - Draws a `1 px` focus frame in `paintOverChildren()` (`accent.withAlpha(0.55f)` when active, `line` when inactive).
+  - `AutomationClipEditor` sub-dialogs (`MappingFormulaWindow` and `OptionPromptWindow`) likewise use custom non-OS `30 px` title bars synced to the active `WorkspaceTheme`.
+- **Unified Attach/Detach Hosting (`PluginWindowHost`)**:
+  - Attached plugin subwindows float as borderless Win32 owned windows (`GWLP_HWNDPARENT` set to `MainWindow`'s `HWND` with `WS_EX_APPWINDOW` cleared so they stay above Musika without adding taskbar buttons or suffering VST3 airspace punch-through).
+  - Bounds stay clamped to `pluginWorkspaceScreenBounds()` (excluding the docked `AlwaysVisible` ribbon or `AutoHide` strip and the footer) so attached title bars remain reachable. Resizing, moving, toggling fullscreen, or changing ribbon layout on `MainWindow` shifts and re-clamps attached windows automatically (`PluginWindowHost::reclampAttachedWindows()` called from `MainContentComponent::resized()`).
+  - Initial placement cascades across 8 slots (`28 × 28 px` step) inside the workspace (`nextCascadePosition()`).
+  - Detaching clears `GWLP_HWNDPARENT` and restores `WS_EX_APPWINDOW` so the window can move onto any monitor with independent saved bounds (`lastAttachedBounds` / `lastDetachedBounds`). Toggling attach/detach performs **zero editor or processor teardown**—playback continues uninterrupted.
+  - `ExternalPluginWindow` hosts VST3 `AudioPluginInstance` editors (with `GenericAudioProcessorEditor` fallback) inside `PluginWindowFrame`, syncing and re-clamping when the plugin resizes its own editor (`childBoundsChanged()`). The acyclic `musika::plugins::PluginWindow` helper also defaults to `useNativeTitleBar = false`.
+- **Live Theme Propagation (`workspace::PluginColours`)**:
+  - `workspace::resolvePluginColours(const Palette&)` derives a semantic colour set (`isLight`, `bg`, `surface`, `canvas`, `elevated`, `elevatedHover`, `border`, `borderStrong`, `ink`, `textSec`, `textMuted`, `accent`, `accentSoft`, `accentBorder`, `onAccent`, `audio`, `audioSoft`, `audioBorder`, `signal`, `signalSoft`, `warn`, `warnSoft`, `warnBorder`, `crit`, `critSoft`, `critBorder`, `lcdBg`, `lcdText`) from the active preset and `ThemeOverrides`, adapting contrast automatically for dark presets and light-mode **Daylight Studio** (`preset 8`).
+  - Changing themes or overrides in **Settings → Workspace** calls `pluginWindowHost.applyTheme(theme)` inside `applyWorkspaceTheme()`, updating every registered frame and invoking `onThemeChanged()` → `editor->applyTheme(theme)` live with zero DSP or runtime performance impact.
+
+```mermaid
+flowchart LR
+    Theme["WorkspaceTheme (9 Presets + ThemeOverrides)"] --> Resolve["workspace::resolvePluginColours()"]
+    Theme --> Apply["applyWorkspaceTheme()"]
+    Apply --> Host["PluginWindowHost"]
+    Host -->|"register / shift / clamp / applyTheme"| Frame["PluginWindowFrame (30 px Custom Bar + Detach/Attach)"]
+    Frame --> Native["Native Editors (Hexion / OCTAFORM / KINETIK / Sampler / Automation / FX)"]
+    Frame --> Ext["ExternalPluginWindow (VST3 Editor / Generic)"]
+    Resolve --> Native
+```
 
 ## Modular Draggable Ribbon (`TopRibbonComponent`)
 
