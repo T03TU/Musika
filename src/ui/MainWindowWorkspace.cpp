@@ -363,6 +363,7 @@ void MainContentComponent::resized()
         editorsWorkspace.resized();
     else
         editorsWorkspace.setBounds(space);
+    pluginWindowHost.reclampAttachedWindows();
     repaint();
 }
 

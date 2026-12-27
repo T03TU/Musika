@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Plugin Subwindows, Custom Title Bars & Live Theming
+
+- Added `PluginWindowHost`, `PluginWindowFrame`, and `ExternalPluginWindow` (`src/ui/PluginWindowFrame.h/.cpp`) giving all native plugin/effect editors (**Hexion**, **OCTAFORM**, **KINETIK**, **Channel Sampler**, **Automation Clip**, and built-in **Effects**) and hosted VST3 plugins a unified custom theme-synced `30 px` title bar (`setUsingNativeTitleBar(false)`, `WorkspaceTheme::pluginTitleBarHeight = 30`), a `1 px` focus border, and zero-teardown **Detach** (`↗`) / **Attach** (`↙`) hosting (button or title-bar double-click).
+- Implemented Win32 `GWLP_HWNDPARENT` owned borderless subwindow hosting (clearing `WS_EX_APPWINDOW` while attached) clamped to `MainWindow`'s workspace bounds with 8-slot cascading placement and automatic move/reclamp on `MainWindow` move, resize, fullscreen, and ribbon layout changes—eliminating extra taskbar entries and VST3 airspace punch-through. Updated `musika::plugins::PluginWindow` to default to `useNativeTitleBar = false`, and converted `MappingFormulaWindow` / `OptionPromptWindow` to custom non-OS `30 px` title bars. Non-plugin utility windows (`TempoTapperWindow`, `ChannelCustomizeDialog`, `Settings`, `About`) retain their existing title bars for now.
+- Added semantic `workspace::PluginColours` and `resolvePluginColours()` in `src/ui/WorkspaceTheme.h` and live `pluginWindowHost.applyTheme(theme)` propagation in `applyWorkspaceTheme()`, updating every native plugin UI live across all 9 presets (including light-mode **Daylight Studio**) and custom `ThemeOverrides`. Automation Clip user swatch colours (`flClipPalette`) stay user-controlled.
+- **Zero DSP / runtime performance changes**: all edits are strictly UI chrome, window hosting, and theme colour updates.
+
 ### KINETIK Drum Kit Plugin
 
 - Added **KINETIK** (`ProcessorKind::kinetik = 11`, `src/kinetik/{Patch,KitImporter,SampleBank,Engine}.{h,cpp}`, `src/ui/KinetikEditor.{h,cpp}`), a native 64-voice, 2-bank (32-pad) drum kit plugin with 3 built-in synthesized starter kits (**Kinetic Analog**, **Tight Punch**, **Deep Sub**).

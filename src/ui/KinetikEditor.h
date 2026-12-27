@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "PluginWindowFrame.h"
 #include "../kinetik/Engine.h"
 #include "../kinetik/KitImporter.h"
 #include "../kinetik/Patch.h"
@@ -57,6 +58,7 @@ public:
     void setChannelId(int id) noexcept { channelId = id; }
     int getChannelId() const noexcept { return channelId; }
     void setPatch(std::shared_ptr<const kinetik::Patch> patch);
+    void applyTheme(const WorkspaceTheme& theme);
 
     // Programmatic view, bank, and kit helpers
     void setView(View view);
@@ -150,7 +152,10 @@ private:
 
     void updateTelemetry(const kinetik::EngineTelemetry* telemetry);
     void updatePerformanceReadout(bool force = false);
+    void applyControlColours();
 
+    workspace::PluginColours colors { workspace::resolvePluginColours(workspace::palettes.front()) };
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
     std::unique_ptr<Look> look;
     std::shared_ptr<const kinetik::Patch> published;
     kinetik::Patch model;
@@ -292,10 +297,13 @@ private:
     std::size_t scopeValidCount { 0 };
 };
 
-class KinetikWindow final : public juce::DocumentWindow
+class KinetikWindow final : public PluginWindowFrame
 {
 public:
-    KinetikWindow(const juce::String& title, std::unique_ptr<KinetikEditor> content);
+    KinetikWindow(const juce::String& title,
+                  std::unique_ptr<KinetikEditor> content,
+                  PluginWindowHost* host = nullptr,
+                  const WorkspaceTheme* theme = nullptr);
     ~KinetikWindow() override;
 
     void closeButtonPressed() override;
@@ -304,5 +312,8 @@ public:
 
     KinetikEditor& editor();
     std::function<bool(const juce::KeyPress&)> onShortcut;
+
+protected:
+    void onThemeChanged(const WorkspaceTheme& theme) override;
 };
 } // namespace musika::ui

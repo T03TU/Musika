@@ -50,6 +50,10 @@ All Stage B operations execute on the audio thread with zero locks and zero heap
 - **Interactive Waveform Viewport (`WaveformView`)**: Builds a 4096-bin peak mipmap (up to `48,000,000` samples on UI/project load) with a beat grid, `START OFFSET` and `loopStart`/`loopEnd` markers, detected `stepLength` (`1–256`) + `tempoSyncLoop` badge, telemetry (`kHz`, bit depth, peak down to `-96 dBFS`, `REV` flag), mouse-wheel zoom (`0.02–1.0`) with an overview `<`/`>` strip, click-to-audition through the assigned Mixer track, and a dedicated **Stop Audition** vector button.
 - **Playlist Audio Clip Linkage**: Double-clicking a Playlist audio clip or choosing **Open in Channel Sampler...** opens its Channel Sampler (`openAudioAssetInSampler`). Any edits (`Reverse`, Precomputed Valve/Tools, live `PITCH`/`RANGE`, `Time stretching`, `START OFFSET`, `Loop`, `INS`, `VOL`/`PAN`/Mute, `TRACK` routing) reflect live in Playlist clip waveforms, tags, widths, Song playback, and `WavExport`.
 
+## Window Chrome & Live Theme Sync
+
+`ChannelSamplerWindow` derives from `PluginWindowFrame` with a custom theme-synced `30 px` title bar (`setUsingNativeTitleBar(false)`) and attach/detach subwindow hosting (title-bar **Detach** `↗` / **Attach** `↙` button or double-click). `ChannelSamplerEditor::applyTheme(const WorkspaceTheme&)` maps every control, knob arc, LED toggle, LCD spinner, waveform view, and envelope plot to `workspace::PluginColours` so all 9 presets (including light-mode **Daylight Studio**) and custom overrides update live—with zero DSP or runtime performance changes. See [Workspace UI specification](WORKSPACE_UI_SPEC.md).
+
 ## Persistence & Offline Export
 
 - **JSON Schema (`src/storage/ProjectSerializer.cpp`)**: Channels persist non-default `SamplerSettings` under `"sampler"` (schema `v10+`). Schema `>= v12` defaults `misc.rootNote` to `72` (`C5`), whereas `< v12` projects preserve `60` (`C4`) on load.

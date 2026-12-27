@@ -6,6 +6,7 @@
 #include "../engine/AutomationClip.h"
 #include "../engine/Project.h"
 #include "../engine/Sequencer.h"
+#include "PluginWindowFrame.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
@@ -29,6 +30,7 @@ public:
     void resized() override;
 
     int getChannelId() const noexcept { return channelId; }
+    void applyTheme(const WorkspaceTheme& theme);
     void syncFromProject();
     void updateLiveTelemetry(const engine::AutomationTelemetry& telemetry,
                              double playheadLocalTick,
@@ -91,6 +93,7 @@ private:
     void setStatus(const juce::String& message);
     void refreshTargetOutputsAndList();
     void updateToolbarState();
+    void applyColoursToWidgets();
 
     void showColourMenu();
     void showOptionsMenu();
@@ -104,6 +107,10 @@ private:
 
     int channelId {};
     engine::Project& project;
+
+    const WorkspaceTheme* activeTheme { nullptr };
+    workspace::PluginColours colors { workspace::resolvePluginColours(workspace::palettes.front()) };
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
 
     bool dragging { false };
     bool syncing { false };
@@ -176,12 +183,15 @@ private:
 };
 
 /**
- * Floating non-modal DocumentWindow hosting an AutomationClipEditor.
+ * Floating non-modal PluginWindowFrame hosting an AutomationClipEditor.
  */
-class AutomationClipWindow final : public juce::DocumentWindow
+class AutomationClipWindow final : public PluginWindowFrame
 {
 public:
-    AutomationClipWindow(const juce::String& title, std::unique_ptr<AutomationClipEditor> content);
+    AutomationClipWindow(const juce::String& title,
+                         std::unique_ptr<AutomationClipEditor> content,
+                         PluginWindowHost* host = nullptr,
+                         const WorkspaceTheme* theme = nullptr);
     AutomationClipWindow(int channelId, engine::Project& project);
     ~AutomationClipWindow() override;
 
@@ -201,5 +211,8 @@ public:
     void finishGesture();
 
     std::function<bool(const juce::KeyPress&)> onShortcut;
+
+protected:
+    void onThemeChanged(const WorkspaceTheme& theme) override;
 };
 } // namespace musika::ui

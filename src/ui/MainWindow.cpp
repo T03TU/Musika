@@ -114,6 +114,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     loadWorkspaceSettings();
     applyMidiScale();
     applyWorkspaceTheme();
+    pluginWindowHost.setWorkspaceBoundsProvider([this] { return pluginWorkspaceScreenBounds(); });
     applyMetronomeSettings(false);
     updateOutputVolume();
     outputVolume.onValueChange = [this]
@@ -1051,6 +1052,7 @@ MainContentComponent::~MainContentComponent()
     }
     pluginWindow.reset();
     editingPlugin.reset();
+    pluginWindowHost.setOwnerWindow(nullptr);
     backupWorker.request_stop();
     if (backupWorker.joinable())
         backupWorker.join();
@@ -1202,6 +1204,26 @@ void MainContentComponent::updateAutoHideRibbonState()
             resized();
         }
     }
+}
+
+void MainContentComponent::attachPluginWindowHost(juce::Component* ownerWindow)
+{
+    pluginWindowHost.setOwnerWindow(ownerWindow);
+}
+
+juce::Rectangle<int> MainContentComponent::pluginWorkspaceScreenBounds() const
+{
+    auto area = getLocalBounds();
+    if (area.isEmpty())
+        return {};
+    if (topRibbon.isVisible() && ribbonPrefs.displayMode == RibbonDisplayMode::AlwaysVisible)
+        area.removeFromTop(topRibbon.getHeight());
+    else if (ribbonPrefs.displayMode == RibbonDisplayMode::AutoHide)
+        area.removeFromTop(TopRibbonComponent::autoHideStripHeight);
+    area.removeFromBottom(footerBounds.getHeight());
+    if (area.isEmpty())
+        return {};
+    return localAreaToGlobal(area);
 }
 
 void MainContentComponent::showRibbonModeMenu(juce::Component* anchor)
@@ -3165,8 +3187,8 @@ void MainContentComponent::openAutomationEditor(int channelId)
                 safe->setStatus(message);
         };
 
-        automationWindow = std::make_unique<AutomationClipWindow>(ch->name + " - Automation Clip", std::move(editor));
-        automationWindow->centreAroundComponent(this, automationWindow->getWidth(), automationWindow->getHeight());
+        automationWindow = std::make_unique<AutomationClipWindow>(ch->name + " - Automation Clip", std::move(editor),
+                                                                  &pluginWindowHost, &theme);
         automationWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
         {
             return safe != nullptr && safe->keyPressed(key);
@@ -3829,6 +3851,7 @@ MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)
     juce::Component::addAndMakeVisible(ribbonModeButton.get());
 
     addToDesktop();
+    content->attachPluginWindowHost(this);
     const auto logo = content->getHeaderLogo().isValid() ? content->getHeaderLogo() : brandIcon();
     if (auto* peer = getPeer())
         peer->setIcon(brandIcon());

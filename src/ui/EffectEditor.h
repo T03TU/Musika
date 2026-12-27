@@ -5,6 +5,7 @@
 
 #include "../engine/EffectParameters.h"
 #include "AutomationUiHelper.h"
+#include "PluginWindowFrame.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <optional>
 #include <utility>
@@ -29,6 +30,7 @@ public:
     void paintOverChildren(juce::Graphics&) override;
     void resized() override;
     void lookAndFeelChanged() override;
+    void applyTheme(const WorkspaceTheme& theme);
     void finishGesture();
     bool isEditing() const noexcept { return dragging; }
 
@@ -78,14 +80,20 @@ private:
     bool dragging {}, changed {};
 };
 
-class EffectWindow final : public juce::DocumentWindow
+class EffectWindow final : public PluginWindowFrame
 {
 public:
-    EffectWindow(const juce::String&, std::unique_ptr<EffectEditor>, juce::Component& anchor, juce::LookAndFeel&);
+    EffectWindow(const juce::String& name,
+                 std::unique_ptr<EffectEditor> editor,
+                 PluginWindowHost* host = nullptr,
+                 const WorkspaceTheme* theme = nullptr);
     ~EffectWindow() override;
     void closeButtonPressed() override;
     bool keyPressed(const juce::KeyPress&) override;
     bool isEditing();
     std::function<bool(const juce::KeyPress&)> onShortcut;
+
+protected:
+    void onThemeChanged(const WorkspaceTheme& theme) override;
 };
 }

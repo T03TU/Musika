@@ -12,13 +12,9 @@ namespace musika::ui
 using namespace hexion;
 namespace
 {
-const juce::Colour chassis { 0xff11141b }, panel { 0xff181e28 }, border { 0xff30394a };
-const juce::Colour ink { 0xffe6edf7 }, dim { 0xffa0aec1 }, amber { 0xfff6b44e };
-const juce::Colour cyan { 0xff65d4f3 }, green { 0xff57d6a5 };
-const juce::Colour violet { 0xffaba2f2 };
 constexpr int gap = 8;
 
-void label(juce::Label& component, const juce::String& text, float size, juce::Colour colour = ink)
+void label(juce::Label& component, const juce::String& text, float size, juce::Colour colour)
 {
     component.setText(text, juce::dontSendNotification);
     component.setFont(juce::Font(juce::FontOptions(size)));
@@ -33,6 +29,8 @@ juce::StringArray options(const juce::String& items)
 class DialLook final : public juce::LookAndFeel_V4
 {
 public:
+    explicit DialLook(const workspace::PluginColours& c) : colours(c) {}
+
     void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float position,
                           float start, float end, juce::Slider& slider) override
     {
@@ -44,11 +42,11 @@ public:
         const auto middle = std::lerp(start, end, static_cast<float>(zero));
         const auto angle = std::lerp(start, end, position);
         const auto fill = slider.findColour(juce::Slider::rotarySliderFillColourId);
-        g.setColour(chassis);
+        g.setColour(colours.bg);
         g.fillEllipse(box.withSizeKeepingCentre(2 * radius, 2 * radius));
         juce::Path path;
         path.addCentredArc(center.x, center.y, radius, radius, 0, start, end, true);
-        g.setColour(border);
+        g.setColour(colours.border);
         g.strokePath(path, juce::PathStrokeType(1.5f));
         if (std::abs(middle - angle) > .001f)
         {
@@ -57,10 +55,13 @@ public:
             g.setColour(fill);
             g.strokePath(path, juce::PathStrokeType(2.f));
         }
-        g.setColour(position == static_cast<float>(zero) ? dim : ink);
+        g.setColour(position == static_cast<float>(zero) ? colours.textSec : colours.ink);
         const auto point = center.getPointOnCircumference(radius - 2, angle);
         g.drawLine({ center, point }, 1.3f);
     }
+
+private:
+    const workspace::PluginColours& colours;
 };
 }
 
@@ -119,11 +120,12 @@ struct HexionEditor::Field
 class HexionEditor::Matrix final : public juce::Component
 {
 public:
-    Matrix(HexionEditor& owner) : editor(owner)
+    Matrix(HexionEditor& owner, const workspace::PluginColours& palette)
+        : editor(owner), colours(palette), look(palette)
     {
-        addAndMakeVisible(title); label(title, "Routing matrix", 17);
+        addAndMakeVisible(title); label(title, "Routing matrix", 17, colours.ink);
         addAndMakeVisible(fm); addAndMakeVisible(rm); addAndMakeVisible(readout);
-        label(readout, "Focus a route to edit its value", 12, dim);
+        label(readout, "Focus a route to edit its value", 12, colours.textSec);
         fm.onClick = [this] { ring = false; refresh(); };
         rm.onClick = [this] { ring = true; refresh(); };
         for (int r = 0; r < rows; ++r)
@@ -157,26 +159,44 @@ public:
         for (auto& row : dials) for (auto& dial : row) dial.setLookAndFeel(nullptr);
     }
 
+    void applyTheme()
+    {
+        refresh();
+        for (auto& row : dials)
+            for (auto& dial : row)
+                dial.repaint();
+        repaint();
+    }
+
     void refresh()
     {
+        title.setColour(juce::Label::textColourId, colours.ink);
+        readout.setColour(juce::Label::textColourId, hasFocus ? colours.ink : colours.textSec);
         fm.setToggleState(!ring, juce::dontSendNotification); rm.setToggleState(ring, juce::dontSendNotification);
-        fm.setColour(juce::TextButton::buttonOnColourId, amber.withAlpha(.45f));
-        rm.setColour(juce::TextButton::buttonOnColourId, cyan.withAlpha(.45f));
+        fm.setColour(juce::TextButton::buttonColourId, colours.surface);
+        rm.setColour(juce::TextButton::buttonColourId, colours.surface);
+        fm.setColour(juce::TextButton::buttonOnColourId, colours.warn.withAlpha(colours.isLight ? .28f : .45f));
+        rm.setColour(juce::TextButton::buttonOnColourId, colours.audio.withAlpha(colours.isLight ? .28f : .45f));
+        fm.setColour(juce::TextButton::textColourOffId, colours.ink);
+        fm.setColour(juce::TextButton::textColourOnId, colours.ink);
+        rm.setColour(juce::TextButton::textColourOffId, colours.ink);
+        rm.setColour(juce::TextButton::textColourOnId, colours.ink);
         for (int r = 0; r < rows; ++r)
             for (int c = 0; c < rows; ++c)
             {
                 auto& d = dials[r][c];
                 d.setValue(100 * value(r, c), juce::dontSendNotification);
-                d.setColour(juce::Slider::rotarySliderFillColourId, r >= operators || c >= operators ? green : ring ? cyan : amber);
+                d.setColour(juce::Slider::rotarySliderFillColourId,
+                            r >= operators || c >= operators ? colours.signal : ring ? colours.audio : colours.warn);
                 d.setTooltip(routeName(r, c) + L" \u00b7 " + juce::String(d.getValue(), 0) + "%");
             }
     }
 
     void paint(juce::Graphics& g) override
     {
-        g.setColour(panel); g.fillRoundedRectangle(getLocalBounds().toFloat(), 8);
-        g.setColour(border); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f), 8, 1);
-        g.setColour(dim);
+        g.setColour(colours.surface); g.fillRoundedRectangle(getLocalBounds().toFloat(), 8);
+        g.setColour(colours.border); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f), 8, 1);
+        g.setColour(colours.textSec);
         g.setFont(juce::FontOptions(cell < 31 ? 11.f : 12.f));
         for (int c = 0; c < rows; ++c)
         {
@@ -186,10 +206,10 @@ public:
         for (int r = 0; r < rows; ++r)
         {
             const auto name = r < operators ? "OP " + juce::String(r + 1) : "F" + juce::String(r - operators + 1);
-            g.setColour(r < operators ? dim : green);
+            g.setColour(r < operators ? colours.textSec : colours.signal);
             g.drawText(name, 5, top + r * cell, left - 8, cell, juce::Justification::centredRight);
         }
-        g.setColour(border);
+        g.setColour(colours.border);
         g.drawVerticalLine(left + operators * cell, static_cast<float>(top - 20), static_cast<float>(top + rows * cell));
         g.drawHorizontalLine(top + operators * cell, 9.f, static_cast<float>(left + rows * cell));
     }
@@ -252,13 +272,15 @@ private:
 
     void showValue(int r, int c)
     {
+        hasFocus = true;
         const auto prefix = r < operators && c < operators ? (ring ? "RM  " : "FM  ") : "";
         const auto text = prefix + routeName(r, c) + "    " + juce::String(value(r, c) * 100, 0) + "%";
-        label(readout, text, 12, ink);
+        label(readout, text, 12, colours.ink);
         dials[r][c].setTooltip(text);
     }
 
     HexionEditor& editor;
+    const workspace::PluginColours& colours;
     DialLook look;
     juce::Label title, readout;
     juce::TextButton fm { "FM" }, rm { "RM" };
@@ -266,21 +288,26 @@ private:
     int cell { 30 };
     static constexpr int left = 41, top = 60;
     bool ring {};
+    bool hasFocus {};
 };
 
 class HexionEditor::Pad final : public juce::Component
 {
 public:
-    explicit Pad(HexionEditor& owner) : editor(owner) { setTitle("Mod X / Y pad"); }
+    Pad(HexionEditor& owner, const workspace::PluginColours& c)
+        : editor(owner), colours(c)
+    {
+        setTitle("Mod X / Y pad");
+    }
     void paint(juce::Graphics& g) override
     {
         const auto box = getLocalBounds().toFloat().reduced(1);
-        g.setColour(panel); g.fillRoundedRectangle(box, 4);
-        g.setColour(border); g.drawRoundedRectangle(box, 4, 1);
+        g.setColour(colours.surface); g.fillRoundedRectangle(box, 4);
+        g.setColour(colours.border); g.drawRoundedRectangle(box, 4, 1);
         g.drawVerticalLine(getWidth() / 2, 3.f, box.getBottom() - 2);
         g.drawHorizontalLine(getHeight() / 2, 3.f, box.getRight() - 2);
         const auto position = box.reduced(5).getRelativePoint(editor.model.global[main::x], 1 - editor.model.global[main::y]);
-        g.setColour(cyan); g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre(position));
+        g.setColour(colours.audio); g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre(position));
         if (editor.channelId > 0 && (editor.queryAutomatedValue || editor.flashState.target.has_value()))
         {
             const engine::AutomationTarget tx { engine::AutomationDomain::hexion, editor.channelId, -1,
@@ -295,16 +322,16 @@ public:
                 const float ax = static_cast<float>(vx.value_or(editor.model.global[main::x]));
                 const float ay = static_cast<float>(vy.value_or(editor.model.global[main::y]));
                 const auto modPos = box.reduced(5).getRelativePoint(ax, 1.0f - ay);
-                g.setColour(amber);
+                g.setColour(colours.warn);
                 g.drawEllipse(juce::Rectangle<float>(10.0f, 10.0f).withCentre(modPos), 1.6f);
             }
             if (editor.flashState.isActiveFor(tx, nowMs) || editor.flashState.isActiveFor(ty, nowMs))
             {
-                g.setColour(amber);
+                g.setColour(colours.warn);
                 g.drawRoundedRectangle(box, 4.0f, 1.8f);
             }
         }
-        g.setColour(dim); g.setFont(juce::FontOptions(10));
+        g.setColour(colours.textSec); g.setFont(juce::FontOptions(10));
         g.drawText("X / Y", getLocalBounds().reduced(4), juce::Justification::bottomLeft);
     }
     void mouseDown(const juce::MouseEvent& event) override
@@ -354,12 +381,14 @@ public:
 
 private:
     HexionEditor& editor;
+    const workspace::PluginColours& colours;
 };
 
 class HexionEditor::Plot final : public juce::Component
 {
 public:
-    Plot(HexionEditor& owner, Graph which) : editor(owner), type(which)
+    Plot(HexionEditor& owner, const workspace::PluginColours& c, Graph which)
+        : editor(owner), colours(c), type(which)
     {
         constexpr std::array names { "Waveform", "Harmonics", "Filter response", "Waveshaper", "Articulation curve" };
         setTitle(names[static_cast<std::size_t>(which)]);
@@ -368,10 +397,10 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        g.setColour(chassis);
+        g.setColour(colours.bg);
         g.fillRoundedRectangle(getLocalBounds().toFloat(), 6);
         const auto bounds = area();
-        g.setColour(border);
+        g.setColour(colours.border);
         g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f), 6, 1);
         for (int i = 1; i < 8; ++i)
         {
@@ -381,7 +410,8 @@ public:
         const bool unipolar = type == Graph::harmonics && !editor.phaseBars;
         const auto mid = unipolar ? bounds.getBottom() : bounds.getCentreY();
         g.drawHorizontalLine(juce::roundToInt(mid), bounds.getX(), bounds.getRight());
-        const auto accent = type == Graph::response || type == Graph::transfer ? green : type == Graph::curve ? violet : amber;
+        const auto accent = type == Graph::response || type == Graph::transfer ? colours.signal
+                          : type == Graph::curve ? colours.accent : colours.warn;
         g.setColour(accent);
         const auto toY = [&](float value)
         {
@@ -395,7 +425,7 @@ public:
             for (int i = 0; i < partials; ++i)
             {
                 const auto width = bounds.getWidth() / partials;
-                g.setColour(i == editor.partial ? cyan : accent);
+                g.setColour(i == editor.partial ? colours.audio : accent);
                 const auto x = bounds.getX() + width * (static_cast<float>(i) + .5f);
                 const auto y = toY(data[i]);
                 g.drawLine(x, mid, x, y, std::max(1.f, width * .85f));
@@ -426,7 +456,7 @@ public:
                 const auto x = bounds.getX() + p.time / editor.graphSpan(type) * bounds.getWidth();
                 const auto y = toY(p.value);
                 const auto selected = static_cast<int>(i) == editor.point;
-                g.setColour(selected ? ink : accent);
+                g.setColour(selected ? colours.ink : accent);
                 g.fillEllipse(juce::Rectangle<float>(selected ? 9.f : 6.f, selected ? 9.f : 6.f).withCentre({ x, y }));
                 if (type == Graph::curve && editor.source == art::env)
                 {
@@ -441,7 +471,7 @@ public:
                 }
             }
         }
-        g.setColour(dim);
+        g.setColour(colours.textSec);
         g.setFont(juce::FontOptions(11));
         const auto unit = type == Graph::response ? "20 Hz                                     20 kHz"
             : type == Graph::harmonics ? "1                                                           256"
@@ -556,26 +586,28 @@ private:
     }
 
     HexionEditor& editor;
+    const workspace::PluginColours& colours;
     Graph type;
     int previousPartial { -1 };
 };
 
 HexionEditor::HexionEditor(std::shared_ptr<const Patch> patch, double sampleRate)
     : published(std::move(patch)), model(*published), rate(sampleRate),
-      matrix(std::make_unique<Matrix>(*this)), pad(std::make_unique<Pad>(*this))
+      matrix(std::make_unique<Matrix>(*this, colours)), pad(std::make_unique<Pad>(*this, colours))
 {
     setOpaque(true);
-    addAndMakeVisible(title); label(title, "HEXION", 25, cyan);
-    addAndMakeVisible(patchLabel); label(patchLabel, "Patch", 13, dim);
+    addAndMakeVisible(title); label(title, "HEXION", 25, colours.audio);
+    addAndMakeVisible(patchLabel); label(patchLabel, "Patch", 13, colours.textSec);
     addAndMakeVisible(presets);
     presets.setTitle("Factory patch");
+    styleComboBox(presets);
     for (std::size_t i = 0; i < presetNames.size(); ++i)
         presets.addItem(presetNames[i], static_cast<int>(i + 1));
     presets.onChange = [this] { if (presets.getSelectedId() > 0) setPreset(presets.getSelectedId() - 1); };
     syncPresetBox();
     addAndMakeVisible(*pad); addAndMakeVisible(*matrix);
     addAndMakeVisible(performance);
-    label(performance, {}, 12, dim);
+    label(performance, {}, 12, colours.textSec);
     performance.setJustificationType(juce::Justification::centredRight);
     performance.setTooltip("Audio CPU is the share of the audio buffer deadline used by Musika. RAM is the Musika process working set.");
     constexpr std::array names { "MAIN", "OP 1", "OP 2", "OP 3", "OP 4", "OP 5", "OP 6", "FILT 1", "FILT 2", "FILT 3", "FX" };
@@ -583,11 +615,10 @@ HexionEditor::HexionEditor(std::shared_ptr<const Patch> patch, double sampleRate
     {
         auto& tab = tabs[static_cast<std::size_t>(i)];
         tab.setButtonText(names[static_cast<std::size_t>(i)]);
-        tab.setColour(juce::TextButton::buttonColourId, panel);
-        tab.setColour(juce::TextButton::buttonOnColourId, (i == 0 || i == 10 ? cyan : i < 7 ? amber : green).withAlpha(.38f));
         tab.onClick = [this, i] { setModule(i); };
         addAndMakeVisible(tab);
     }
+    refreshTabColours();
     addAndMakeVisible(pageTitle);
     addAndMakeVisible(viewport);
     viewport.setViewedComponent(&page, false);
@@ -597,7 +628,7 @@ HexionEditor::HexionEditor(std::shared_ptr<const Patch> patch, double sampleRate
     keyboard.setLowestVisibleKey(48);
     keyboard.setWantsKeyboardFocus(false);
     keyboard.setScrollButtonsVisible(false);
-    keyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, amber.withAlpha(.6f));
+    refreshKeyboardColours();
     keys.addListener(this);
     setModule(1);
     setSize(1110, 700);
@@ -644,7 +675,100 @@ void HexionEditor::resized()
 
 void HexionEditor::paint(juce::Graphics& graphics)
 {
-    graphics.fillAll(chassis);
+    graphics.fillAll(colours.bg);
+}
+
+juce::Colour HexionEditor::moduleAccent() const noexcept
+{
+    return (module == 0 || module > rows) ? colours.audio
+         : (module <= operators) ? colours.warn
+         : colours.signal;
+}
+
+void HexionEditor::refreshTabColours()
+{
+    for (int i = 0; i < static_cast<int>(tabs.size()); ++i)
+    {
+        auto& tab = tabs[static_cast<std::size_t>(i)];
+        const auto tabAccent = (i == 0 || i == 10 ? colours.audio : i < 7 ? colours.warn : colours.signal);
+        tab.setColour(juce::TextButton::buttonColourId, colours.surface);
+        tab.setColour(juce::TextButton::buttonOnColourId, tabAccent.withAlpha(colours.isLight ? .26f : .38f));
+        tab.setColour(juce::TextButton::textColourOffId, colours.ink);
+        tab.setColour(juce::TextButton::textColourOnId, colours.ink);
+    }
+}
+
+void HexionEditor::refreshKeyboardColours()
+{
+    keyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, colours.warn.withAlpha(.6f));
+    keyboard.setColour(juce::MidiKeyboardComponent::whiteNoteColourId,
+                       colours.isLight ? juce::Colour(0xffffffff) : juce::Colour(0xffeef2f6));
+    keyboard.setColour(juce::MidiKeyboardComponent::blackNoteColourId,
+                       colours.isLight ? juce::Colour(0xff2b323d) : juce::Colour(0xff1b212c));
+    keyboard.setColour(juce::MidiKeyboardComponent::keySeparatorLineColourId, colours.border);
+    keyboard.setColour(juce::MidiKeyboardComponent::shadowColourId,
+                       colours.isLight ? juce::Colours::black.withAlpha(0.18f) : juce::Colours::black.withAlpha(0.45f));
+    keyboard.setColour(juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, colours.audio.withAlpha(0.28f));
+}
+
+void HexionEditor::styleComboBox(juce::ComboBox& combo) const
+{
+    combo.setColour(juce::ComboBox::backgroundColourId, colours.canvas);
+    combo.setColour(juce::ComboBox::outlineColourId, colours.border);
+    combo.setColour(juce::ComboBox::textColourId, colours.ink);
+    combo.setColour(juce::ComboBox::arrowColourId, colours.textSec);
+}
+
+void HexionEditor::styleSlider(juce::Slider& slider, juce::Colour trackColour) const
+{
+    slider.setColour(juce::Slider::trackColourId, trackColour);
+    slider.setColour(juce::Slider::thumbColourId, colours.accent);
+    slider.setColour(juce::Slider::backgroundColourId, colours.canvas);
+    slider.setColour(juce::Slider::textBoxTextColourId, colours.ink);
+    slider.setColour(juce::Slider::textBoxBackgroundColourId, colours.canvas);
+    slider.setColour(juce::Slider::textBoxOutlineColourId, colours.border);
+}
+
+void HexionEditor::applyTheme(const WorkspaceTheme& theme)
+{
+    colours = theme.pluginColours();
+    sendLookAndFeelChange();
+    const auto activeAccent = moduleAccent();
+    title.setColour(juce::Label::textColourId, colours.audio);
+    patchLabel.setColour(juce::Label::textColourId, colours.textSec);
+    pageTitle.setColour(juce::Label::textColourId, activeAccent);
+    performance.setColour(juce::Label::textColourId, lastAudioLoadHigh ? colours.warn : colours.textSec);
+    styleComboBox(presets);
+    refreshTabColours();
+    refreshKeyboardColours();
+    matrix->applyTheme();
+    for (const auto& fPtr : fields)
+    {
+        auto& f = *fPtr;
+        f.name.setColour(juce::Label::textColourId, colours.textSec);
+        if (f.type == Field::number)
+            styleSlider(f.slider, activeAccent);
+        else if (f.type == Field::choice)
+            styleComboBox(f.choices);
+        else if (f.type == Field::binary)
+        {
+            f.toggle.setColour(juce::ToggleButton::textColourId, colours.ink);
+            f.toggle.setColour(juce::ToggleButton::tickColourId, activeAccent);
+            f.toggle.setColour(juce::ToggleButton::tickDisabledColourId, colours.textMuted);
+        }
+    }
+    for (const auto& item : pageItems)
+    {
+        if (auto* heading = dynamic_cast<juce::Label*>(item.get()))
+            heading->setColour(juce::Label::textColourId, colours.ink);
+        else if (auto* combo = dynamic_cast<juce::ComboBox*>(item.get()))
+            styleComboBox(*combo);
+    }
+    for (auto* plot : plots)
+        plot->repaint();
+    pad->repaint();
+    keyboard.repaint();
+    repaint();
 }
 
 void HexionEditor::paintOverChildren(juce::Graphics& g)
@@ -771,8 +895,9 @@ void HexionEditor::timerCallback()
             stats.add("Audio CPU " + juce::String(*load.audioLoad * 100, 0) + "%");
         if (load.residentBytes)
             stats.add("RAM " + juce::String(static_cast<double>(*load.residentBytes) / (1024 * 1024), 0) + " MiB");
+        lastAudioLoadHigh = load.audioLoad && *load.audioLoad > .85;
         performance.setText(stats.joinIntoString("  |  "), juce::dontSendNotification);
-        performance.setColour(juce::Label::textColourId, load.audioLoad && *load.audioLoad > .85 ? amber : dim);
+        performance.setColour(juce::Label::textColourId, lastAudioLoadHigh ? colours.warn : colours.textSec);
     }
 }
 
@@ -857,7 +982,7 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
     f.autoTarget = std::move(autoTarget);
     f.body.addAndMakeVisible(f.name);
     const auto name = juce::String::fromUTF8(spec.name);
-    label(f.name, name, 13, dim);
+    label(f.name, name, 13, colours.textSec);
     f.name.setTooltip(name);
     if (spec.choices != nullptr)
     {
@@ -865,6 +990,7 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
         f.min = static_cast<int>(spec.min);
         f.body.addAndMakeVisible(f.choices);
         f.choices.setTitle(name);
+        styleComboBox(f.choices);
         f.choices.addItemList(options(juce::String::fromUTF8(spec.choices)), 1);
         f.choices.onChange = [this, &f] { f.set(static_cast<float>(f.choices.getSelectedId() + f.min - 1)); change(); };
     }
@@ -873,6 +999,9 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
         f.type = Field::binary;
         f.body.addAndMakeVisible(f.toggle);
         f.toggle.setButtonText(name);
+        f.toggle.setColour(juce::ToggleButton::textColourId, colours.ink);
+        f.toggle.setColour(juce::ToggleButton::tickColourId, moduleAccent());
+        f.toggle.setColour(juce::ToggleButton::tickDisabledColourId, colours.textMuted);
         f.toggle.onClick = [this, &f] { f.set(f.toggle.getToggleState() ? 1.f : 0.f); change(); };
         f.name.setVisible(false);
     }
@@ -887,7 +1016,7 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
         const auto unit = juce::String::fromUTF8(spec.unit);
         if (unit == " Hz" && spec.max >= 1000) f.slider.setSkewFactorFromMidPoint(1000);
         f.slider.setTextValueSuffix(unit);
-        f.slider.setColour(juce::Slider::trackColourId, module > 0 && module < 7 ? amber : module < 10 && module > 6 ? green : cyan);
+        styleSlider(f.slider, moduleAccent());
         f.slider.onDragStart = [this] { beginGesture(); };
         f.slider.onDragEnd = [this] { finishGesture(); };
         f.slider.onValueChange = [this, &f] { f.set(static_cast<float>(f.slider.getValue())); change(); };
@@ -916,7 +1045,7 @@ HexionEditor::Field& HexionEditor::field(const Control& spec, std::function<floa
 void HexionEditor::section(juce::String text)
 {
     auto heading = std::make_unique<juce::Label>();
-    label(*heading, text, 15);
+    label(*heading, text, 15, colours.ink);
     page.addAndMakeVisible(*heading);
     layout.emplace_back(heading.get(), 30);
     pageItems.push_back(std::move(heading));
@@ -926,6 +1055,7 @@ void HexionEditor::selector(juce::String name, juce::String items, int index, st
 {
     auto select = std::make_unique<juce::ComboBox>();
     select->setTitle(name);
+    styleComboBox(*select);
     select->addItemList(options(items), 1);
     select->setSelectedId(index + 1, juce::dontSendNotification);
     auto* control = select.get();
@@ -944,7 +1074,7 @@ void HexionEditor::selector(juce::String name, juce::String items, int index, st
 
 void HexionEditor::graph(Graph type, int height)
 {
-    auto plot = std::make_unique<Plot>(*this, type);
+    auto plot = std::make_unique<Plot>(*this, colours, type);
     plots.push_back(plot.get());
     page.addAndMakeVisible(*plot);
     layout.emplace_back(plot.get(), height);
@@ -995,7 +1125,7 @@ void HexionEditor::rebuild()
     };
     if (module == 0)
     {
-        label(pageTitle, "Main", 19, cyan);
+        label(pageTitle, "Main", 19, colours.audio);
         section("Quality and voice");
         bind(mainControls, model.global, main::draft, main::order);
         section("Unison and output");
@@ -1006,7 +1136,7 @@ void HexionEditor::rebuild()
     }
     else if (module <= operators)
     {
-        label(pageTitle, "Operator " + juce::String(module), 19, amber);
+        label(pageTitle, "Operator " + juce::String(module), 19, colours.warn);
         selector("Operator panel", "Oscillator|Harmonics|Articulation", pane, [this](int i) { pane = i; point = -1; rebuild(); });
         auto& osc = model.osc[module - 1];
         if (pane == 0)
@@ -1036,7 +1166,7 @@ void HexionEditor::rebuild()
     }
     else if (module <= rows)
     {
-        label(pageTitle, "Filter " + juce::String(module - operators), 19, green);
+        label(pageTitle, "Filter " + juce::String(module - operators), 19, colours.signal);
         selector("Filter panel", "Filter|Waveshaper|Articulation", pane, [this](int i) { pane = i; point = -1; rebuild(); });
         auto& f = model.filter[module - operators - 1];
         if (pane == 0)
@@ -1057,7 +1187,7 @@ void HexionEditor::rebuild()
     }
     else
     {
-        label(pageTitle, "Effects", 19, cyan);
+        label(pageTitle, "Effects", 19, colours.audio);
         selector("Effects panel", "Chorus|Delay 1|Delay 2|Delay 3|Reverb", pane, [this](int i) { pane = i; rebuild(); });
         if (pane == 0) bind(chorusControls, model.chorus, 0, chorus::count);
         else if (pane == 4) bind(roomControls, model.room, 0, room::count);
@@ -1203,20 +1333,34 @@ void HexionEditor::removeCurvePoint(int index)
     change();
 }
 
-HexionWindow::HexionWindow(const juce::String& name, std::unique_ptr<HexionEditor> content)
-    : DocumentWindow(name, chassis, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
+HexionWindow::HexionWindow(const juce::String& name,
+                           std::unique_ptr<HexionEditor> content,
+                           PluginWindowHost* host,
+                           const WorkspaceTheme* theme)
+    : PluginWindowFrame(name,
+                        host,
+                        theme,
+                        juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton)
 {
-    setUsingNativeTitleBar(true);
     setResizable(true, false);
     setResizeLimits(810, 555, 1700, 1200);
     setContentOwned(content.release(), true);
-    centreWithSize(getWidth(), getHeight());
+    if (theme != nullptr)
+        applyTheme(*theme);
+    placeAttachedInitial(getWidth(), getHeight());
 }
 
 HexionWindow::~HexionWindow()
 {
-    editor().releaseKeys();
+    if (getContentComponent() != nullptr)
+        editor().releaseKeys();
     clearContentComponent();
+}
+
+void HexionWindow::onThemeChanged(const WorkspaceTheme& theme)
+{
+    if (getContentComponent() != nullptr)
+        editor().applyTheme(theme);
 }
 
 HexionEditor& HexionWindow::editor() { return *static_cast<HexionEditor*>(getContentComponent()); }
@@ -1230,6 +1374,7 @@ void HexionWindow::closeButtonPressed()
 
 void HexionWindow::activeWindowStatusChanged()
 {
+    PluginWindowFrame::activeWindowStatusChanged();
     if (!isActiveWindow() && getContentComponent() != nullptr) editor().releaseKeys();
 }
 

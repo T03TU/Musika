@@ -6,6 +6,7 @@
 #include "../engine/Project.h"
 #include "../engine/SamplerSettings.h"
 #include "AutomationUiHelper.h"
+#include "PluginWindowFrame.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
@@ -50,6 +51,7 @@ public:
     void updateBusCount(int busCount);
     void setProcessing(bool isProcessing);
     bool isProcessing() const noexcept { return processingState; }
+    void applyTheme(const WorkspaceTheme& theme);
     void finishGesture();
     bool isEditing() const noexcept { return dragging; }
     int getChannelId() const noexcept { return channelId; }
@@ -79,6 +81,8 @@ public:
     std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
 
 private:
+    enum class ColourRole { signal = 0, warn, audio, crit };
+
     class SamplerLookAndFeel;
     class IconButton;
     class LedToggle;
@@ -86,9 +90,11 @@ private:
     class WaveformView;
     class EnvelopePlot;
 
+    void initLabel(juce::Label& lbl, const juce::String& text, bool isInk,
+                   juce::Justification just = juce::Justification::centred, float size = 10.0f);
     void configureKnob(juce::Slider& slider, double min, double max, double step, double resetVal,
                        const juce::String& tooltip, std::function<void()> onChange,
-                       juce::Colour ringColour = juce::Colours::transparentBlack,
+                       ColourRole ringRole = ColourRole::signal,
                        std::function<juce::String(double)> formatter = {});
     void showReadout(const juce::String& title, const juce::String& value);
     void updateIdleReadout();
@@ -116,8 +122,14 @@ private:
     bool processingState { false };
     AutomationFlashState flashState;
 
+    workspace::PluginColours colors { workspace::resolvePluginColours(workspace::palettes.front()) };
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
+
     std::unique_ptr<SamplerLookAndFeel> samplerLook;
     std::vector<std::pair<juce::Slider*, std::unique_ptr<juce::MouseListener>>> sliderHooks;
+    std::vector<std::pair<juce::Slider*, ColourRole>> knobRingRoles;
+    std::vector<juce::Label*> inkLabels;
+    std::vector<juce::Label*> secLabels;
 
     // Header bar
     std::array<std::unique_ptr<IconButton>, 3> tabButtons;
@@ -179,10 +191,13 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser;
 };
 
-class ChannelSamplerWindow final : public juce::DocumentWindow
+class ChannelSamplerWindow final : public PluginWindowFrame
 {
 public:
-    ChannelSamplerWindow(const juce::String& title, std::unique_ptr<ChannelSamplerEditor> content);
+    ChannelSamplerWindow(const juce::String& title,
+                         std::unique_ptr<ChannelSamplerEditor> content,
+                         PluginWindowHost* host = nullptr,
+                         const WorkspaceTheme* theme = nullptr);
     ~ChannelSamplerWindow() override;
 
     void closeButtonPressed() override;
@@ -191,5 +206,8 @@ public:
     void updateTitle(const juce::String& channelName, int destination, const juce::String& busDisplayName = {});
 
     std::function<bool(const juce::KeyPress&)> onShortcut;
+
+protected:
+    void onThemeChanged(const WorkspaceTheme& theme) override;
 };
 } // namespace musika::ui

@@ -15,6 +15,10 @@ In the Browser, open **PLUGINS → Generators** or search for **Hexion**. Drag i
 
 The X/Y pad is available on every tab. The matrix stays visible on the right. Drag a dial vertically, use the arrow keys to adjust it by 1%, or double-click to reset it. Hold Shift with the arrow keys for 10% steps. The value and direction appear below the matrix. Drag on the harmonics plot to edit adjacent partials, or use **Partial** and the numeric value for a single partial.
 
+### Window Chrome & Live Theme Sync
+
+`HexionWindow` derives from `PluginWindowFrame` with a custom theme-synced `30 px` title bar (`setUsingNativeTitleBar(false)`) and attach/detach subwindow hosting (title-bar **Detach** `↗` / **Attach** `↙` button or double-click). `HexionEditor::applyTheme(const WorkspaceTheme&)` maps every surface, dial, matrix cell, plot, keyboard, and label to `workspace::PluginColours` so all 9 presets (including light-mode **Daylight Studio**) and custom overrides update live—with zero DSP or runtime performance changes. See [Workspace UI specification](WORKSPACE_UI_SPEC.md).
+
 | Factory patch | Signal and character |
 | --- | --- |
 | **Neuro FM Bass** | A sine carrier with a 2× modulator, modulator feedback, and a short release |
