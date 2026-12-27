@@ -15,23 +15,6 @@ using namespace engine;
 
 namespace
 {
-const juce::Colour flChassis   { 0xff1b1f25 };
-const juce::Colour flHeader    { 0xff20252c };
-const juce::Colour flPanel     { 0xff242930 };
-const juce::Colour flDark      { 0xff14171c };
-const juce::Colour flBorder    { 0xff121519 };
-const juce::Colour flHighlight { 0xff38404b };
-const juce::Colour flDivider   { 0xff303741 };
-const juce::Colour flAmber     { 0xffff9c2a };
-const juce::Colour flGreen     { 0xff57e369 };
-const juce::Colour flCyan      { 0xff38bdf8 };
-const juce::Colour flPurple    { 0xffa78bfa };
-const juce::Colour flRed       { 0xffff6b5b };
-const juce::Colour flLcdBg     { 0xff5f2b2d };
-const juce::Colour flLcdText   { 0xffe8babd };
-const juce::Colour flText      { 0xffdde3ec };
-const juce::Colour flDim       { 0xff8d97a6 };
-
 const juce::Identifier ringColourProp { "autoClipRingColour" };
 const juce::Identifier bipolarProp    { "autoClipKnobBipolar" };
 
@@ -55,7 +38,7 @@ constexpr std::array<SwatchColourEntry, 11> flClipPalette {{
     { "Cool Slate",      0xff94a3b8u }
 }};
 
-void initSmallLabel(juce::Label& lbl, const juce::String& text, juce::Colour col = flDim,
+void initSmallLabel(juce::Label& lbl, const juce::String& text, juce::Colour col,
                     juce::Justification just = juce::Justification::centred, float size = 10.0f)
 {
     lbl.setText(text, juce::dontSendNotification);
@@ -94,11 +77,60 @@ juce::String resolveTargetDisplayName(const Project& project, const AutomationTa
 } // namespace
 
 // =============================================================================
-// FL-Inspired LookAndFeel (Beveled Value-Arc Rotary Knobs, Recessed Combos/Buttons)
+// Theme-Synced LookAndFeel (Beveled Value-Arc Rotary Knobs, Recessed Combos/Buttons)
 // =============================================================================
 class AutomationClipEditor::ClipLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
+    ClipLookAndFeel()
+    {
+        applyColours(workspace::resolvePluginColours(workspace::palettes.front()),
+                     workspace::ThemeOverrides::defaultCornerRadius);
+    }
+
+    void applyColours(const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        cornerRadius = juce::jlimit(workspace::ThemeOverrides::minCornerRadius,
+                                    workspace::ThemeOverrides::maxCornerRadius,
+                                    radius);
+
+        auto scheme = c.isLight ? getLightColourScheme() : getDarkColourScheme();
+        scheme.setUIColour(ColourScheme::windowBackground, c.bg);
+        scheme.setUIColour(ColourScheme::widgetBackground, c.elevated);
+        scheme.setUIColour(ColourScheme::menuBackground, c.surface);
+        scheme.setUIColour(ColourScheme::defaultText, c.ink);
+        scheme.setUIColour(ColourScheme::highlightedFill, c.accent);
+        scheme.setUIColour(ColourScheme::highlightedText, c.onAccent);
+        setColourScheme(scheme);
+
+        setColour(juce::Label::textColourId, c.ink);
+        setColour(juce::ComboBox::backgroundColourId, c.canvas);
+        setColour(juce::ComboBox::textColourId, c.ink);
+        setColour(juce::ComboBox::outlineColourId, c.borderStrong);
+        setColour(juce::PopupMenu::backgroundColourId, c.surface);
+        setColour(juce::PopupMenu::textColourId, c.ink);
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, c.isLight ? c.accentSoft : c.elevated);
+        setColour(juce::PopupMenu::highlightedTextColourId, c.ink);
+        setColour(juce::ListBox::backgroundColourId, c.canvas);
+        setColour(juce::ListBox::outlineColourId, c.border);
+        setColour(juce::TextEditor::backgroundColourId, c.canvas);
+        setColour(juce::TextEditor::textColourId, c.ink);
+        setColour(juce::TextEditor::outlineColourId, c.borderStrong);
+        setColour(juce::TextEditor::focusedOutlineColourId, c.audio);
+        setColour(juce::TextEditor::highlightColourId, c.accentSoft);
+        setColour(juce::TextEditor::highlightedTextColourId, c.ink);
+        setColour(juce::Slider::backgroundColourId, c.canvas);
+        setColour(juce::Slider::thumbColourId, c.warn);
+        setColour(juce::Slider::trackColourId, c.audio);
+        setColour(juce::Slider::textBoxTextColourId, c.ink);
+        setColour(juce::Slider::textBoxBackgroundColourId, c.canvas);
+        setColour(juce::Slider::textBoxOutlineColourId, c.borderStrong);
+        setColour(juce::ScrollBar::backgroundColourId, juce::Colours::transparentBlack);
+        setColour(juce::ScrollBar::thumbColourId, c.textSec.withAlpha(c.isLight ? 0.45f : 0.42f));
+        setColour(juce::ScrollBar::trackColourId, c.canvas);
+    }
+
     void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float sliderPos,
                           float rotaryStartAngle, float rotaryEndAngle, juce::Slider& slider) override
     {
@@ -114,7 +146,7 @@ public:
 
         const juce::Colour accent = slider.getProperties().contains(ringColourProp)
             ? juce::Colour::fromString(slider.getProperties()[ringColourProp].toString())
-            : flAmber;
+            : colors.warn;
         const bool bipolar = static_cast<bool>(slider.getProperties().getWithDefault(bipolarProp, false));
 
         // Background track arc
@@ -122,7 +154,7 @@ public:
         juce::Path trackPath;
         trackPath.addCentredArc(centre.x, centre.y, trackRadius, trackRadius,
                                 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-        g.setColour(flDark.withMultipliedAlpha(alpha));
+        g.setColour((colors.isLight ? colors.border.withAlpha(0.85f) : colors.canvas).withMultipliedAlpha(alpha));
         g.strokePath(trackPath, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // Active value arc
@@ -133,32 +165,41 @@ public:
             juce::Path valArc;
             valArc.addCentredArc(centre.x, centre.y, trackRadius, trackRadius,
                                  0.0f, std::min(anchorAngle, angle), std::max(anchorAngle, angle), true);
-            g.setColour((hovered ? accent.brighter(0.2f) : accent).withMultipliedAlpha(alpha));
+            const auto hotAccent = colors.isLight ? accent.darker(0.12f) : accent.brighter(0.2f);
+            g.setColour((hovered ? hotAccent : accent).withMultipliedAlpha(alpha));
             g.strokePath(valArc, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        // Subtle drop shadow + beveled metallic cap
+        // Subtle drop shadow + beveled cap
         const auto cap = juce::Rectangle<float>(radius * 1.66f, radius * 1.66f).withCentre(centre);
-        g.setColour(juce::Colour(0x66000000).withMultipliedAlpha(alpha));
+        g.setColour((colors.isLight ? juce::Colour(0x28000000) : juce::Colour(0x66000000)).withMultipliedAlpha(alpha));
         g.fillEllipse(cap.translated(0.0f, 1.4f));
 
-        juce::ColourGradient grad(hovered ? juce::Colour(0xff525b67) : juce::Colour(0xff464e59),
+        const auto capTop = colors.isLight
+            ? (hovered ? colors.elevated : colors.surface.brighter(0.04f))
+            : (hovered ? colors.elevatedHover.brighter(0.10f) : colors.elevated.brighter(0.05f));
+        const auto capBot = colors.isLight
+            ? colors.canvas.darker(0.08f)
+            : colors.bg.darker(0.12f);
+
+        juce::ColourGradient grad(capTop,
                                   centre.x - radius * 0.35f, centre.y - radius * 0.4f,
-                                  juce::Colour(0xff20242a),
+                                  capBot,
                                   centre.x + radius * 0.5f, centre.y + radius * 0.55f, true);
         g.setGradientFill(grad);
         g.fillEllipse(cap);
 
-        g.setColour(flBorder.withMultipliedAlpha(alpha));
+        g.setColour(colors.borderStrong.withMultipliedAlpha(alpha));
         g.drawEllipse(cap, 1.2f);
-        g.setColour(juce::Colour(0x33ffffff).withMultipliedAlpha(alpha));
+        g.setColour((colors.isLight ? juce::Colours::white.withAlpha(0.65f) : colors.ink.withAlpha(0.16f)).withMultipliedAlpha(alpha));
         g.drawEllipse(cap.reduced(1.0f), 0.7f);
 
         // Pointer tick
         const float capR = cap.getWidth() * 0.5f;
         const auto inner = centre.getPointOnCircumference(capR * 0.28f, angle);
         const auto outer = centre.getPointOnCircumference(capR * 0.84f, angle);
-        g.setColour((hovered ? accent.brighter(0.25f) : accent).withMultipliedAlpha(alpha));
+        const auto ptrAccent = colors.isLight ? accent.darker(0.15f) : accent.brighter(0.25f);
+        g.setColour((hovered ? ptrAccent : accent).withMultipliedAlpha(alpha));
         g.drawLine({ inner, outer }, 2.1f);
     }
 
@@ -168,11 +209,12 @@ public:
         const auto area = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(0.5f);
         const float alpha = box.isEnabled() ? 1.0f : 0.45f;
         const bool hot = box.isMouseOver() || isButtonDown;
+        const float r = std::clamp(cornerRadius * 0.67f, 2.0f, 8.0f);
 
-        g.setColour(flDark.withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(area, 4.0f);
-        g.setColour((hot ? juce::Colour(0xff4b5563) : flHighlight).withMultipliedAlpha(alpha));
-        g.drawRoundedRectangle(area, 4.0f, 1.0f);
+        g.setColour(colors.canvas.withMultipliedAlpha(alpha));
+        g.fillRoundedRectangle(area, r);
+        g.setColour((hot ? colors.accentBorder : colors.borderStrong).withMultipliedAlpha(alpha));
+        g.drawRoundedRectangle(area, r, 1.0f);
 
         const float cx = static_cast<float>(width) - 12.0f;
         const float cy = static_cast<float>(height) * 0.5f;
@@ -180,7 +222,7 @@ public:
         chevron.startNewSubPath(cx - 3.5f, cy - 1.5f);
         chevron.lineTo(cx, cy + 2.5f);
         chevron.lineTo(cx + 3.5f, cy - 1.5f);
-        g.setColour(flDim.withMultipliedAlpha(alpha));
+        g.setColour(colors.textSec.withMultipliedAlpha(alpha));
         g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
@@ -188,13 +230,13 @@ public:
     {
         label.setBounds(7, 1, std::max(1, box.getWidth() - 24), std::max(1, box.getHeight() - 2));
         label.setFont(juce::Font(juce::FontOptions(11.0f)));
-        label.setColour(juce::Label::textColourId, flText);
+        label.setColour(juce::Label::textColourId, colors.ink);
     }
 
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override
     {
-        g.fillAll(juce::Colour(0xff1b1f25));
-        g.setColour(flHighlight);
+        g.fillAll(colors.surface);
+        g.setColour(colors.borderStrong);
         g.drawRect(0, 0, width, height, 1);
     }
 
@@ -205,23 +247,25 @@ public:
     {
         if (isSeparator)
         {
-            g.setColour(flDivider);
+            g.setColour(colors.border);
             g.fillRect(area.reduced(8, 0).withHeight(1).withCentre(area.getCentre()));
             return;
         }
         auto r = area.reduced(3, 1);
         if (isHighlighted && isActive)
         {
-            g.setColour(juce::Colour(0xff2e3540));
+            g.setColour(colors.isLight ? colors.accentSoft : colors.elevated);
             g.fillRoundedRectangle(r.toFloat(), 3.0f);
         }
-        const juce::Colour baseCol = textColour != nullptr ? *textColour : flText;
-        g.setColour(isActive ? (isHighlighted ? baseCol.brighter(0.15f) : baseCol.withAlpha(0.92f)) : flDim.withAlpha(0.45f));
+        const juce::Colour baseCol = textColour != nullptr ? *textColour : colors.ink;
+        const auto activeCol = isHighlighted ? (colors.isLight ? baseCol : baseCol.brighter(0.15f))
+                                             : baseCol.withAlpha(0.92f);
+        g.setColour(isActive ? activeCol : colors.textSec.withAlpha(0.45f));
         g.setFont(juce::Font(juce::FontOptions(11.5f)));
         g.drawFittedText(text, r.reduced(16, 0), juce::Justification::centredLeft, 1);
         if (isTicked)
         {
-            g.setColour(flAmber);
+            g.setColour(colors.warn);
             g.fillEllipse(static_cast<float>(r.getX() + 5), static_cast<float>(r.getCentreY() - 3), 6.0f, 6.0f);
         }
         if (hasSubMenu)
@@ -243,23 +287,26 @@ public:
         const bool toggled = button.getToggleState();
         const float alpha = button.isEnabled() ? 1.0f : 0.40f;
         const auto role = button.getComponentID();
+        const float r = std::clamp(cornerRadius * 0.67f, 2.0f, 8.0f);
 
-        juce::Colour accent = flAmber;
-        if (role == "purple") accent = flPurple;
-        else if (role == "cyan") accent = flCyan;
-        else if (role == "green") accent = flGreen;
-        else if (role == "red") accent = flRed;
+        juce::Colour accent = colors.warn;
+        if (role == "purple") accent = colors.accent;
+        else if (role == "cyan") accent = colors.audio;
+        else if (role == "green") accent = colors.signal;
+        else if (role == "red") accent = colors.crit;
 
-        juce::Colour bg = toggled ? juce::Colour(0xff1e242c) : juce::Colour(0xff2a3038);
+        juce::Colour bg = toggled
+            ? (colors.isLight ? accent.withAlpha(0.14f) : colors.canvas.interpolatedWith(colors.surface, 0.40f))
+            : colors.elevated;
         if (shouldDrawButtonAsDown)
-            bg = bg.darker(0.18f);
+            bg = bg.darker(colors.isLight ? 0.12f : 0.18f);
         else if (shouldDrawButtonAsHighlighted)
-            bg = bg.brighter(0.12f);
+            bg = colors.isLight ? (toggled ? accent.withAlpha(0.22f) : colors.elevatedHover) : bg.brighter(0.12f);
 
         g.setColour(bg.withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(bounds, 4.0f);
-        g.setColour((toggled ? accent.withAlpha(0.65f) : flHighlight).withMultipliedAlpha(alpha));
-        g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+        g.fillRoundedRectangle(bounds, r);
+        g.setColour((toggled ? accent.withAlpha(0.65f) : colors.borderStrong).withMultipliedAlpha(alpha));
+        g.drawRoundedRectangle(bounds, r, 1.0f);
 
         if (toggled)
         {
@@ -275,17 +322,34 @@ public:
         const float alpha = button.isEnabled() ? 1.0f : 0.40f;
         const auto role = button.getComponentID();
 
-        juce::Colour accent = flAmber;
-        if (role == "purple") accent = flPurple;
-        else if (role == "cyan") accent = flCyan;
-        else if (role == "green") accent = flGreen;
-        else if (role == "red") accent = flRed;
+        juce::Colour accent = colors.warn;
+        if (role == "purple") accent = colors.accent;
+        else if (role == "cyan") accent = colors.audio;
+        else if (role == "green") accent = colors.signal;
+        else if (role == "red") accent = colors.crit;
 
-        const juce::Colour fg = toggled ? accent : (shouldDrawButtonAsHighlighted ? flText : flText.withAlpha(0.86f));
+        const juce::Colour fg = toggled ? accent : (shouldDrawButtonAsHighlighted ? colors.ink : colors.ink.withAlpha(0.86f));
         g.setColour(fg.withMultipliedAlpha(alpha));
         const float fontSize = button.getHeight() <= 22 ? 10.2f : 11.0f;
         g.setFont(juce::Font(juce::FontOptions(fontSize, toggled || role == "pill" ? juce::Font::bold : juce::Font::plain)));
         g.drawFittedText(button.getButtonText(), button.getLocalBounds().reduced(4, 1), juce::Justification::centred, 1);
+    }
+
+    void drawScrollbar(juce::Graphics& g, juce::ScrollBar&, int x, int y, int width, int height,
+                       bool isScrollbarVertical, int thumbStartPosition, int thumbSize,
+                       bool isMouseOver, bool isMouseDown) override
+    {
+        if (thumbSize <= 0)
+            return;
+        juce::Rectangle<int> thumbBounds;
+        if (isScrollbarVertical)
+            thumbBounds = { x + 2, thumbStartPosition + 1, std::max(1, width - 4), std::max(1, thumbSize - 2) };
+        else
+            thumbBounds = { thumbStartPosition + 1, y + 2, std::max(1, thumbSize - 2), std::max(1, height - 4) };
+
+        const float alpha = isMouseDown ? 0.85f : (isMouseOver ? 0.68f : 0.42f);
+        g.setColour(colors.textSec.withAlpha(alpha));
+        g.fillRoundedRectangle(thumbBounds.toFloat(), 3.0f);
     }
 
     void drawLabel(juce::Graphics& g, juce::Label& label) override
@@ -303,19 +367,31 @@ public:
                              label.getMinimumHorizontalScale());
         }
     }
+
+private:
+    workspace::PluginColours colors;
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
 };
 
 // =============================================================================
-// FL-Style LED Toggle Switch
+// Theme-Synced LED Toggle Switch
 // =============================================================================
 class AutomationClipEditor::LedToggle final : public juce::Component,
                                               public juce::SettableTooltipClient
 {
 public:
-    LedToggle(const juce::String& labelText, juce::Colour activeColour, bool isHeaderPill = false)
-        : text(labelText), litColour(activeColour), headerPill(isHeaderPill)
+    LedToggle(const juce::String& labelText, juce::Colour activeColour,
+              const workspace::PluginColours& initColours, bool isHeaderPill = false)
+        : text(labelText), litColour(activeColour), colors(initColours), headerPill(isHeaderPill)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void applyColours(const workspace::PluginColours& c, juce::Colour activeColour)
+    {
+        colors = c;
+        litColour = activeColour;
+        repaint();
     }
 
     void setToggleState(bool shouldBeOn)
@@ -342,14 +418,18 @@ public:
                 g.setColour(litColour.withAlpha(0.24f * alpha));
                 g.fillEllipse(dotBox.expanded(2.5f));
             }
-            g.setColour((on ? juce::Colour(0xff387837) : juce::Colour(0xff23272c)).withMultipliedAlpha(alpha));
+            const auto offWell = colors.canvas;
+            const auto onWell = colors.isLight ? litColour.darker(0.10f) : litColour.darker(0.45f);
+            g.setColour((on ? onWell : offWell).withMultipliedAlpha(alpha));
             g.fillEllipse(dotBox);
-            g.setColour(flBorder.withMultipliedAlpha(alpha));
+            g.setColour(colors.borderStrong.withMultipliedAlpha(alpha));
             g.drawEllipse(dotBox, 1.4f);
-            g.setColour((on ? juce::Colour(0xffb8ff9e) : (hot ? juce::Colour(0xff6b7583) : juce::Colour(0xff4e5661))).withMultipliedAlpha(alpha));
+            const auto offCore = hot ? colors.textSec : colors.borderStrong;
+            const auto onCore = colors.isLight ? litColour.brighter(0.35f) : litColour.brighter(0.55f);
+            g.setColour((on ? onCore : offCore).withMultipliedAlpha(alpha));
             g.fillEllipse(dotBox.reduced(4.0f));
 
-            g.setColour((hot ? flText : flDim).withMultipliedAlpha(alpha));
+            g.setColour((hot ? colors.ink : colors.textSec).withMultipliedAlpha(alpha));
             g.setFont(juce::Font(juce::FontOptions(8.5f, juce::Font::bold)));
             g.drawText(text, 0, 22, getWidth(), 12, juce::Justification::centred);
             return;
@@ -361,15 +441,16 @@ public:
             g.setColour(litColour.withAlpha(0.22f * alpha));
             g.fillEllipse(dot.expanded(2.0f));
         }
-        g.setColour((on ? litColour.darker(0.60f) : juce::Colour(0xff1e2227)).withMultipliedAlpha(alpha));
+        const auto onHousing = colors.isLight ? litColour.darker(0.15f) : litColour.darker(0.55f);
+        g.setColour((on ? onHousing : colors.canvas).withMultipliedAlpha(alpha));
         g.fillEllipse(dot);
-        g.setColour((on ? litColour.withAlpha(0.85f) : (hot ? juce::Colour(0xff6a7482) : juce::Colour(0xff4d5561))).withMultipliedAlpha(alpha));
+        g.setColour((on ? litColour.withAlpha(0.85f) : (hot ? colors.textSec : colors.borderStrong)).withMultipliedAlpha(alpha));
         g.drawEllipse(dot, 1.3f);
 
-        g.setColour((on ? litColour : juce::Colour(0xff555e6b)).withMultipliedAlpha(alpha));
+        g.setColour((on ? litColour : colors.borderStrong).withMultipliedAlpha(alpha));
         g.fillEllipse(dot.reduced(4.0f));
 
-        g.setColour((hot ? flText.brighter(0.1f) : (on ? flText : flDim)).withMultipliedAlpha(alpha));
+        g.setColour((hot ? colors.ink : (on ? colors.ink : colors.textSec)).withMultipliedAlpha(alpha));
         g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         g.drawFittedText(text, 20, 0, std::max(1, getWidth() - 21), getHeight(), juce::Justification::centredLeft, 1);
     }
@@ -392,22 +473,31 @@ public:
 private:
     juce::String text;
     juce::Colour litColour;
+    workspace::PluginColours colors;
     bool headerPill { false };
     bool on { false };
     bool hovered { false };
 };
 
 // =============================================================================
-// FL-Style Red-Tinted Digital LCD Spinner (Root Note C5)
+// Theme-Synced Digital LCD Spinner (Root Note C5)
 // =============================================================================
 class AutomationClipEditor::LcdSpinner final : public juce::Component,
                                                public juce::SettableTooltipClient
 {
 public:
-    LcdSpinner(int minVal, int maxVal, int initialVal)
-        : minV(minVal), maxV(maxVal), val(initialVal)
+    LcdSpinner(int minVal, int maxVal, int initialVal,
+               const workspace::PluginColours& initColours, float initRadius)
+        : minV(minVal), maxV(maxVal), val(initialVal), colors(initColours), cornerRadius(initRadius)
     {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    }
+
+    void applyColours(const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        cornerRadius = radius;
+        repaint();
     }
 
     void setValue(int v, juce::NotificationType notify = juce::sendNotificationSync)
@@ -430,12 +520,16 @@ public:
     {
         const auto box = getLocalBounds().toFloat();
         const float alpha = isEnabled() ? 1.0f : 0.45f;
-        g.setColour((hovered ? flLcdBg.brighter(0.10f) : flLcdBg).withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(box, 3.5f);
-        g.setColour(juce::Colour(0xff221719).withMultipliedAlpha(alpha));
-        g.drawRoundedRectangle(box.reduced(0.5f), 3.5f, 1.0f);
+        const float r = std::clamp(cornerRadius * 0.58f, 2.0f, 6.0f);
+        const auto bg = hovered
+            ? (colors.isLight ? colors.lcdBg.darker(0.06f) : colors.lcdBg.brighter(0.10f))
+            : colors.lcdBg;
+        g.setColour(bg.withMultipliedAlpha(alpha));
+        g.fillRoundedRectangle(box, r);
+        g.setColour(colors.borderStrong.withMultipliedAlpha(alpha));
+        g.drawRoundedRectangle(box.reduced(0.5f), r, 1.0f);
 
-        g.setColour(flLcdText.withMultipliedAlpha(alpha));
+        g.setColour(colors.lcdText.withMultipliedAlpha(alpha));
         g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
         const juce::String text = formatter ? formatter(val) : juce::String(val);
         g.drawText(text, getLocalBounds(), juce::Justification::centred);
@@ -507,6 +601,8 @@ public:
 
 private:
     int minV {}, maxV {}, val {};
+    workspace::PluginColours colors;
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
     std::function<juce::String(int)> formatter;
     int dragStartY {}, dragStartVal {};
     bool dragChanged { false };
@@ -520,9 +616,17 @@ class AutomationClipEditor::ColourSwatchButton final : public juce::Component,
                                                        public juce::SettableTooltipClient
 {
 public:
-    ColourSwatchButton()
+    ColourSwatchButton(const workspace::PluginColours& initColours, float initRadius)
+        : colors(initColours), cornerRadius(initRadius), swatchColour(initColours.warn)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void applyColours(const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        cornerRadius = radius;
+        repaint();
     }
 
     void setColour(juce::Colour c)
@@ -538,12 +642,13 @@ public:
     {
         const auto r = getLocalBounds().toFloat().reduced(1.5f);
         const float alpha = isEnabled() ? 1.0f : 0.45f;
-        g.setColour(flDark.withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(r, 4.0f);
+        const float rad = std::clamp(cornerRadius * 0.67f, 2.0f, 8.0f);
+        g.setColour(colors.canvas.withMultipliedAlpha(alpha));
+        g.fillRoundedRectangle(r, rad);
         g.setColour(swatchColour.withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(r.reduced(3.0f), 2.5f);
-        g.setColour((hovered ? flText : flHighlight).withMultipliedAlpha(alpha));
-        g.drawRoundedRectangle(r, 4.0f, 1.0f);
+        g.fillRoundedRectangle(r.reduced(3.0f), std::max(1.0f, rad - 1.5f));
+        g.setColour((hovered ? colors.ink : colors.borderStrong).withMultipliedAlpha(alpha));
+        g.drawRoundedRectangle(r, rad, 1.0f);
     }
 
     void mouseEnter(const juce::MouseEvent&) override { hovered = true; repaint(); }
@@ -557,7 +662,9 @@ public:
     std::function<void()> onClick;
 
 private:
-    juce::Colour swatchColour { flAmber };
+    workspace::PluginColours colors;
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
+    juce::Colour swatchColour;
     bool hovered { false };
 };
 
@@ -592,9 +699,11 @@ public:
 
     void paint(juce::Graphics& g) override
     {
+        const auto& c = owner.colors;
+        const float rad = std::clamp(owner.cornerRadius * 0.83f, 2.0f, 10.0f);
         const auto bounds = getLocalBounds().toFloat();
-        g.setColour(flDark);
-        g.fillRoundedRectangle(bounds, 5.0f);
+        g.setColour(c.canvas);
+        g.fillRoundedRectangle(bounds, rad);
 
         const auto plot = plotRect();
         if (plot.getWidth() <= 4.0f || plot.getHeight() <= 4.0f)
@@ -603,11 +712,11 @@ public:
         const auto* ch = owner.findClipChannel();
         if (ch == nullptr || !ch->automation)
         {
-            g.setColour(flDim);
+            g.setColour(c.textSec);
             g.setFont(juce::Font(juce::FontOptions(11.5f)));
             g.drawText("Automation channel unavailable", plot, juce::Justification::centred);
-            g.setColour(flBorder);
-            g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
+            g.setColour(c.border);
+            g.drawRoundedRectangle(bounds.reduced(0.5f), rad, 1.0f);
             return;
         }
 
@@ -622,12 +731,12 @@ public:
         const float bandH = std::abs(minY - maxY);
         if (bandH > 1.0f)
         {
-            g.setColour(clipCol.withAlpha(0.05f));
+            g.setColour(clipCol.withAlpha(c.isLight ? 0.08f : 0.05f));
             g.fillRect(plot.getX(), bandTop, plot.getWidth(), bandH);
         }
 
         // Horizontal grid (25%, 50%, 75%)
-        g.setColour(juce::Colour(0xff20252d));
+        g.setColour(c.border.withAlpha(c.isLight ? 0.45f : 0.35f));
         for (double v : { 0.25, 0.5, 0.75 })
         {
             const float gy = yForValue(v, plot);
@@ -644,7 +753,8 @@ public:
                 break;
             const float gx = xForTick(t, spanTicks, plot);
             const bool isBar = (b % 4 == 0);
-            g.setColour(isBar ? juce::Colour(0xff2c333d) : juce::Colour(0xff1d2229));
+            g.setColour(isBar ? c.border.withAlpha(c.isLight ? 0.78f : 0.65f)
+                              : c.border.withAlpha(c.isLight ? 0.38f : 0.28f));
             g.drawVerticalLine(static_cast<int>(gx), plot.getY(), plot.getBottom());
         }
 
@@ -684,7 +794,7 @@ public:
             g.setColour(clipCol);
             g.strokePath(splinePath, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-            // Dashed purple LFO overlay when LFO enabled
+            // Dashed accent LFO overlay when LFO enabled
             if (clip.lfo.enabled)
             {
                 juce::Path lfoPath;
@@ -715,7 +825,7 @@ public:
                 juce::Path dashed;
                 const float dashLengths[2] { 5.0f, 3.5f };
                 juce::PathStrokeType(1.6f).createDashedStroke(dashed, lfoPath, dashLengths, 2);
-                g.setColour(flPurple.withAlpha(0.92f));
+                g.setColour(c.accent.withAlpha(0.92f));
                 g.fillPath(dashed);
             }
         }
@@ -731,9 +841,9 @@ public:
             const bool hot = (dragMode == DragMode::tension && dragSegEndIdx == static_cast<int>(i))
                 || (hoverTensionIdx == static_cast<int>(i));
             const float r = hot ? 4.4f : 3.3f;
-            g.setColour(flDark);
+            g.setColour(c.canvas);
             g.fillEllipse(pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
-            g.setColour(hot ? flCyan : clipCol.withAlpha(0.85f));
+            g.setColour(hot ? c.audio : clipCol.withAlpha(0.85f));
             g.drawEllipse(pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, hot ? 1.8f : 1.3f);
         }
 
@@ -752,9 +862,9 @@ public:
                 g.setColour(clipCol.withAlpha(0.28f));
                 g.fillEllipse(nx - r - 3.0f, ny - r - 3.0f, (r + 3.0f) * 2.0f, (r + 3.0f) * 2.0f);
             }
-            g.setColour(flDark);
+            g.setColour(c.canvas);
             g.fillEllipse(nx - r, ny - r, r * 2.0f, r * 2.0f);
-            g.setColour(hot ? juce::Colours::white : clipCol);
+            g.setColour(hot ? (c.isLight ? c.ink : juce::Colours::white) : clipCol);
             g.drawEllipse(nx - r, ny - r, r * 2.0f, r * 2.0f, 1.8f);
         }
 
@@ -763,29 +873,29 @@ public:
         {
             const double wrappedTick = std::fmod(playheadTick, std::max(1.0, spanTicks));
             const float cx = xForTick(wrappedTick, spanTicks, plot);
-            g.setColour(flCyan.withAlpha(isPlaying ? 0.90f : 0.45f));
+            g.setColour(c.audio.withAlpha(isPlaying ? 0.90f : 0.45f));
             g.drawVerticalLine(static_cast<int>(cx), plot.getY(), plot.getBottom());
 
             const double activeVal = (isPlaying && lastTelemetry.active)
                 ? lastTelemetry.combined
                 : evaluateAutomationClip(clip, wrappedTick).combined;
             const float cy = yForValue(activeVal, plot);
-            g.setColour(flCyan);
+            g.setColour(c.audio);
             g.fillEllipse(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
-            g.setColour(flDark);
+            g.setColour(c.canvas);
             g.drawEllipse(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, 1.2f);
         }
 
         // Range & length caption overlay
-        g.setColour(flDim.withAlpha(0.75f));
+        g.setColour(c.textSec.withAlpha(0.80f));
         g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
         const double bars = spanTicks / static_cast<double>(ticksPerBar);
         const juce::String info = juce::String(bars, bars == std::floor(bars) ? 0 : 1) + " BARS  •  "
             + juce::String(static_cast<int>(clip.nodes.size())) + " PTS";
         g.drawText(info, plot.reduced(4.0f, 2.0f), juce::Justification::topRight);
 
-        g.setColour(flBorder);
-        g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
+        g.setColour(c.border);
+        g.drawRoundedRectangle(bounds.reduced(0.5f), rad, 1.0f);
     }
 
     void mouseMove(const juce::MouseEvent& e) override
@@ -1252,17 +1362,22 @@ public:
         if (ch == nullptr || !ch->automation || !juce::isPositiveAndBelow(rowNumber, static_cast<int>(ch->automation->targets.size())))
             return;
 
+        const auto& c = owner.colors;
+        const float rad = std::clamp(owner.cornerRadius * 0.67f, 2.0f, 8.0f);
         const auto& link = ch->automation->targets[static_cast<std::size_t>(rowNumber)];
         const auto bounds = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(2.0f, 1.5f);
 
-        g.setColour(rowIsSelected ? juce::Colour(0xff2c333e) : juce::Colour(0xff1b1f26));
-        g.fillRoundedRectangle(bounds, 4.0f);
-        g.setColour(rowIsSelected ? flAmber.withAlpha(0.70f) : flBorder);
-        g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+        const auto rowBg = rowIsSelected
+            ? (c.isLight ? c.warnSoft : c.elevated)
+            : c.surface.interpolatedWith(c.canvas, 0.50f);
+        g.setColour(rowBg);
+        g.fillRoundedRectangle(bounds, rad);
+        g.setColour(rowIsSelected ? c.warn.withAlpha(0.70f) : c.border);
+        g.drawRoundedRectangle(bounds, rad, 1.0f);
 
         if (rowIsSelected)
         {
-            g.setColour(flAmber);
+            g.setColour(c.warn);
             g.fillRoundedRectangle(bounds.getX() + 1.0f, bounds.getY() + 4.0f, 3.0f, bounds.getHeight() - 8.0f, 1.5f);
         }
 
@@ -1277,19 +1392,19 @@ public:
             outVal = owner.liveTargetOutputs[static_cast<std::size_t>(rowNumber)];
         outVal = std::clamp(std::isfinite(outVal) ? outVal : 0.0, 0.0, 1.0);
 
-        g.setColour(flDark);
+        g.setColour(c.canvas);
         g.fillRoundedRectangle(barArea, 3.0f);
-        g.setColour(flHighlight.withAlpha(0.5f));
+        g.setColour(c.borderStrong.withAlpha(0.55f));
         g.drawRoundedRectangle(barArea, 3.0f, 0.8f);
 
         const float fillW = std::max(0.0f, (barArea.getWidth() - 2.0f) * static_cast<float>(outVal));
         if (fillW > 0.5f)
         {
-            g.setColour(owner.livePlaying && owner.liveTelemetry.active ? flGreen : flGreen.withAlpha(0.50f));
+            g.setColour(owner.livePlaying && owner.liveTelemetry.active ? c.signal : c.signal.withAlpha(0.50f));
             g.fillRoundedRectangle(barArea.getX() + 1.0f, barArea.getY() + 1.0f, fillW, barArea.getHeight() - 2.0f, 2.0f);
         }
 
-        g.setColour(owner.livePlaying && owner.liveTelemetry.active ? flGreen : flText.withAlpha(0.82f));
+        g.setColour(owner.livePlaying && owner.liveTelemetry.active ? c.signal : c.ink.withAlpha(0.82f));
         g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
         g.drawFittedText(juce::String(outVal * 100.0, 1) + "%", pctArea.toNearestInt(), juce::Justification::centredRight, 1);
 
@@ -1297,11 +1412,11 @@ public:
         auto textArea = bounds.withRight(rightArea.getX() - 6.0f).reduced(10.0f, 3.0f).toNearestInt();
         auto topLine = textArea.removeFromTop(17);
         const juce::String name = resolveTargetDisplayName(owner.project, link.target);
-        g.setColour(flText);
+        g.setColour(c.ink);
         g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
         g.drawFittedText(name, topLine, juce::Justification::centredLeft, 1);
 
-        g.setColour(flDim);
+        g.setColour(c.textSec);
         g.setFont(juce::Font(juce::FontOptions(10.0f)));
         const juce::String sub = "Formula: " + link.formula + "   •   Smooth: " + juce::String(link.smoothingMs, 0) + " ms";
         g.drawFittedText(sub, textArea, juce::Justification::centredLeft, 1);
@@ -1332,17 +1447,19 @@ public:
     {
     public:
         Content(AutomationClipEditor& ownerEditor, int linkIdx, const juce::String& targetName,
-                const juce::String& initialFormula, float initialSmoothingMs)
-            : safeOwner(&ownerEditor), linkIndex(linkIdx)
+                const juce::String& initialFormula, float initialSmoothingMs,
+                const workspace::PluginColours& initColours, float initRadius)
+            : safeOwner(&ownerEditor), linkIndex(linkIdx), colors(initColours), cornerRadius(initRadius)
         {
             look = std::make_unique<ClipLookAndFeel>();
+            look->applyColours(colors, cornerRadius);
             setLookAndFeel(look.get());
 
-            initSmallLabel(targetLbl, targetName, flText, juce::Justification::centredLeft, 12.0f);
-            initSmallLabel(presetLbl, "Preset", flDim, juce::Justification::centredLeft, 10.5f);
-            initSmallLabel(formulaLbl, "Mapping Formula", flDim, juce::Justification::centredLeft, 10.5f);
-            initSmallLabel(smoothLbl, "De-zipper Smoothing (ms)", flDim, juce::Justification::centredLeft, 10.5f);
-            initSmallLabel(statusBadge, "VALID", flGreen, juce::Justification::centredRight, 10.5f);
+            initSmallLabel(targetLbl, targetName, colors.ink, juce::Justification::centredLeft, 12.0f);
+            initSmallLabel(presetLbl, "Preset", colors.textSec, juce::Justification::centredLeft, 10.5f);
+            initSmallLabel(formulaLbl, "Mapping Formula", colors.textSec, juce::Justification::centredLeft, 10.5f);
+            initSmallLabel(smoothLbl, "De-zipper Smoothing (ms)", colors.textSec, juce::Justification::centredLeft, 10.5f);
+            initSmallLabel(statusBadge, "VALID", colors.signal, juce::Justification::centredRight, 10.5f);
             for (auto* l : { &targetLbl, &presetLbl, &formulaLbl, &smoothLbl, &statusBadge })
                 addAndMakeVisible(*l);
 
@@ -1363,10 +1480,6 @@ public:
 
             formulaEditor.setMultiLine(false);
             formulaEditor.setReturnKeyStartsNewLine(false);
-            formulaEditor.setColour(juce::TextEditor::backgroundColourId, flDark);
-            formulaEditor.setColour(juce::TextEditor::textColourId, flText);
-            formulaEditor.setColour(juce::TextEditor::outlineColourId, flHighlight);
-            formulaEditor.setColour(juce::TextEditor::focusedOutlineColourId, flCyan);
             formulaEditor.setFont(juce::Font(juce::FontOptions(12.5f)));
             formulaEditor.setText(initialFormula.isNotEmpty() ? initialFormula : "Input", false);
             formulaEditor.onTextChange = [this] { compileAndValidate(); };
@@ -1378,12 +1491,6 @@ public:
             smoothSlider.setRange(0.0, 250.0, 0.5);
             smoothSlider.setValue(std::clamp(static_cast<double>(initialSmoothingMs), 0.0, 250.0), juce::dontSendNotification);
             smoothSlider.setTextValueSuffix(" ms");
-            smoothSlider.setColour(juce::Slider::trackColourId, flCyan);
-            smoothSlider.setColour(juce::Slider::thumbColourId, flAmber);
-            smoothSlider.setColour(juce::Slider::backgroundColourId, flDark);
-            smoothSlider.setColour(juce::Slider::textBoxTextColourId, flText);
-            smoothSlider.setColour(juce::Slider::textBoxBackgroundColourId, flDark);
-            smoothSlider.setColour(juce::Slider::textBoxOutlineColourId, flHighlight);
             addAndMakeVisible(smoothSlider);
 
             applyBtn.setComponentID("green");
@@ -1402,6 +1509,7 @@ public:
             addAndMakeVisible(applyBtn);
             addAndMakeVisible(cancelBtn);
 
+            applyColours(initColours, initRadius);
             compileAndValidate();
             setSize(450, 410);
         }
@@ -1414,17 +1522,47 @@ public:
             setLookAndFeel(nullptr);
         }
 
+        void applyColours(const workspace::PluginColours& c, float radius)
+        {
+            colors = c;
+            cornerRadius = radius;
+            look->applyColours(c, radius);
+
+            targetLbl.setColour(juce::Label::textColourId, c.ink);
+            presetLbl.setColour(juce::Label::textColourId, c.textSec);
+            formulaLbl.setColour(juce::Label::textColourId, c.textSec);
+            smoothLbl.setColour(juce::Label::textColourId, c.textSec);
+            statusBadge.setColour(juce::Label::textColourId, compiledOk ? c.signal : c.crit);
+
+            formulaEditor.setColour(juce::TextEditor::backgroundColourId, c.canvas);
+            formulaEditor.setColour(juce::TextEditor::textColourId, c.ink);
+            formulaEditor.setColour(juce::TextEditor::outlineColourId, c.borderStrong);
+            formulaEditor.setColour(juce::TextEditor::focusedOutlineColourId, c.audio);
+            formulaEditor.applyColourToAllText(c.ink);
+
+            smoothSlider.setColour(juce::Slider::trackColourId, c.audio);
+            smoothSlider.setColour(juce::Slider::thumbColourId, c.warn);
+            smoothSlider.setColour(juce::Slider::backgroundColourId, c.canvas);
+            smoothSlider.setColour(juce::Slider::textBoxTextColourId, c.ink);
+            smoothSlider.setColour(juce::Slider::textBoxBackgroundColourId, c.canvas);
+            smoothSlider.setColour(juce::Slider::textBoxOutlineColourId, c.borderStrong);
+
+            sendLookAndFeelChange();
+            repaint();
+        }
+
         void paint(juce::Graphics& g) override
         {
-            g.fillAll(flChassis);
+            g.fillAll(colors.bg);
             if (!plotBounds.isEmpty())
             {
+                const float rad = std::clamp(cornerRadius * 0.83f, 2.0f, 10.0f);
                 const auto pf = plotBounds.toFloat();
-                g.setColour(flDark);
-                g.fillRoundedRectangle(pf, 5.0f);
+                g.setColour(colors.canvas);
+                g.fillRoundedRectangle(pf, rad);
 
                 const auto inner = pf.reduced(10.0f);
-                g.setColour(juce::Colour(0xff20252d));
+                g.setColour(colors.border.withAlpha(colors.isLight ? 0.48f : 0.35f));
                 for (int i = 1; i < 4; ++i)
                 {
                     const float f = static_cast<float>(i) * 0.25f;
@@ -1439,7 +1577,7 @@ public:
                 juce::Path dashed;
                 const float dashes[2] { 4.0f, 4.0f };
                 juce::PathStrokeType(1.0f).createDashedStroke(dashed, diag, dashes, 2);
-                g.setColour(flDim.withAlpha(0.35f));
+                g.setColour(colors.textSec.withAlpha(0.35f));
                 g.fillPath(dashed);
 
                 // Transfer curve
@@ -1458,17 +1596,17 @@ public:
                         else
                             curve.lineTo(px, py);
                     }
-                    g.setColour(flCyan);
+                    g.setColour(colors.audio);
                     g.strokePath(curve, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 }
 
-                g.setColour(flDim.withAlpha(0.65f));
+                g.setColour(colors.textSec.withAlpha(0.75f));
                 g.setFont(juce::Font(juce::FontOptions(9.5f)));
                 g.drawText("0", inner.toNearestInt(), juce::Justification::bottomLeft);
                 g.drawText("1", inner.toNearestInt(), juce::Justification::topRight);
 
-                g.setColour(flHighlight);
-                g.drawRoundedRectangle(pf.reduced(0.5f), 5.0f, 1.0f);
+                g.setColour(colors.borderStrong);
+                g.drawRoundedRectangle(pf.reduced(0.5f), rad, 1.0f);
             }
         }
 
@@ -1512,12 +1650,12 @@ public:
             if (compiledOk)
             {
                 statusBadge.setText("VALID", juce::dontSendNotification);
-                statusBadge.setColour(juce::Label::textColourId, flGreen);
+                statusBadge.setColour(juce::Label::textColourId, colors.signal);
             }
             else
             {
                 statusBadge.setText(err.isNotEmpty() ? err : "Invalid formula", juce::dontSendNotification);
-                statusBadge.setColour(juce::Label::textColourId, flRed);
+                statusBadge.setColour(juce::Label::textColourId, colors.crit);
             }
             applyBtn.setEnabled(compiledOk);
             repaint();
@@ -1544,6 +1682,8 @@ public:
 
         juce::Component::SafePointer<AutomationClipEditor> safeOwner;
         int linkIndex {};
+        workspace::PluginColours colors;
+        float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
         std::unique_ptr<ClipLookAndFeel> look;
 
         juce::Label targetLbl, presetLbl, formulaLbl, smoothLbl, statusBadge;
@@ -1559,13 +1699,20 @@ public:
     };
 
     MappingFormulaWindow(AutomationClipEditor& ownerEditor, int linkIdx, const juce::String& targetName,
-                         const juce::String& formula, float smoothingMs)
-        : DocumentWindow("Mapping Formula", flChassis, DocumentWindow::closeButton),
-          safeOwner(&ownerEditor)
+                         const juce::String& formula, float smoothingMs,
+                         const WorkspaceTheme* theme,
+                         const workspace::PluginColours& initColours, float initRadius)
+        : DocumentWindow("Mapping Formula", initColours.bg, DocumentWindow::closeButton),
+          safeOwner(&ownerEditor),
+          colors(initColours)
     {
-        setUsingNativeTitleBar(true);
+        setUsingNativeTitleBar(false);
+        setTitleBarHeight(WorkspaceTheme::pluginTitleBarHeight);
+        setDropShadowEnabled(true);
         setResizable(false, false);
-        setContentOwned(new Content(ownerEditor, linkIdx, targetName, formula, smoothingMs), true);
+        if (theme != nullptr)
+            setLookAndFeel(const_cast<WorkspaceTheme*>(theme));
+        setContentOwned(new Content(ownerEditor, linkIdx, targetName, formula, smoothingMs, initColours, initRadius), true);
         centreAroundComponent(&ownerEditor, getWidth(), getHeight());
         setVisible(true);
     }
@@ -1573,6 +1720,25 @@ public:
     ~MappingFormulaWindow() override
     {
         clearContentComponent();
+        setLookAndFeel(nullptr);
+    }
+
+    void applyTheme(const WorkspaceTheme& theme, const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        setLookAndFeel(const_cast<WorkspaceTheme*>(&theme));
+        setBackgroundColour(c.bg);
+        if (auto* content = dynamic_cast<Content*>(getContentComponent()))
+            content->applyColours(c, radius);
+        sendLookAndFeelChange();
+        repaint();
+    }
+
+    void paintOverChildren(juce::Graphics& g) override
+    {
+        const auto borderCol = isActiveWindow() ? colors.accent.withAlpha(0.55f) : colors.border;
+        g.setColour(borderCol);
+        g.drawRect(getLocalBounds(), 1);
     }
 
     void closeButtonPressed() override
@@ -1588,10 +1754,11 @@ public:
 
 private:
     juce::Component::SafePointer<AutomationClipEditor> safeOwner;
+    workspace::PluginColours colors;
 };
 
 // =============================================================================
-// OptionPromptWindow (Non-Modal FL Dialogs for Scale, Decimate, Create Sequence)
+// OptionPromptWindow (Non-Modal Theme-Synced Dialogs for Scale, Decimate, Create Sequence)
 // =============================================================================
 class AutomationClipEditor::OptionPromptWindow final : public juce::DocumentWindow
 {
@@ -1601,10 +1768,12 @@ public:
     class Content final : public juce::Component
     {
     public:
-        Content(AutomationClipEditor& ownerEditor, Mode promptMode)
-            : safeOwner(&ownerEditor), mode(promptMode)
+        Content(AutomationClipEditor& ownerEditor, Mode promptMode,
+                const workspace::PluginColours& initColours, float initRadius)
+            : safeOwner(&ownerEditor), mode(promptMode), colors(initColours), cornerRadius(initRadius)
         {
             look = std::make_unique<ClipLookAndFeel>();
+            look->applyColours(colors, cornerRadius);
             setLookAndFeel(look.get());
 
             const auto cfgSlider = [this](juce::Slider& s, double min, double max, double step, double val, const juce::String& suffix = {})
@@ -1615,20 +1784,14 @@ public:
                 s.setValue(val, juce::dontSendNotification);
                 if (suffix.isNotEmpty())
                     s.setTextValueSuffix(suffix);
-                s.setColour(juce::Slider::trackColourId, flAmber);
-                s.setColour(juce::Slider::thumbColourId, flAmber);
-                s.setColour(juce::Slider::backgroundColourId, flDark);
-                s.setColour(juce::Slider::textBoxTextColourId, flText);
-                s.setColour(juce::Slider::textBoxBackgroundColourId, flDark);
-                s.setColour(juce::Slider::textBoxOutlineColourId, flHighlight);
                 addAndMakeVisible(s);
             };
 
             if (mode == Mode::scaleLevels)
             {
-                initSmallLabel(lbl1, "Multiply", flDim, juce::Justification::centredLeft, 11.0f);
-                initSmallLabel(lbl2, "Offset", flDim, juce::Justification::centredLeft, 11.0f);
-                initSmallLabel(lbl3, "Center", flDim, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl1, "Multiply", colors.textSec, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl2, "Offset", colors.textSec, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl3, "Center", colors.textSec, juce::Justification::centredLeft, 11.0f);
                 cfgSlider(sl1, 0.0, 4.0, 0.05, 1.0, "x");
                 cfgSlider(sl2, -1.0, 1.0, 0.01, 0.0);
                 cfgSlider(sl3, 0.0, 1.0, 0.01, 0.5);
@@ -1638,8 +1801,8 @@ public:
             }
             else if (mode == Mode::decimatePoints)
             {
-                initSmallLabel(lbl1, "Epsilon (RDP)", flDim, juce::Justification::centredLeft, 11.0f);
-                initSmallLabel(previewLbl, "", flCyan, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl1, "Epsilon (RDP)", colors.textSec, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(previewLbl, "", colors.audio, juce::Justification::centredLeft, 11.0f);
                 cfgSlider(sl1, 0.001, 0.25, 0.001, 0.02);
                 sl1.onValueChange = [this] { updateDecimatePreview(); };
                 addAndMakeVisible(lbl1);
@@ -1649,10 +1812,10 @@ public:
             }
             else
             {
-                initSmallLabel(lbl1, "Steps", flDim, juce::Justification::centredLeft, 11.0f);
-                initSmallLabel(lbl2, "Gate Fraction", flDim, juce::Justification::centredLeft, 11.0f);
-                initSmallLabel(lbl3, "High / Low", flDim, juce::Justification::centredLeft, 11.0f);
-                initSmallLabel(presetLbl, "Pattern Preset", flDim, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl1, "Steps", colors.textSec, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl2, "Gate Fraction", colors.textSec, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(lbl3, "High / Low", colors.textSec, juce::Justification::centredLeft, 11.0f);
+                initSmallLabel(presetLbl, "Pattern Preset", colors.textSec, juce::Justification::centredLeft, 11.0f);
                 cfgSlider(sl1, 1.0, 64.0, 1.0, 16.0);
                 cfgSlider(sl2, 0.05, 0.99, 0.01, 0.5);
                 cfgSlider(sl3, 0.0, 1.0, 0.01, 1.0);
@@ -1673,6 +1836,8 @@ public:
             cancelBtn.onClick = [this] { closeParent(); };
             addAndMakeVisible(applyBtn);
             addAndMakeVisible(cancelBtn);
+
+            applyColours(initColours, initRadius);
         }
 
         ~Content() override
@@ -1683,9 +1848,33 @@ public:
             setLookAndFeel(nullptr);
         }
 
+        void applyColours(const workspace::PluginColours& c, float radius)
+        {
+            colors = c;
+            cornerRadius = radius;
+            look->applyColours(c, radius);
+
+            for (auto* l : { &lbl1, &lbl2, &lbl3, &presetLbl })
+                l->setColour(juce::Label::textColourId, c.textSec);
+            previewLbl.setColour(juce::Label::textColourId, c.audio);
+
+            for (auto* s : { &sl1, &sl2, &sl3, &sl4 })
+            {
+                s->setColour(juce::Slider::trackColourId, c.warn);
+                s->setColour(juce::Slider::thumbColourId, c.warn);
+                s->setColour(juce::Slider::backgroundColourId, c.canvas);
+                s->setColour(juce::Slider::textBoxTextColourId, c.ink);
+                s->setColour(juce::Slider::textBoxBackgroundColourId, c.canvas);
+                s->setColour(juce::Slider::textBoxOutlineColourId, c.borderStrong);
+            }
+
+            sendLookAndFeelChange();
+            repaint();
+        }
+
         void paint(juce::Graphics& g) override
         {
-            g.fillAll(flChassis);
+            g.fillAll(colors.bg);
         }
 
         void resized() override
@@ -1776,6 +1965,8 @@ public:
 
         juce::Component::SafePointer<AutomationClipEditor> safeOwner;
         Mode mode;
+        workspace::PluginColours colors;
+        float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
         std::unique_ptr<ClipLookAndFeel> look;
         juce::Label lbl1, lbl2, lbl3, presetLbl, previewLbl;
         juce::Slider sl1, sl2, sl3, sl4;
@@ -1784,13 +1975,20 @@ public:
         juce::TextButton cancelBtn { "Cancel" };
     };
 
-    OptionPromptWindow(AutomationClipEditor& ownerEditor, const juce::String& title, Mode mode)
-        : DocumentWindow(title, flChassis, DocumentWindow::closeButton),
-          safeOwner(&ownerEditor)
+    OptionPromptWindow(AutomationClipEditor& ownerEditor, const juce::String& title, Mode mode,
+                       const WorkspaceTheme* theme,
+                       const workspace::PluginColours& initColours, float initRadius)
+        : DocumentWindow(title, initColours.bg, DocumentWindow::closeButton),
+          safeOwner(&ownerEditor),
+          colors(initColours)
     {
-        setUsingNativeTitleBar(true);
+        setUsingNativeTitleBar(false);
+        setTitleBarHeight(WorkspaceTheme::pluginTitleBarHeight);
+        setDropShadowEnabled(true);
         setResizable(false, false);
-        setContentOwned(new Content(ownerEditor, mode), true);
+        if (theme != nullptr)
+            setLookAndFeel(const_cast<WorkspaceTheme*>(theme));
+        setContentOwned(new Content(ownerEditor, mode, initColours, initRadius), true);
         centreAroundComponent(&ownerEditor, getWidth(), getHeight());
         setVisible(true);
     }
@@ -1798,6 +1996,25 @@ public:
     ~OptionPromptWindow() override
     {
         clearContentComponent();
+        setLookAndFeel(nullptr);
+    }
+
+    void applyTheme(const WorkspaceTheme& theme, const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        setLookAndFeel(const_cast<WorkspaceTheme*>(&theme));
+        setBackgroundColour(c.bg);
+        if (auto* content = dynamic_cast<Content*>(getContentComponent()))
+            content->applyColours(c, radius);
+        sendLookAndFeelChange();
+        repaint();
+    }
+
+    void paintOverChildren(juce::Graphics& g) override
+    {
+        const auto borderCol = isActiveWindow() ? colors.accent.withAlpha(0.55f) : colors.border;
+        g.setColour(borderCol);
+        g.drawRect(getLocalBounds(), 1);
     }
 
     void closeButtonPressed() override
@@ -1813,6 +2030,7 @@ public:
 
 private:
     juce::Component::SafePointer<AutomationClipEditor> safeOwner;
+    workspace::PluginColours colors;
 };
 
 // =============================================================================
@@ -1822,10 +2040,11 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
     : channelId(chId), project(proj)
 {
     clipLook = std::make_unique<ClipLookAndFeel>();
+    clipLook->applyColours(colors, cornerRadius);
     setLookAndFeel(clipLook.get());
 
     // Header Bar
-    onLed = std::make_unique<LedToggle>("ON", flGreen, true);
+    onLed = std::make_unique<LedToggle>("ON", colors.signal, colors, true);
     onLed->setTooltip("Enable / Mute Automation Clip");
     onLed->onClick = [this]
     {
@@ -1838,18 +2057,12 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
     };
     addAndMakeVisible(*onLed);
 
-    colourSwatchBtn = std::make_unique<ColourSwatchButton>();
+    colourSwatchBtn = std::make_unique<ColourSwatchButton>(colors, cornerRadius);
     colourSwatchBtn->setTooltip("Change Automation Clip Colour");
     colourSwatchBtn->onClick = [this] { showColourMenu(); };
     addAndMakeVisible(*colourSwatchBtn);
 
     clipNameLabel.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
-    clipNameLabel.setColour(juce::Label::textColourId, flText);
-    clipNameLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff181c22));
-    clipNameLabel.setColour(juce::Label::outlineColourId, flDivider);
-    clipNameLabel.setColour(juce::Label::backgroundWhenEditingColourId, flDark);
-    clipNameLabel.setColour(juce::Label::textWhenEditingColourId, flText);
-    clipNameLabel.setColour(juce::Label::outlineWhenEditingColourId, flAmber);
     clipNameLabel.setJustificationType(juce::Justification::centredLeft);
     clipNameLabel.setEditable(true, true, false);
     clipNameLabel.setTooltip("Click to rename Automation Clip");
@@ -1884,7 +2097,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
     };
     addAndMakeVisible(clipNameLabel);
 
-    rootNoteSpinner = std::make_unique<LcdSpinner>(0, 127, 60);
+    rootNoteSpinner = std::make_unique<LcdSpinner>(0, 127, 60, colors, cornerRadius);
     rootNoteSpinner->defaultVal = 60;
     rootNoteSpinner->setFormatter([](int v) { return midiNoteLabel(v); });
     rootNoteSpinner->setTooltip("Root Note (C5 = 60, drag/wheel to adjust, middle/double-click reset)");
@@ -1901,7 +2114,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
         }
     };
     addAndMakeVisible(*rootNoteSpinner);
-    initSmallLabel(rootNoteLbl, "ROOT NOTE", flDim, juce::Justification::centred, 8.0f);
+    initSmallLabel(rootNoteLbl, "ROOT NOTE", colors.textSec, juce::Justification::centred, 8.0f);
     addAndMakeVisible(rootNoteLbl);
 
     // Synchronized Mini-Spline Canvas
@@ -1909,7 +2122,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
     addAndMakeVisible(*splineCanvas);
 
     // Module 1: Output Range & Time
-    initSmallLabel(mod1TitleLbl, "OUTPUT RANGE & TIME", flText, juce::Justification::centredLeft, 10.5f);
+    initSmallLabel(mod1TitleLbl, "OUTPUT RANGE & TIME", colors.ink, juce::Justification::centredLeft, 10.5f);
     addAndMakeVisible(mod1TitleLbl);
 
     configureKnob(minKnob, 0.0, 1.0, 0.005, 0.0, "Minimum Output Level (0..100%)", [this]
@@ -1920,7 +2133,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flGreen, formatPct);
+    }, colors.signal, formatPct);
 
     configureKnob(maxKnob, 0.0, 1.0, 0.005, 1.0, "Maximum Output Level (0..100%)", [this]
     {
@@ -1930,7 +2143,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flAmber, formatPct);
+    }, colors.warn, formatPct);
 
     configureKnob(timeKnob, 0.25, 4.0, 0.01, 1.0, "Time Multiplier (0.25x..4.00x, double-click resets 1.00x)", [this]
     {
@@ -1939,20 +2152,20 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             ch->automation->timeMult = timeKnob.getValue();
             emitEdit(!dragging);
         }
-    }, flCyan, [](double v) { return juce::String(v, 2) + "x"; });
+    }, colors.audio, [](double v) { return juce::String(v, 2) + "x"; });
     timeKnob.setSkewFactorFromMidPoint(1.0);
 
-    initSmallLabel(minLbl, "MIN", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(maxLbl, "MAX", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(timeLbl, "TIME", flDim, juce::Justification::centred, 8.5f);
+    initSmallLabel(minLbl, "MIN", colors.textSec, juce::Justification::centred, 8.5f);
+    initSmallLabel(maxLbl, "MAX", colors.textSec, juce::Justification::centred, 8.5f);
+    initSmallLabel(timeLbl, "TIME", colors.textSec, juce::Justification::centred, 8.5f);
     for (auto* l : { &minLbl, &maxLbl, &timeLbl })
         addAndMakeVisible(*l);
 
     // Module 2: Built-In LFO & Options DSP
-    initSmallLabel(mod2TitleLbl, "BUILT-IN LFO & OPTIONS DSP", flText, juce::Justification::centredLeft, 10.5f);
+    initSmallLabel(mod2TitleLbl, "BUILT-IN LFO & OPTIONS DSP", colors.ink, juce::Justification::centredLeft, 10.5f);
     addAndMakeVisible(mod2TitleLbl);
 
-    lfoEnableLed = std::make_unique<LedToggle>("LFO", flPurple);
+    lfoEnableLed = std::make_unique<LedToggle>("LFO", colors.accent, colors);
     lfoEnableLed->setTooltip("Enable / Disable Built-In LFO Modulation");
     lfoEnableLed->onClick = [this]
     {
@@ -1992,7 +2205,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flPurple, [](double v) { return juce::String(v, 2) + " cyc/bt"; });
+    }, colors.accent, [](double v) { return juce::String(v, 2) + " cyc/bt"; });
     lfoSpdKnob.setSkewFactorFromMidPoint(2.0);
 
     configureKnob(lfoTensKnob, -1.0, 1.0, 0.01, 0.0, "LFO Shape Tension (-1..+1)", [this]
@@ -2003,7 +2216,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flPurple, [](double v) { return (v > 0.0 ? "+" : "") + juce::String(v, 2); });
+    }, colors.accent, [](double v) { return (v > 0.0 ? "+" : "") + juce::String(v, 2); });
     lfoTensKnob.getProperties().set(bipolarProp, true);
 
     configureKnob(lfoSkewKnob, -1.0, 1.0, 0.01, 0.0, "LFO Phase Skew (-100%..+100%)", [this]
@@ -2014,7 +2227,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flPurple, formatSignedPct);
+    }, colors.accent, formatSignedPct);
     lfoSkewKnob.getProperties().set(bipolarProp, true);
 
     configureKnob(lfoPwKnob, 0.08, 0.92, 0.01, 0.5, "LFO Pulse Width (8%..92%)", [this]
@@ -2025,7 +2238,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flPurple, formatPct);
+    }, colors.accent, formatPct);
 
     configureKnob(lfoLvlKnob, -1.0, 1.0, 0.01, 0.4, "LFO Modulation Level (-100%..+100%)", [this]
     {
@@ -2035,14 +2248,14 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
             splineCanvas->repaint();
             emitEdit(!dragging);
         }
-    }, flPurple, formatSignedPct);
+    }, colors.accent, formatSignedPct);
     lfoLvlKnob.getProperties().set(bipolarProp, true);
 
-    initSmallLabel(lfoSpdLbl, "SPD", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(lfoTensLbl, "TENS", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(lfoSkewLbl, "AK", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(lfoPwLbl, "NW", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(lfoLvlLbl, "LVL", flDim, juce::Justification::centred, 8.5f);
+    initSmallLabel(lfoSpdLbl, "SPD", colors.textSec, juce::Justification::centred, 8.5f);
+    initSmallLabel(lfoTensLbl, "TENS", colors.textSec, juce::Justification::centred, 8.5f);
+    initSmallLabel(lfoSkewLbl, "AK", colors.textSec, juce::Justification::centred, 8.5f);
+    initSmallLabel(lfoPwLbl, "NW", colors.textSec, juce::Justification::centred, 8.5f);
+    initSmallLabel(lfoLvlLbl, "LVL", colors.textSec, juce::Justification::centred, 8.5f);
     for (auto* l : { &lfoSpdLbl, &lfoTensLbl, &lfoSkewLbl, &lfoPwLbl, &lfoLvlLbl })
         addAndMakeVisible(*l);
 
@@ -2067,7 +2280,7 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
     cfgPill(analyzePillBtn, "Analyze audio file (.wav) to envelope...", [this] { openAnalyzeAudioChooser(); });
 
     // Module 3: Target Links (1-to-N Fan-Out)
-    initSmallLabel(mod3TitleLbl, "TARGET LINKS (1-TO-N FAN-OUT)", flText, juce::Justification::centredLeft, 10.5f);
+    initSmallLabel(mod3TitleLbl, "TARGET LINKS (1-TO-N FAN-OUT)", colors.ink, juce::Justification::centredLeft, 10.5f);
     addAndMakeVisible(mod3TitleLbl);
 
     addTargetBtn.setComponentID("green");
@@ -2116,11 +2329,10 @@ AutomationClipEditor::AutomationClipEditor(int chId, Project& proj)
     targetListModel = std::make_unique<TargetLinksModel>(*this);
     targetListBox.setModel(targetListModel.get());
     targetListBox.setRowHeight(38);
-    targetListBox.setColour(juce::ListBox::backgroundColourId, flDark);
-    targetListBox.setColour(juce::ListBox::outlineColourId, flBorder);
     targetListBox.setOutlineThickness(1);
     addAndMakeVisible(targetListBox);
 
+    applyColoursToWidgets();
     syncFromProject();
     setSize(740, 620);
 }
@@ -2268,6 +2480,60 @@ void AutomationClipEditor::setStatus(const juce::String& message)
     showReadout("STATUS", message);
     if (onStatus)
         onStatus(message);
+}
+
+void AutomationClipEditor::applyColoursToWidgets()
+{
+    if (clipLook != nullptr)
+        clipLook->applyColours(colors, cornerRadius);
+
+    minKnob.getProperties().set(ringColourProp, colors.signal.toString());
+    maxKnob.getProperties().set(ringColourProp, colors.warn.toString());
+    timeKnob.getProperties().set(ringColourProp, colors.audio.toString());
+    for (auto* k : { &lfoSpdKnob, &lfoTensKnob, &lfoSkewKnob, &lfoPwKnob, &lfoLvlKnob })
+        k->getProperties().set(ringColourProp, colors.accent.toString());
+
+    if (onLed != nullptr)
+        onLed->applyColours(colors, colors.signal);
+    if (lfoEnableLed != nullptr)
+        lfoEnableLed->applyColours(colors, colors.accent);
+    if (colourSwatchBtn != nullptr)
+        colourSwatchBtn->applyColours(colors, cornerRadius);
+    if (rootNoteSpinner != nullptr)
+        rootNoteSpinner->applyColours(colors, cornerRadius);
+
+    clipNameLabel.setColour(juce::Label::textColourId, colors.ink);
+    clipNameLabel.setColour(juce::Label::backgroundColourId, colors.canvas);
+    clipNameLabel.setColour(juce::Label::outlineColourId, colors.border);
+    clipNameLabel.setColour(juce::Label::backgroundWhenEditingColourId, colors.canvas);
+    clipNameLabel.setColour(juce::Label::textWhenEditingColourId, colors.ink);
+    clipNameLabel.setColour(juce::Label::outlineWhenEditingColourId, colors.warn);
+
+    for (auto* l : { &mod1TitleLbl, &mod2TitleLbl, &mod3TitleLbl })
+        l->setColour(juce::Label::textColourId, colors.ink);
+    for (auto* l : { &rootNoteLbl, &minLbl, &maxLbl, &timeLbl,
+                     &lfoSpdLbl, &lfoTensLbl, &lfoSkewLbl, &lfoPwLbl, &lfoLvlLbl })
+        l->setColour(juce::Label::textColourId, colors.textSec);
+
+    targetListBox.setColour(juce::ListBox::backgroundColourId, colors.canvas);
+    targetListBox.setColour(juce::ListBox::outlineColourId, colors.border);
+}
+
+void AutomationClipEditor::applyTheme(const WorkspaceTheme& theme)
+{
+    activeTheme = &theme;
+    colors = theme.pluginColours();
+    cornerRadius = theme.cornerRadius();
+
+    applyColoursToWidgets();
+
+    if (formulaWindow != nullptr)
+        formulaWindow->applyTheme(theme, colors, cornerRadius);
+    if (promptWindow != nullptr)
+        promptWindow->applyTheme(theme, colors, cornerRadius);
+
+    sendLookAndFeelChange();
+    repaint();
 }
 
 void AutomationClipEditor::finishGesture()
@@ -2643,7 +2909,8 @@ void AutomationClipEditor::openMappingFormulaDialog(int idx)
 
     const auto& link = ch->automation->targets[static_cast<std::size_t>(idx)];
     const juce::String targetName = resolveTargetDisplayName(project, link.target);
-    formulaWindow = std::make_unique<MappingFormulaWindow>(*this, idx, targetName, link.formula, link.smoothingMs);
+    formulaWindow = std::make_unique<MappingFormulaWindow>(*this, idx, targetName, link.formula, link.smoothingMs,
+                                                           activeTheme, colors, cornerRadius);
 }
 
 void AutomationClipEditor::closeMappingFormulaDialog()
@@ -2822,17 +3089,20 @@ void AutomationClipEditor::showAddTargetMenu()
 
 void AutomationClipEditor::openScaleLevelsPrompt()
 {
-    promptWindow = std::make_unique<OptionPromptWindow>(*this, "Scale Levels", OptionPromptWindow::Mode::scaleLevels);
+    promptWindow = std::make_unique<OptionPromptWindow>(*this, "Scale Levels", OptionPromptWindow::Mode::scaleLevels,
+                                                        activeTheme, colors, cornerRadius);
 }
 
 void AutomationClipEditor::openDecimatePrompt()
 {
-    promptWindow = std::make_unique<OptionPromptWindow>(*this, "Decimate Points", OptionPromptWindow::Mode::decimatePoints);
+    promptWindow = std::make_unique<OptionPromptWindow>(*this, "Decimate Points", OptionPromptWindow::Mode::decimatePoints,
+                                                        activeTheme, colors, cornerRadius);
 }
 
 void AutomationClipEditor::openCreateSequencePrompt()
 {
-    promptWindow = std::make_unique<OptionPromptWindow>(*this, "Create Sequence", OptionPromptWindow::Mode::createSequence);
+    promptWindow = std::make_unique<OptionPromptWindow>(*this, "Create Sequence", OptionPromptWindow::Mode::createSequence,
+                                                        activeTheme, colors, cornerRadius);
 }
 
 void AutomationClipEditor::openAnalyzeAudioChooser()
@@ -2918,25 +3188,29 @@ void AutomationClipEditor::pasteStateFromClipboard()
 // =============================================================================
 void AutomationClipEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(flChassis);
+    g.fillAll(colors.bg);
+
+    const auto topHighlight = colors.isLight ? juce::Colours::white.withAlpha(0.55f) : colors.ink.withAlpha(0.08f);
+    const float cardRadius = std::clamp(cornerRadius * 0.83f, 2.0f, 10.0f);
+    const float smallRadius = std::clamp(cornerRadius * 0.67f, 2.0f, 8.0f);
 
     const auto header = getLocalBounds().removeFromTop(56);
-    g.setColour(flHeader);
+    g.setColour(colors.surface);
     g.fillRect(header);
-    g.setColour(flHighlight.withAlpha(0.35f));
+    g.setColour(topHighlight);
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-    g.setColour(flBorder);
+    g.setColour(colors.border);
     g.drawHorizontalLine(header.getBottom() - 1, 0.0f, static_cast<float>(getWidth()));
 
     // Center live readout pill
     if (!readoutBounds.isEmpty())
     {
         const auto pill = readoutBounds.toFloat();
-        g.setColour(flDark);
-        g.fillRoundedRectangle(pill, 4.0f);
-        g.setColour(livePlaying && liveTelemetry.active ? flCyan.withAlpha(0.65f) : flHighlight);
-        g.drawRoundedRectangle(pill.reduced(0.5f), 4.0f, 1.0f);
-        g.setColour(livePlaying && liveTelemetry.active ? flCyan : flText);
+        g.setColour(colors.canvas);
+        g.fillRoundedRectangle(pill, smallRadius);
+        g.setColour(livePlaying && liveTelemetry.active ? colors.audio.withAlpha(0.65f) : colors.borderStrong);
+        g.drawRoundedRectangle(pill.reduced(0.5f), smallRadius, 1.0f);
+        g.setColour(livePlaying && liveTelemetry.active ? colors.audio : colors.ink);
         g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
         g.drawFittedText(readoutText, readoutBounds.reduced(8, 2), juce::Justification::centred, 1);
     }
@@ -2944,15 +3218,15 @@ void AutomationClipEditor::paint(juce::Graphics& g)
     const auto drawCard = [&](juce::Rectangle<int> r, int headerUnderlineY)
     {
         const auto rf = r.toFloat();
-        g.setColour(flPanel);
-        g.fillRoundedRectangle(rf, 5.0f);
-        g.setColour(flBorder);
-        g.drawRoundedRectangle(rf.reduced(0.5f), 5.0f, 1.0f);
-        g.setColour(flHighlight.withAlpha(0.30f));
+        g.setColour(colors.surface);
+        g.fillRoundedRectangle(rf, cardRadius);
+        g.setColour(colors.border);
+        g.drawRoundedRectangle(rf.reduced(0.5f), cardRadius, 1.0f);
+        g.setColour(topHighlight);
         g.drawHorizontalLine(r.getY() + 1, static_cast<float>(r.getX() + 4), static_cast<float>(r.getRight() - 4));
         if (headerUnderlineY > r.getY())
         {
-            g.setColour(flDivider);
+            g.setColour(colors.border.withAlpha(0.75f));
             g.drawHorizontalLine(headerUnderlineY, static_cast<float>(r.getX() + 8), static_cast<float>(r.getRight() - 8));
         }
     };
@@ -2985,11 +3259,11 @@ void AutomationClipEditor::paint(juce::Graphics& g)
     }
 
     const std::array<std::tuple<const char*, juce::String, juce::Colour>, 4> cellDefs {{
-        { "RAW SPLINE", formatPct(displayEval.raw), flAmber },
-        { "LFO SIGNAL", formatSignedPct(displayEval.lfo), flPurple },
-        { "COMBINED",   formatPct(displayEval.combined), flCyan },
+        { "RAW SPLINE", formatPct(displayEval.raw), colors.warn },
+        { "LFO SIGNAL", formatSignedPct(displayEval.lfo), colors.accent },
+        { "COMBINED",   formatPct(displayEval.combined), colors.audio },
         { "SCALED",     formatPct(displayEval.scaled) + " [" + juce::String(static_cast<int>(std::llround(minR * 100.0)))
-                            + ".." + juce::String(static_cast<int>(std::llround(maxR * 100.0))) + "%]", flGreen }
+                            + ".." + juce::String(static_cast<int>(std::llround(maxR * 100.0))) + "%]", colors.signal }
     }};
 
     for (std::size_t i = 0; i < 4; ++i)
@@ -2999,13 +3273,13 @@ void AutomationClipEditor::paint(juce::Graphics& g)
             continue;
         const auto& [title, val, col] = cellDefs[i];
         const auto cf = cell.toFloat();
-        g.setColour(flDark);
-        g.fillRoundedRectangle(cf, 3.5f);
-        g.setColour((livePlaying && liveTelemetry.active) ? col.withAlpha(0.55f) : flBorder);
-        g.drawRoundedRectangle(cf.reduced(0.5f), 3.5f, 1.0f);
+        g.setColour(colors.canvas);
+        g.fillRoundedRectangle(cf, std::clamp(cornerRadius * 0.58f, 2.0f, 6.0f));
+        g.setColour((livePlaying && liveTelemetry.active) ? col.withAlpha(0.55f) : colors.border);
+        g.drawRoundedRectangle(cf.reduced(0.5f), std::clamp(cornerRadius * 0.58f, 2.0f, 6.0f), 1.0f);
 
         auto inner = cell.reduced(6, 3);
-        g.setColour(flDim);
+        g.setColour(colors.textSec);
         g.setFont(juce::Font(juce::FontOptions(8.0f, juce::Font::bold)));
         g.drawText(title, inner.removeFromTop(11), juce::Justification::centredLeft);
 
@@ -3138,14 +3412,24 @@ void AutomationClipEditor::resized()
 // =============================================================================
 // AutomationClipWindow
 // =============================================================================
-AutomationClipWindow::AutomationClipWindow(const juce::String& title, std::unique_ptr<AutomationClipEditor> content)
-    : DocumentWindow(title, flChassis, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
+AutomationClipWindow::AutomationClipWindow(const juce::String& title,
+                                           std::unique_ptr<AutomationClipEditor> content,
+                                           PluginWindowHost* host,
+                                           const WorkspaceTheme* theme)
+    : PluginWindowFrame(title,
+                        host,
+                        theme,
+                        juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton)
 {
-    setUsingNativeTitleBar(true);
     setResizable(true, false);
     setResizeLimits(660, 540, 1180, 920);
     setContentOwned(content.release(), true);
-    centreWithSize(getWidth(), getHeight());
+    if (theme != nullptr)
+    {
+        if (auto* ed = getEditor())
+            ed->applyTheme(*theme);
+    }
+    placeAttachedInitial(getWidth(), getHeight());
 }
 
 AutomationClipWindow::AutomationClipWindow(int channelId, Project& project)
@@ -3155,12 +3439,20 @@ AutomationClipWindow::AutomationClipWindow(int channelId, Project& project)
               const auto* ch = project.findAutomationChannel(channelId);
               return ch != nullptr ? (ch->name + " - Automation Clip") : juce::String("Automation Clip");
           }(),
-          std::make_unique<AutomationClipEditor>(channelId, project))
+          std::make_unique<AutomationClipEditor>(channelId, project),
+          nullptr,
+          nullptr)
 {}
 
 AutomationClipWindow::~AutomationClipWindow()
 {
     clearContentComponent();
+}
+
+void AutomationClipWindow::onThemeChanged(const WorkspaceTheme& theme)
+{
+    if (auto* ed = getEditor())
+        ed->applyTheme(theme);
 }
 
 AutomationClipEditor* AutomationClipWindow::getEditor() const noexcept
@@ -3227,6 +3519,6 @@ bool AutomationClipWindow::keyPressed(const juce::KeyPress& key)
     const auto safe = SafePointer<AutomationClipWindow>(this);
     if (shortcut && shortcut(key))
         return true;
-    return safe && DocumentWindow::keyPressed(key);
+    return safe && PluginWindowFrame::keyPressed(key);
 }
 } // namespace musika::ui

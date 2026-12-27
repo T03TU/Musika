@@ -14,34 +14,18 @@ namespace musika::ui
 using namespace engine;
 namespace
 {
-const juce::Colour flChassis { 0xff333940 };
-const juce::Colour flHeader { 0xff2b3036 };
-const juce::Colour flPanel { 0xff2a2f35 };
-const juce::Colour flDark { 0xff191d22 };
-const juce::Colour flBorder { 0xff16191d };
-const juce::Colour flHighlight { 0xff3e4651 };
-const juce::Colour flDivider { 0xff363d46 };
-const juce::Colour flGreen { 0xff57e369 };
-const juce::Colour flOrange { 0xffff9c2a };
-const juce::Colour flBlue { 0xff58b7f5 };
-const juce::Colour flRed { 0xffff6b5b };
-const juce::Colour flLcdBg { 0xff5f2b2d };
-const juce::Colour flLcdText { 0xffe8babd };
-const juce::Colour flText { 0xffdde3ec };
-const juce::Colour flDim { 0xff8d97a6 };
-const juce::Colour flWave { 0xffebe4e4 };
-
 const juce::Identifier ringColourProp { "samplerRingColour" };
 const juce::Identifier bipolarProp { "samplerKnobBipolar" };
 
-void initSmallLabel(juce::Label& lbl, const juce::String& text, juce::Colour col = flDim,
-                    juce::Justification just = juce::Justification::centred, float size = 10.0f)
+juce::Colour resolveColourRole(const workspace::PluginColours& c, int role) noexcept
 {
-    lbl.setText(text, juce::dontSendNotification);
-    lbl.setFont(juce::Font(juce::FontOptions(size, juce::Font::bold)));
-    lbl.setColour(juce::Label::textColourId, col);
-    lbl.setJustificationType(just);
-    lbl.setInterceptsMouseClicks(false, false);
+    switch (role)
+    {
+        case 1:  return c.warn;
+        case 2:  return c.audio;
+        case 3:  return c.crit;
+        default: return c.signal;
+    }
 }
 
 juce::String midiNoteLabel(int note)
@@ -65,11 +49,32 @@ juce::String formatDuration(double seconds)
 } // namespace
 
 // =============================================================================
-// Cohesive FL-Style LookAndFeel (Knobs with Value Arcs, ComboBoxes, Target Tabs)
+// Theme-Synced LookAndFeel (Knobs with Value Arcs, ComboBoxes, Target Tabs)
 // =============================================================================
 class ChannelSamplerEditor::SamplerLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
+    SamplerLookAndFeel()
+    {
+        applyColours(workspace::resolvePluginColours(workspace::palettes.front()),
+                     workspace::ThemeOverrides::defaultCornerRadius);
+    }
+
+    void applyColours(const workspace::PluginColours& c, float radius)
+    {
+        colors = c;
+        cornerRadius = radius;
+        setColour(juce::ComboBox::backgroundColourId, c.canvas);
+        setColour(juce::ComboBox::outlineColourId, c.border);
+        setColour(juce::ComboBox::textColourId, c.ink);
+        setColour(juce::ComboBox::arrowColourId, c.textSec);
+        setColour(juce::PopupMenu::backgroundColourId, c.surface);
+        setColour(juce::PopupMenu::textColourId, c.ink);
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, c.elevatedHover);
+        setColour(juce::PopupMenu::highlightedTextColourId, c.ink);
+        setColour(juce::Label::textColourId, c.ink);
+    }
+
     void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float sliderPos,
                           float rotaryStartAngle, float rotaryEndAngle, juce::Slider& slider) override
     {
@@ -85,7 +90,10 @@ public:
 
         const juce::Colour accent = slider.getProperties().contains(ringColourProp)
             ? juce::Colour::fromString(slider.getProperties()[ringColourProp].toString())
-            : flGreen;
+            : colors.signal;
+        const juce::Colour activeAccent = hovered
+            ? (colors.isLight ? accent.darker(0.14f) : accent.brighter(0.20f))
+            : accent;
         const bool bipolar = static_cast<bool>(slider.getProperties().getWithDefault(bipolarProp, false));
 
         // Background track arc
@@ -93,7 +101,8 @@ public:
         juce::Path trackPath;
         trackPath.addCentredArc(centre.x, centre.y, trackRadius, trackRadius,
                                 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-        g.setColour(juce::Colour(0xff181c22).withMultipliedAlpha(alpha));
+        const juce::Colour trackBg = colors.isLight ? colors.border.withAlpha(0.85f) : colors.canvas.darker(0.18f);
+        g.setColour(trackBg.withMultipliedAlpha(alpha));
         g.strokePath(trackPath, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // Active value arc
@@ -106,32 +115,38 @@ public:
             juce::Path valArc;
             valArc.addCentredArc(centre.x, centre.y, trackRadius, trackRadius,
                                  0.0f, std::min(anchorAngle, angle), std::max(anchorAngle, angle), true);
-            g.setColour((hovered ? accent.brighter(0.2f) : accent).withMultipliedAlpha(alpha));
+            g.setColour(activeAccent.withMultipliedAlpha(alpha));
             g.strokePath(valArc, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         // Subtle drop shadow + beveled metallic cap
         const auto cap = juce::Rectangle<float>(radius * 1.66f, radius * 1.66f).withCentre(centre);
-        g.setColour(juce::Colour(0x66000000).withMultipliedAlpha(alpha));
+        g.setColour(juce::Colours::black.withAlpha((colors.isLight ? 0.16f : 0.40f) * alpha));
         g.fillEllipse(cap.translated(0.0f, 1.4f));
 
-        juce::ColourGradient grad(hovered ? juce::Colour(0xff525b67) : juce::Colour(0xff48505b),
+        const juce::Colour capHi = colors.isLight
+            ? (hovered ? colors.elevated : colors.elevated.interpolatedWith(colors.surface, 0.25f))
+            : (hovered ? colors.elevatedHover.brighter(0.12f) : colors.elevated.brighter(0.10f));
+        const juce::Colour capLo = colors.isLight
+            ? colors.canvas.darker(0.06f)
+            : colors.canvas.darker(0.20f);
+        juce::ColourGradient grad(capHi.withMultipliedAlpha(alpha),
                                   centre.x - radius * 0.35f, centre.y - radius * 0.4f,
-                                  juce::Colour(0xff23272e),
+                                  capLo.withMultipliedAlpha(alpha),
                                   centre.x + radius * 0.5f, centre.y + radius * 0.55f, true);
         g.setGradientFill(grad);
         g.fillEllipse(cap);
 
-        g.setColour(juce::Colour(0xff14171c).withMultipliedAlpha(alpha));
+        g.setColour(colors.borderStrong.withMultipliedAlpha(alpha));
         g.drawEllipse(cap, 1.2f);
-        g.setColour(juce::Colour(0x33ffffff).withMultipliedAlpha(alpha));
+        g.setColour(juce::Colours::white.withAlpha((colors.isLight ? 0.80f : 0.18f) * alpha));
         g.drawEllipse(cap.reduced(1.0f), 0.7f);
 
         // Pointer tick
         const float capR = cap.getWidth() * 0.5f;
         const auto inner = centre.getPointOnCircumference(capR * 0.28f, angle);
         const auto outer = centre.getPointOnCircumference(capR * 0.84f, angle);
-        g.setColour((hovered ? accent.brighter(0.25f) : accent).withMultipliedAlpha(alpha));
+        g.setColour((hovered ? (colors.isLight ? accent.darker(0.20f) : accent.brighter(0.25f)) : accent).withMultipliedAlpha(alpha));
         g.drawLine({ inner, outer }, 2.1f);
     }
 
@@ -141,11 +156,12 @@ public:
         const auto area = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(0.5f);
         const float alpha = box.isEnabled() ? 1.0f : 0.45f;
         const bool hot = box.isMouseOver() || isButtonDown;
+        const float rad = std::clamp(cornerRadius * 0.67f, 2.0f, 6.0f);
 
-        g.setColour(juce::Colour(0xff1e2228).withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(area, 4.0f);
-        g.setColour((hot ? juce::Colour(0xff4b5563) : juce::Colour(0xff383f4a)).withMultipliedAlpha(alpha));
-        g.drawRoundedRectangle(area, 4.0f, 1.0f);
+        g.setColour(colors.canvas.withMultipliedAlpha(alpha));
+        g.fillRoundedRectangle(area, rad);
+        g.setColour((hot ? colors.borderStrong : colors.border).withMultipliedAlpha(alpha));
+        g.drawRoundedRectangle(area, rad, 1.0f);
 
         // Chevron arrow
         const float cx = static_cast<float>(width) - 12.0f;
@@ -154,7 +170,7 @@ public:
         chevron.startNewSubPath(cx - 3.5f, cy - 1.5f);
         chevron.lineTo(cx, cy + 2.5f);
         chevron.lineTo(cx + 3.5f, cy - 1.5f);
-        g.setColour(flDim.withMultipliedAlpha(alpha));
+        g.setColour(colors.textSec.withMultipliedAlpha(alpha));
         g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
@@ -162,13 +178,13 @@ public:
     {
         label.setBounds(7, 1, std::max(1, box.getWidth() - 24), std::max(1, box.getHeight() - 2));
         label.setFont(juce::Font(juce::FontOptions(11.0f)));
-        label.setColour(juce::Label::textColourId, flText);
+        label.setColour(juce::Label::textColourId, colors.ink);
     }
 
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override
     {
-        g.fillAll(juce::Colour(0xff1c2026));
-        g.setColour(juce::Colour(0xff38404b));
+        g.fillAll(colors.surface);
+        g.setColour(colors.border);
         g.drawRect(0, 0, width, height, 1);
     }
 
@@ -179,27 +195,28 @@ public:
     {
         if (isSeparator)
         {
-            g.setColour(flDivider);
+            g.setColour(colors.border);
             g.fillRect(area.reduced(8, 0).withHeight(1).withCentre(area.getCentre()));
             return;
         }
         auto r = area.reduced(3, 1);
         if (isHighlighted && isActive)
         {
-            g.setColour(juce::Colour(0xff313842));
+            g.setColour(colors.elevatedHover);
             g.fillRoundedRectangle(r.toFloat(), 3.0f);
         }
-        g.setColour(isActive ? (isHighlighted ? flText : flText.withAlpha(0.9f)) : flDim.withAlpha(0.45f));
+        g.setColour(isActive ? (isHighlighted ? colors.ink : colors.ink.withAlpha(0.9f)) : colors.textSec.withAlpha(0.45f));
         g.setFont(juce::Font(juce::FontOptions(11.5f)));
         auto textRect = r.reduced(16, 0);
         g.drawFittedText(text, textRect, juce::Justification::centredLeft, 1);
         if (isTicked)
         {
-            g.setColour(flGreen);
+            g.setColour(colors.signal);
             g.fillEllipse(static_cast<float>(r.getX() + 5), static_cast<float>(r.getCentreY() - 3), 6.0f, 6.0f);
         }
         if (hasSubMenu)
         {
+            g.setColour(colors.textSec);
             const float ax = static_cast<float>(r.getRight() - 8);
             const float ay = static_cast<float>(r.getCentreY());
             juce::Path p;
@@ -217,21 +234,24 @@ public:
         const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
         const bool toggled = button.getToggleState();
         const float alpha = button.isEnabled() ? 1.0f : 0.45f;
+        const float rad = std::clamp(cornerRadius * 0.67f, 2.0f, 6.0f);
 
-        juce::Colour bg = toggled ? juce::Colour(0xff1e242a) : juce::Colour(0xff252a30);
+        juce::Colour bg = toggled
+            ? (colors.isLight ? colors.signalSoft : colors.elevated)
+            : (colors.isLight ? colors.elevated : colors.canvas.interpolatedWith(colors.surface, 0.45f));
         if (shouldDrawButtonAsDown)
-            bg = bg.darker(0.18f);
+            bg = bg.darker(colors.isLight ? 0.10f : 0.18f);
         else if (shouldDrawButtonAsHighlighted)
-            bg = bg.brighter(0.10f);
+            bg = colors.isLight ? bg.darker(0.05f) : bg.brighter(0.10f);
 
         g.setColour(bg.withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(bounds, 4.0f);
-        g.setColour((toggled ? flGreen.withAlpha(0.55f) : juce::Colour(0xff38404b)).withMultipliedAlpha(alpha));
-        g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+        g.fillRoundedRectangle(bounds, rad);
+        g.setColour((toggled ? colors.signal.withAlpha(0.60f) : colors.border).withMultipliedAlpha(alpha));
+        g.drawRoundedRectangle(bounds, rad, 1.0f);
 
         if (toggled)
         {
-            g.setColour(flGreen.withMultipliedAlpha(alpha));
+            g.setColour(colors.signal.withMultipliedAlpha(alpha));
             g.fillRoundedRectangle(bounds.getX() + 8.0f, bounds.getBottom() - 2.5f,
                                    std::max(4.0f, bounds.getWidth() - 16.0f), 2.0f, 1.0f);
         }
@@ -241,10 +261,14 @@ public:
     {
         const bool toggled = button.getToggleState();
         const float alpha = button.isEnabled() ? 1.0f : 0.45f;
-        g.setColour((toggled ? flGreen : flDim).withMultipliedAlpha(alpha));
+        g.setColour((toggled ? colors.signal : colors.textSec).withMultipliedAlpha(alpha));
         g.setFont(juce::Font(juce::FontOptions(11.5f, toggled ? juce::Font::bold : juce::Font::plain)));
         g.drawFittedText(button.getButtonText(), button.getLocalBounds().reduced(4, 2), juce::Justification::centred, 1);
     }
+
+private:
+    workspace::PluginColours colors;
+    float cornerRadius { workspace::ThemeOverrides::defaultCornerRadius };
 };
 
 // =============================================================================
@@ -267,8 +291,9 @@ public:
         stopSquare
     };
 
-    IconButton(Icon iconKind, juce::Colour activeAccent = flGreen, bool isTabStyle = false)
-        : icon(iconKind), accent(activeAccent), tabStyle(isTabStyle)
+    IconButton(Icon iconKind, const workspace::PluginColours& c, const float& radiusRef,
+               ColourRole activeRole = ColourRole::signal, bool isTabStyle = false)
+        : icon(iconKind), colors(c), cornerRadius(radiusRef), role(activeRole), tabStyle(isTabStyle)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
@@ -289,41 +314,44 @@ public:
         const auto bounds = getLocalBounds().toFloat();
         const float alpha = isEnabled() ? 1.0f : 0.35f;
         const bool hot = hovered && isEnabled();
+        const juce::Colour accent = resolveColourRole(colors, static_cast<int>(role));
 
         if (tabStyle)
         {
+            const float rad = std::clamp(cornerRadius * 0.83f, 2.0f, 7.0f);
             if (active)
             {
-                g.setColour(juce::Colour(0xff1e2228).withMultipliedAlpha(alpha));
-                g.fillRoundedRectangle(bounds.reduced(1.5f), 5.0f);
-                g.setColour(flBorder.withMultipliedAlpha(alpha));
-                g.drawRoundedRectangle(bounds.reduced(1.5f), 5.0f, 1.0f);
+                g.setColour(colors.canvas.withMultipliedAlpha(alpha));
+                g.fillRoundedRectangle(bounds.reduced(1.5f), rad);
+                g.setColour(colors.border.withMultipliedAlpha(alpha));
+                g.drawRoundedRectangle(bounds.reduced(1.5f), rad, 1.0f);
                 g.setColour(accent.withMultipliedAlpha(alpha));
                 g.fillRoundedRectangle(bounds.getX() + 9.0f, bounds.getBottom() - 4.5f,
                                        std::max(4.0f, bounds.getWidth() - 18.0f), 2.2f, 1.1f);
             }
             else if (hot)
             {
-                g.setColour(juce::Colour(0xff353c45).withMultipliedAlpha(alpha));
-                g.fillRoundedRectangle(bounds.reduced(1.5f), 5.0f);
+                g.setColour(colors.elevatedHover.withMultipliedAlpha(alpha));
+                g.fillRoundedRectangle(bounds.reduced(1.5f), rad);
             }
         }
         else
         {
-            juce::Colour bg = active ? juce::Colour(0xff1e2329) : juce::Colour(0xff262b32);
+            const float rad = std::clamp(cornerRadius * 0.67f, 2.0f, 6.0f);
+            juce::Colour bg = active ? colors.canvas : colors.elevated;
             if (pressed)
-                bg = bg.darker(0.2f);
+                bg = bg.darker(colors.isLight ? 0.12f : 0.20f);
             else if (hot)
-                bg = bg.brighter(0.12f);
+                bg = colors.isLight ? bg.darker(0.06f) : bg.brighter(0.12f);
 
             g.setColour(bg.withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(bounds.reduced(0.5f), 4.0f);
-            g.setColour((active ? accent.withAlpha(0.65f) : (hot ? juce::Colour(0xff525c6a) : juce::Colour(0xff38404b)))
+            g.fillRoundedRectangle(bounds.reduced(0.5f), rad);
+            g.setColour((active ? accent.withAlpha(0.65f) : (hot ? colors.borderStrong : colors.border))
                         .withMultipliedAlpha(alpha));
-            g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
+            g.drawRoundedRectangle(bounds.reduced(0.5f), rad, 1.0f);
         }
 
-        const juce::Colour fg = (active ? accent : (hot ? flText : flDim)).withMultipliedAlpha(alpha);
+        const juce::Colour fg = (active ? accent : (hot ? colors.ink : colors.textSec)).withMultipliedAlpha(alpha);
         g.setColour(fg);
         drawGlyph(g, bounds.reduced(tabStyle ? 11.0f : 5.5f), fg);
     }
@@ -455,7 +483,9 @@ private:
     }
 
     Icon icon;
-    juce::Colour accent;
+    const workspace::PluginColours& colors;
+    const float& cornerRadius;
+    ColourRole role;
     bool tabStyle { false };
     bool active { false };
     bool hovered { false };
@@ -463,14 +493,15 @@ private:
 };
 
 // =============================================================================
-// FL-Style LED Switch / Pill Button
+// Theme-Synced LED Switch / Pill Button
 // =============================================================================
 class ChannelSamplerEditor::LedToggle final : public juce::Component,
                                               public juce::SettableTooltipClient
 {
 public:
-    LedToggle(const juce::String& labelText, juce::Colour activeColour, bool isHeaderPill = false)
-        : text(labelText), litColour(activeColour), headerPill(isHeaderPill)
+    LedToggle(const juce::String& labelText, const workspace::PluginColours& c,
+              ColourRole activeRole, bool isHeaderPill = false)
+        : text(labelText), colors(c), role(activeRole), headerPill(isHeaderPill)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
@@ -490,6 +521,7 @@ public:
     {
         const float alpha = isEnabled() ? 1.0f : 0.42f;
         const bool hot = hovered && isEnabled();
+        const juce::Colour litColour = resolveColourRole(colors, static_cast<int>(role));
         if (headerPill)
         {
             const auto dotBox = juce::Rectangle<float>(16.0f, 16.0f).withCentre({ getWidth() * 0.5f, 12.0f });
@@ -498,14 +530,15 @@ public:
                 g.setColour(litColour.withAlpha(0.24f * alpha));
                 g.fillEllipse(dotBox.expanded(2.5f));
             }
-            g.setColour((on ? juce::Colour(0xff387837) : juce::Colour(0xff23272c)).withMultipliedAlpha(alpha));
+            g.setColour((on ? litColour.darker(colors.isLight ? 0.30f : 0.48f) : colors.canvas).withMultipliedAlpha(alpha));
             g.fillEllipse(dotBox);
-            g.setColour(juce::Colour(0xff14171b).withMultipliedAlpha(alpha));
+            g.setColour(colors.borderStrong.withMultipliedAlpha(alpha));
             g.drawEllipse(dotBox, 1.4f);
-            g.setColour((on ? juce::Colour(0xffb8ff9e) : (hot ? juce::Colour(0xff6b7583) : juce::Colour(0xff4e5661))).withMultipliedAlpha(alpha));
+            g.setColour((on ? litColour.brighter(colors.isLight ? 0.25f : 0.45f)
+                            : (hot ? colors.textSec : colors.textMuted)).withMultipliedAlpha(alpha));
             g.fillEllipse(dotBox.reduced(4.0f));
 
-            g.setColour((hot ? flText : flDim).withMultipliedAlpha(alpha));
+            g.setColour((hot ? colors.ink : colors.textSec).withMultipliedAlpha(alpha));
             g.setFont(juce::Font(juce::FontOptions(8.5f, juce::Font::bold)));
             g.drawText(text, 0, 22, getWidth(), 12, juce::Justification::centred);
             return;
@@ -517,15 +550,15 @@ public:
             g.setColour(litColour.withAlpha(0.20f * alpha));
             g.fillEllipse(dot.expanded(2.0f));
         }
-        g.setColour((on ? litColour.darker(0.65f) : juce::Colour(0xff1e2227)).withMultipliedAlpha(alpha));
+        g.setColour((on ? litColour.darker(colors.isLight ? 0.35f : 0.65f) : colors.canvas).withMultipliedAlpha(alpha));
         g.fillEllipse(dot);
-        g.setColour((on ? litColour.withAlpha(0.80f) : (hot ? juce::Colour(0xff6a7482) : juce::Colour(0xff4d5561))).withMultipliedAlpha(alpha));
+        g.setColour((on ? litColour.withAlpha(0.80f) : (hot ? colors.borderStrong : colors.border)).withMultipliedAlpha(alpha));
         g.drawEllipse(dot, 1.3f);
 
-        g.setColour((on ? litColour : juce::Colour(0xff555e6b)).withMultipliedAlpha(alpha));
+        g.setColour((on ? litColour : colors.textMuted).withMultipliedAlpha(alpha));
         g.fillEllipse(dot.reduced(4.0f));
 
-        g.setColour((hot ? flText.brighter(0.1f) : flText).withMultipliedAlpha(alpha));
+        g.setColour((hot ? (colors.isLight ? colors.ink : colors.ink.brighter(0.1f)) : colors.ink).withMultipliedAlpha(alpha));
         g.setFont(juce::Font(juce::FontOptions(11.0f)));
         g.drawFittedText(text, 21, 0, std::max(1, getWidth() - 22), getHeight(), juce::Justification::centredLeft, 1);
     }
@@ -566,21 +599,25 @@ public:
 
 private:
     juce::String text;
-    juce::Colour litColour;
+    const workspace::PluginColours& colors;
+    ColourRole role;
     bool headerPill { false };
     bool on { false };
     bool hovered { false };
 };
 
 // =============================================================================
-// FL-Style Red-Tinted Digital LCD Spinner (Drag / Wheel / Click-Step)
+// Theme-Synced Digital LCD Spinner (Drag / Wheel / Click-Step)
 // =============================================================================
 class ChannelSamplerEditor::LcdSpinner final : public juce::Component,
                                              public juce::SettableTooltipClient
 {
 public:
-    LcdSpinner(int minVal, int maxVal, int initialVal, juce::String zeroText = {})
-        : minV(minVal), maxV(maxVal), val(initialVal), zeroLabel(std::move(zeroText))
+    LcdSpinner(int minVal, int maxVal, int initialVal,
+               const workspace::PluginColours& c, const float& radiusRef,
+               juce::String zeroText = {})
+        : minV(minVal), maxV(maxVal), val(initialVal), colors(c), cornerRadius(radiusRef),
+          zeroLabel(std::move(zeroText))
     {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     }
@@ -619,12 +656,16 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto box = getLocalBounds().toFloat();
-        g.setColour(hovered ? flLcdBg.brighter(0.10f) : flLcdBg);
-        g.fillRoundedRectangle(box, 3.5f);
-        g.setColour(juce::Colour(0xff221719));
-        g.drawRoundedRectangle(box.reduced(0.5f), 3.5f, 1.0f);
+        const float rad = std::clamp(cornerRadius * 0.58f, 2.0f, 5.0f);
+        const juce::Colour bg = hovered
+            ? (colors.isLight ? colors.lcdBg.darker(0.06f) : colors.lcdBg.brighter(0.10f))
+            : colors.lcdBg;
+        g.setColour(bg);
+        g.fillRoundedRectangle(box, rad);
+        g.setColour(colors.border);
+        g.drawRoundedRectangle(box.reduced(0.5f), rad, 1.0f);
 
-        g.setColour(flLcdText);
+        g.setColour(colors.lcdText);
         g.setFont(juce::Font(juce::FontOptions(13.5f, juce::Font::bold)));
         g.drawText(formattedValue(), getLocalBounds(), juce::Justification::centred);
     }
@@ -678,6 +719,8 @@ public:
 
 private:
     int minV {}, maxV {}, val {};
+    const workspace::PluginColours& colors;
+    const float& cornerRadius;
     juce::String zeroLabel;
     std::function<juce::String(int)> formatter;
     int dragStartY {}, dragStartVal {};
@@ -691,7 +734,8 @@ private:
 class ChannelSamplerEditor::WaveformView final : public juce::Component
 {
 public:
-    WaveformView()
+    WaveformView(const workspace::PluginColours& c, const float& radiusRef)
+        : colors(c), cornerRadius(radiusRef)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
@@ -741,12 +785,13 @@ public:
         const auto bounds = getLocalBounds();
         const auto strip = bounds.withTop(bounds.getBottom() - 20);
         const auto waveArea = bounds.withTrimmedBottom(20);
+        const float rad = std::clamp(cornerRadius * 0.83f, 2.0f, 7.0f);
 
-        g.setColour(flDark);
-        g.fillRoundedRectangle(bounds.toFloat(), 5.0f);
+        g.setColour(colors.canvas);
+        g.fillRoundedRectangle(bounds.toFloat(), rad);
 
         // Beat grid
-        g.setColour(juce::Colour(0xff232830));
+        g.setColour(colors.border.withAlpha(0.45f));
         for (int i = 1; i < 4; ++i)
         {
             const float gx = waveArea.getX() + waveArea.getWidth() * (static_cast<float>(i) / 4.0f);
@@ -755,7 +800,7 @@ public:
 
         // Zero-crossing axis
         const float midY = static_cast<float>(waveArea.getCentreY());
-        g.setColour(juce::Colour(0xff424955));
+        g.setColour(colors.borderStrong.withAlpha(0.75f));
         g.drawHorizontalLine(static_cast<int>(midY), static_cast<float>(waveArea.getX()), static_cast<float>(waveArea.getRight()));
 
         // Start offset overlay
@@ -765,10 +810,10 @@ public:
             const float offX = std::clamp(norm, 0.0f, 1.0f) * waveArea.getWidth();
             if (offX > 0.0f)
             {
-                g.setColour(flOrange.withAlpha(0.14f));
+                g.setColour(colors.warn.withAlpha(0.14f));
                 g.fillRect(static_cast<float>(waveArea.getX()), static_cast<float>(waveArea.getY()), offX, static_cast<float>(waveArea.getHeight()));
             }
-            g.setColour(flOrange);
+            g.setColour(colors.warn);
             g.drawVerticalLine(static_cast<int>(offX), static_cast<float>(waveArea.getY()), static_cast<float>(waveArea.getBottom()));
         }
 
@@ -785,8 +830,8 @@ public:
                     g.drawVerticalLine(mx, static_cast<float>(waveArea.getY()), static_cast<float>(waveArea.getBottom()));
                 }
             };
-            drawMarker(sampler.loopStart, flGreen);
-            drawMarker(sampler.loopEnd, flRed);
+            drawMarker(sampler.loopStart, colors.signal);
+            drawMarker(sampler.loopEnd, colors.crit);
         }
 
         // Last audition click marker
@@ -796,7 +841,7 @@ public:
             if (rel >= 0.0f && rel <= 1.0f)
             {
                 const int ax = static_cast<int>(rel * waveArea.getWidth());
-                g.setColour(flBlue.withAlpha(0.65f));
+                g.setColour(colors.audio.withAlpha(0.65f));
                 g.drawVerticalLine(ax, static_cast<float>(waveArea.getY()), static_cast<float>(waveArea.getBottom()));
             }
         }
@@ -811,7 +856,7 @@ public:
             const int w = std::max(1, waveArea.getWidth());
             const float halfH = waveArea.getHeight() * 0.44f;
             const float gainScale = mix.muted ? 0.35f : std::clamp(mix.gain / 0.8f, 0.1f, 1.4f);
-            const juce::Colour waveCol = mix.muted ? flDim : flWave;
+            const juce::Colour waveCol = mix.muted ? colors.textSec : colors.ink.interpolatedWith(colors.audio, 0.35f);
             const bool useMipmap = !peakMipmap.empty() && span > w * 2;
             const int numBins = static_cast<int>(peakMipmap.size());
 
@@ -857,14 +902,14 @@ public:
         }
         else
         {
-            g.setColour(flDim);
+            g.setColour(colors.textSec);
             g.setFont(juce::Font(juce::FontOptions(12.0f)));
             g.drawText("Drop an audio file here or click the Folder icon to load a sample",
                        waveArea, juce::Justification::centred);
         }
 
         // Watermark
-        g.setColour(juce::Colours::white.withAlpha(0.14f));
+        g.setColour(colors.ink.withAlpha(colors.isLight ? 0.10f : 0.14f));
         g.setFont(juce::Font(juce::FontOptions(18.0f, juce::Font::bold)));
         g.drawText("Sampler", waveArea.reduced(12, 6), juce::Justification::topRight);
 
@@ -872,23 +917,23 @@ public:
         if (processing)
         {
             const auto pill = juce::Rectangle<float>(164.0f, 28.0f).withCentre(waveArea.getCentre().toFloat());
-            g.setColour(juce::Colour(0xee161a20));
+            g.setColour(colors.surface.withAlpha(0.94f));
             g.fillRoundedRectangle(pill, 14.0f);
-            g.setColour(flOrange);
+            g.setColour(colors.warn);
             g.drawRoundedRectangle(pill, 14.0f, 1.4f);
-            g.setColour(flText);
+            g.setColour(colors.ink);
             g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
             g.drawText("Processing audio...", pill.toNearestInt(), juce::Justification::centred);
         }
 
         // Step badge (numeric step count + vector loop/snap square icon)
         badgeRect = juce::Rectangle<int>(waveArea.getRight() - 56, waveArea.getBottom() - 22, 48, 18);
-        g.setColour(juce::Colour(0xcc1a1e24));
+        g.setColour(colors.surface.withAlpha(0.85f));
         g.fillRoundedRectangle(badgeRect.toFloat(), 3.5f);
-        g.setColour(sampler.tempoSyncLoop ? flGreen.withAlpha(0.75f) : juce::Colour(0xff38404b));
+        g.setColour(sampler.tempoSyncLoop ? colors.signal.withAlpha(0.75f) : colors.border);
         g.drawRoundedRectangle(badgeRect.toFloat(), 3.5f, 1.0f);
 
-        const juce::Colour badgeFg = sampler.tempoSyncLoop ? flGreen : flText;
+        const juce::Colour badgeFg = sampler.tempoSyncLoop ? colors.signal : colors.ink;
         g.setColour(badgeFg);
         g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         g.drawText(juce::String(sampler.stepLength), badgeRect.withTrimmedRight(16), juce::Justification::centred);
@@ -900,25 +945,25 @@ public:
             g.fillRect(sq.reduced(2.3f));
 
         // Overview / Telemetry footer strip with < > arrows
-        g.setColour(juce::Colour(0xff232830));
+        g.setColour(colors.surface);
         g.fillRect(strip);
-        g.setColour(flBorder);
+        g.setColour(colors.border);
         g.drawHorizontalLine(strip.getY(), static_cast<float>(strip.getX()), static_cast<float>(strip.getRight()));
 
         const auto leftArrow = strip.withWidth(18);
         const auto rightArrow = strip.withLeft(strip.getRight() - 18);
         const auto overviewTrack = strip.withTrimmedLeft(18).withTrimmedRight(18);
-        g.setColour(flDim.withAlpha(0.75f));
+        g.setColour(colors.textSec.withAlpha(0.75f));
         g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
         g.drawText("<", leftArrow, juce::Justification::centred);
         g.drawText(">", rightArrow, juce::Justification::centred);
-        g.setColour(flDivider);
+        g.setColour(colors.border);
         g.drawVerticalLine(leftArrow.getRight(), static_cast<float>(strip.getY()), static_cast<float>(strip.getBottom()));
         g.drawVerticalLine(rightArrow.getX(), static_cast<float>(strip.getY()), static_cast<float>(strip.getBottom()));
 
         if (viewEnd - viewStart < 0.999f)
         {
-            g.setColour(flOrange.withAlpha(0.32f));
+            g.setColour(colors.warn.withAlpha(0.32f));
             const float zx = overviewTrack.getX() + viewStart * overviewTrack.getWidth();
             const float zw = std::max(8.0f, (viewEnd - viewStart) * overviewTrack.getWidth());
             g.fillRoundedRectangle(zx, static_cast<float>(overviewTrack.getY() + 2), zw, static_cast<float>(overviewTrack.getHeight() - 4), 2.0f);
@@ -932,12 +977,12 @@ public:
                 + "-bit PCM  |  Peak: " + juce::String(cachedPeakDb, 1) + " dBFS"
                 + (sampler.tools.reverse ? "  |  REV" : "");
         }
-        g.setColour(flDim);
+        g.setColour(colors.textSec);
         g.setFont(juce::Font(juce::FontOptions(10.5f)));
         g.drawText(telemetry, overviewTrack.reduced(6, 0), juce::Justification::centred);
 
-        g.setColour(flBorder);
-        g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 5.0f, 1.0f);
+        g.setColour(colors.border);
+        g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), rad, 1.0f);
     }
 
     void mouseDown(const juce::MouseEvent& e) override
@@ -1012,6 +1057,8 @@ private:
         }
     }
 
+    const workspace::PluginColours& colors;
+    const float& cornerRadius;
     std::shared_ptr<const Sample> displaySample;
     const Sample* cachedPtr { nullptr };
     int cachedFrames { 0 };
@@ -1033,15 +1080,21 @@ private:
 class ChannelSamplerEditor::EnvelopePlot final : public juce::Component
 {
 public:
+    EnvelopePlot(const workspace::PluginColours& c, const float& radiusRef)
+        : colors(c), cornerRadius(radiusRef)
+    {
+    }
+
     void setEnvelope(const DahdsrEnvelope& e) { env = e; repaint(); }
 
     void paint(juce::Graphics& g) override
     {
         const auto box = getLocalBounds().toFloat();
-        g.setColour(flDark);
-        g.fillRoundedRectangle(box, 5.0f);
-        g.setColour(flBorder);
-        g.drawRoundedRectangle(box.reduced(0.5f), 5.0f, 1.0f);
+        const float rad = std::clamp(cornerRadius * 0.83f, 2.0f, 7.0f);
+        g.setColour(colors.canvas);
+        g.fillRoundedRectangle(box, rad);
+        g.setColour(colors.border);
+        g.drawRoundedRectangle(box.reduced(0.5f), rad, 1.0f);
 
         const float w = box.getWidth() - 18.0f;
         const float h = box.getHeight() - 16.0f;
@@ -1078,7 +1131,7 @@ public:
         juce::Path fill = p;
         fill.lineTo(x0, y0);
         fill.closeSubPath();
-        const juce::Colour lineCol = env.enabled ? flGreen : flDim;
+        const juce::Colour lineCol = env.enabled ? colors.signal : colors.textSec;
         g.setColour(lineCol.withAlpha(0.12f));
         g.fillPath(fill);
 
@@ -1090,6 +1143,8 @@ public:
     }
 
 private:
+    const workspace::PluginColours& colors;
+    const float& cornerRadius;
     DahdsrEnvelope env;
 };
 
@@ -1115,14 +1170,15 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     }};
     for (int i = 0; i < 3; ++i)
     {
-        auto btn = std::make_unique<IconButton>(tabDefs[static_cast<std::size_t>(i)].first, flGreen, true);
+        auto btn = std::make_unique<IconButton>(tabDefs[static_cast<std::size_t>(i)].first, colors, cornerRadius,
+                                                ColourRole::signal, true);
         btn->setTooltip(tabDefs[static_cast<std::size_t>(i)].second);
         btn->onClick = [this, i] { setTab(static_cast<Tab>(i)); };
         addAndMakeVisible(*btn);
         tabButtons[static_cast<std::size_t>(i)] = std::move(btn);
     }
 
-    onLed = std::make_unique<LedToggle>("ON", flGreen, true);
+    onLed = std::make_unique<LedToggle>("ON", colors, ColourRole::signal, true);
     onLed->setTooltip("Enable / Mute Channel");
     onLed->onClick = [this]
     {
@@ -1143,7 +1199,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     {
         mix.pan = static_cast<float>(panKnob.getValue());
         emitEdit(!dragging);
-    }, flGreen, [](double v)
+    }, ColourRole::signal, [](double v)
     {
         const int pct = static_cast<int>(std::llround(std::abs(v) * 100.0));
         if (pct == 0) return juce::String("CENTER");
@@ -1155,20 +1211,20 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     {
         mix.gain = static_cast<float>(volKnob.getValue());
         emitEdit(!dragging);
-    }, flGreen, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
 
     configureKnob(pitchKnob, -1.0, 1.0, 0.005, 0.0, "Channel Pitch Bend (+/- RANGE semitones, live)", [this]
     {
         model.pitchKnob = static_cast<float>(pitchKnob.getValue());
         emitEdit(!dragging);
-    }, flBlue, [this](double v)
+    }, ColourRole::audio, [this](double v)
     {
         const double st = v * static_cast<double>(std::clamp(model.pitchRangeSemitones, 1, 48));
         return (st > 0.0 ? "+" : "") + juce::String(st, 2) + " st";
     });
     pitchKnob.getProperties().set(bipolarProp, true);
 
-    rangeSpinner = std::make_unique<LcdSpinner>(1, 48, model.pitchRangeSemitones);
+    rangeSpinner = std::make_unique<LcdSpinner>(1, 48, model.pitchRangeSemitones, colors, cornerRadius);
     rangeSpinner->defaultVal = 2;
     rangeSpinner->setTooltip("Pitch Bend Range (1 to 48 semitones)");
     rangeSpinner->onChange = [this](int val, bool commit)
@@ -1179,7 +1235,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     };
     addAndMakeVisible(*rangeSpinner);
 
-    trackSpinner = std::make_unique<LcdSpinner>(0, std::max(0, totalBuses - 1), destination, "--");
+    trackSpinner = std::make_unique<LcdSpinner>(0, std::max(0, totalBuses - 1), destination, colors, cornerRadius, "--");
     trackSpinner->defaultVal = 0;
     trackSpinner->setTooltip("Mixer Insert Destination (-- = Master)");
     trackSpinner->onChange = [this](int val, bool commit)
@@ -1190,11 +1246,11 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     };
     addAndMakeVisible(*trackSpinner);
 
-    initSmallLabel(panLbl, "PAN", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(volLbl, "VOL", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(pitchLbl, "PITCH", flDim, juce::Justification::centred, 8.5f);
-    initSmallLabel(rangeLbl, "RANGE", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(trackLbl, "TRACK", flDim, juce::Justification::centred, 8.5f);
+    initLabel(panLbl, "PAN", false, juce::Justification::centred, 8.5f);
+    initLabel(volLbl, "VOL", false, juce::Justification::centred, 8.5f);
+    initLabel(pitchLbl, "PITCH", false, juce::Justification::centred, 8.5f);
+    initLabel(rangeLbl, "RANGE", false, juce::Justification::centred, 7.5f);
+    initLabel(trackLbl, "TRACK", false, juce::Justification::centred, 8.5f);
     for (auto* l : { &panLbl, &volLbl, &pitchLbl, &rangeLbl, &trackLbl })
         addAndMakeVisible(*l);
 
@@ -1203,14 +1259,14 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     // =========================================================================
     addAndMakeVisible(smpPage);
 
-    initSmallLabel(fileTitle, "FILE", flDim, juce::Justification::centredLeft, 10.5f);
-    initSmallLabel(fileNameLbl, "", flText, juce::Justification::centredLeft, 11.5f);
+    initLabel(fileTitle, "FILE", false, juce::Justification::centredLeft, 10.5f);
+    initLabel(fileNameLbl, "", true, juce::Justification::centredLeft, 11.5f);
     smpPage.addAndMakeVisible(fileTitle);
     smpPage.addAndMakeVisible(fileNameLbl);
 
-    browseBtn = std::make_unique<IconButton>(IconButton::Icon::folder, flOrange);
-    locateBtn = std::make_unique<IconButton>(IconButton::Icon::search, flGreen);
-    unloadBtn = std::make_unique<IconButton>(IconButton::Icon::closeX, flRed);
+    browseBtn = std::make_unique<IconButton>(IconButton::Icon::folder, colors, cornerRadius, ColourRole::warn);
+    locateBtn = std::make_unique<IconButton>(IconButton::Icon::search, colors, cornerRadius, ColourRole::signal);
+    unloadBtn = std::make_unique<IconButton>(IconButton::Icon::closeX, colors, cornerRadius, ColourRole::crit);
     browseBtn->setTooltip("Load audio sample...");
     locateBtn->setTooltip("Locate sample in Browser");
     unloadBtn->setTooltip("Unload sample");
@@ -1239,15 +1295,15 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     unloadBtn->onClick = [this] { if (onUnloadSample) onUnloadSample(); };
 
     // Content
-    initSmallLabel(contentTitle, "Content", flText, juce::Justification::centredLeft, 11.5f);
-    initSmallLabel(declickLbl, "Declicking mode", flText, juce::Justification::centredLeft, 11.0f);
+    initLabel(contentTitle, "Content", true, juce::Justification::centredLeft, 11.5f);
+    initLabel(declickLbl, "Declicking mode", true, juce::Justification::centredLeft, 11.0f);
     smpPage.addAndMakeVisible(contentTitle);
     smpPage.addAndMakeVisible(declickLbl);
 
-    keepOnDiskLed = std::make_unique<LedToggle>("Keep on disk", flRed);
-    loadRegionsLed = std::make_unique<LedToggle>("Load regions", flRed);
-    resampleLed = std::make_unique<LedToggle>("Resample", flRed);
-    loadSlicesLed = std::make_unique<LedToggle>("Load slice markers", flRed);
+    keepOnDiskLed = std::make_unique<LedToggle>("Keep on disk", colors, ColourRole::crit);
+    loadRegionsLed = std::make_unique<LedToggle>("Load regions", colors, ColourRole::crit);
+    resampleLed = std::make_unique<LedToggle>("Resample", colors, ColourRole::crit);
+    loadSlicesLed = std::make_unique<LedToggle>("Load slice markers", colors, ColourRole::crit);
     keepOnDiskLed->onClick = [this]
     {
         model.keepOnDisk = keepOnDiskLed->getToggleState();
@@ -1282,31 +1338,31 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     smpPage.addAndMakeVisible(declickBox);
 
     // Playback
-    initSmallLabel(playbackTitle, "Playback", flText, juce::Justification::centredLeft, 11.5f);
+    initLabel(playbackTitle, "Playback", true, juce::Justification::centredLeft, 11.5f);
     smpPage.addAndMakeVisible(playbackTitle);
     configureKnob(startOffsetKnob, 0.0, 1.0, 0.005, 0.0, "Real-time Start Offset (automatable)", [this]
     {
         model.startOffset = static_cast<float>(startOffsetKnob.getValue());
         waveformView->setSampleData((model.keepOnDisk || !cachedSample) ? rawSample : cachedSample, model, mix, bpm);
         emitEdit(!dragging);
-    }, flOrange, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::warn, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
 
     configureKnob(loopStartKnob, 0.0, 1.0, 0.005, 0.0, "Loop Start Marker", [this]
     {
         model.loopStart = static_cast<float>(std::min(loopStartKnob.getValue(), static_cast<double>(model.loopEnd) - 0.01));
         waveformView->setSampleData((model.keepOnDisk || !cachedSample) ? rawSample : cachedSample, model, mix, bpm);
         emitEdit(!dragging);
-    }, flGreen, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
 
     configureKnob(loopEndKnob, 0.0, 1.0, 0.005, 1.0, "Loop End Marker", [this]
     {
         model.loopEnd = static_cast<float>(std::max(loopEndKnob.getValue(), static_cast<double>(model.loopStart) + 0.01));
         waveformView->setSampleData((model.keepOnDisk || !cachedSample) ? rawSample : cachedSample, model, mix, bpm);
         emitEdit(!dragging);
-    }, flRed, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::crit, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
 
-    useLoopLed = std::make_unique<LedToggle>("Use loop points", flRed);
-    pingPongLed = std::make_unique<LedToggle>("Ping pong loop", flRed);
+    useLoopLed = std::make_unique<LedToggle>("Use loop points", colors, ColourRole::crit);
+    pingPongLed = std::make_unique<LedToggle>("Ping pong loop", colors, ColourRole::crit);
     useLoopLed->onClick = [this]
     {
         model.useLoopPoints = useLoopLed->getToggleState();
@@ -1320,17 +1376,17 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         showReadout("PING PONG", model.pingPongLoop ? "ON" : "OFF");
         emitEdit(true);
     };
-    initSmallLabel(startOffsetLbl, "START OFFSET", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(loopStartLbl, "START", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(loopEndLbl, "END", flDim, juce::Justification::centred, 8.0f);
+    initLabel(startOffsetLbl, "START OFFSET", false, juce::Justification::centred, 8.0f);
+    initLabel(loopStartLbl, "START", false, juce::Justification::centred, 8.0f);
+    initLabel(loopEndLbl, "END", false, juce::Justification::centred, 8.0f);
     for (auto* c : std::initializer_list<juce::Component*> {
              &startOffsetKnob, &loopStartKnob, &loopEndKnob, useLoopLed.get(), pingPongLed.get(),
              &startOffsetLbl, &loopStartLbl, &loopEndLbl })
         smpPage.addAndMakeVisible(*c);
 
     // Time Stretching
-    initSmallLabel(stretchTitle, "Time stretching", flText, juce::Justification::centredLeft, 11.5f);
-    initSmallLabel(stretchModeLbl, "Mode", flText, juce::Justification::centredLeft, 11.0f);
+    initLabel(stretchTitle, "Time stretching", true, juce::Justification::centredLeft, 11.5f);
+    initLabel(stretchModeLbl, "Mode", true, juce::Justification::centredLeft, 11.0f);
     smpPage.addAndMakeVisible(stretchTitle);
     smpPage.addAndMakeVisible(stretchModeLbl);
 
@@ -1338,20 +1394,20 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     {
         model.stretchPitchCents = static_cast<float>(tsPitchKnob.getValue());
         emitEdit(!dragging);
-    }, flBlue, [](double v) { return (v > 0.0 ? "+" : "") + juce::String(static_cast<int>(std::llround(v))) + " cents"; });
+    }, ColourRole::audio, [](double v) { return (v > 0.0 ? "+" : "") + juce::String(static_cast<int>(std::llround(v))) + " cents"; });
     tsPitchKnob.getProperties().set(bipolarProp, true);
 
     configureKnob(tsMulKnob, 0.25, 4.0, 0.01, 1.0, "Time Multiplier (25% - 400%)", [this]
     {
         model.stretchMul = static_cast<float>(tsMulKnob.getValue());
         emitEdit(!dragging);
-    }, flGreen, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
 
     configureKnob(tsTimeKnob, 0.0, 32.0, 0.25, 0.0, "Tempo-locked Duration (beats). Right-click for presets.", [this]
     {
         model.stretchTimeBeats = tsTimeKnob.getValue();
         emitEdit(!dragging);
-    }, flOrange, [](double v) { return v <= 0.0 ? juce::String("None") : juce::String(v, 2) + " beats"; });
+    }, ColourRole::warn, [](double v) { return v <= 0.0 ? juce::String("None") : juce::String(v, 2) + " beats"; });
 
     struct TimeRightClick final : juce::MouseListener
     {
@@ -1367,7 +1423,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     {
         model.formantShift = static_cast<float>(formantKnob.getValue());
         emitEdit(!dragging);
-    }, flOrange, [](double v) { return (v > 0.0 ? "+" : "") + juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::warn, [](double v) { return (v > 0.0 ? "+" : "") + juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
     formantKnob.getProperties().set(bipolarProp, true);
 
     stretchModeBox.addItem("Resample", 1);
@@ -1385,20 +1441,20 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         refreshUiFromModel();
         emitEdit(true);
     };
-    initSmallLabel(tsPitchLbl, "PITCH", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(tsMulLbl, "MUL", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(tsTimeLbl, "TIME", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(formantLbl, "FORMANT", flDim, juce::Justification::centred, 7.5f);
+    initLabel(tsPitchLbl, "PITCH", false, juce::Justification::centred, 8.0f);
+    initLabel(tsMulLbl, "MUL", false, juce::Justification::centred, 8.0f);
+    initLabel(tsTimeLbl, "TIME", false, juce::Justification::centred, 8.0f);
+    initLabel(formantLbl, "FORMANT", false, juce::Justification::centred, 7.5f);
     for (auto* c : std::initializer_list<juce::Component*> {
              &tsPitchKnob, &tsMulKnob, &tsTimeKnob, &formantKnob, &stretchModeBox,
              &tsPitchLbl, &tsMulLbl, &tsTimeLbl, &formantLbl })
         smpPage.addAndMakeVisible(*c);
 
     // Precomputed Effects Vector Sub-Tabs
-    initSmallLabel(preTitle, "Precomputed effects", flText, juce::Justification::centredLeft, 11.5f);
+    initLabel(preTitle, "Precomputed effects", true, juce::Justification::centredLeft, 11.5f);
     smpPage.addAndMakeVisible(preTitle);
-    wrenchTabBtn = std::make_unique<IconButton>(IconButton::Icon::wrench, flOrange);
-    valveTabBtn = std::make_unique<IconButton>(IconButton::Icon::valve, flOrange);
+    wrenchTabBtn = std::make_unique<IconButton>(IconButton::Icon::wrench, colors, cornerRadius, ColourRole::warn);
+    valveTabBtn = std::make_unique<IconButton>(IconButton::Icon::valve, colors, cornerRadius, ColourRole::warn);
     wrenchTabBtn->setTooltip("Precomputed Tools (Normalize, Reverse, Fades, Trim)");
     valveTabBtn->setTooltip("Legacy Valve Effects (Boost, EQ, RM, Filter, Reverb, Pogo)");
     wrenchTabBtn->onClick = [this] { setPrecomputedPage(PrecomputedPage::tools); };
@@ -1409,12 +1465,12 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     smpPage.addAndMakeVisible(preToolsGroup);
     smpPage.addChildComponent(preValveGroup);
 
-    dcOffsetLed = std::make_unique<LedToggle>("Remove DC offset", flGreen);
-    revPolarityLed = std::make_unique<LedToggle>("Reverse polarity", flGreen);
-    normalizeLed = std::make_unique<LedToggle>("Normalize", flGreen);
-    fadeStereoLed = std::make_unique<LedToggle>("Fade stereo", flGreen);
-    reverseLed = std::make_unique<LedToggle>("Reverse", flGreen);
-    swapStereoLed = std::make_unique<LedToggle>("Swap stereo", flGreen);
+    dcOffsetLed = std::make_unique<LedToggle>("Remove DC offset", colors, ColourRole::signal);
+    revPolarityLed = std::make_unique<LedToggle>("Reverse polarity", colors, ColourRole::signal);
+    normalizeLed = std::make_unique<LedToggle>("Normalize", colors, ColourRole::signal);
+    fadeStereoLed = std::make_unique<LedToggle>("Fade stereo", colors, ColourRole::signal);
+    reverseLed = std::make_unique<LedToggle>("Reverse", colors, ColourRole::signal);
+    swapStereoLed = std::make_unique<LedToggle>("Swap stereo", colors, ColourRole::signal);
 
     dcOffsetLed->onClick = [this] { model.tools.removeDcOffset = dcOffsetLed->getToggleState(); showReadout("DC OFFSET", model.tools.removeDcOffset ? "REMOVED" : "OFF"); emitEdit(true); };
     revPolarityLed->onClick = [this] { model.tools.reversePolarity = revPolarityLed->getToggleState(); showReadout("POLARITY", model.tools.reversePolarity ? "INVERTED" : "NORMAL"); emitEdit(true); };
@@ -1429,54 +1485,54 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     {
         model.tools.smpStart = static_cast<float>(std::min(smpStartKnob.getValue(), static_cast<double>(model.tools.smpLength) - 0.01));
         emitEdit(!dragging);
-    }, flGreen, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
     configureKnob(smpLengthKnob, 0.05, 1.0, 0.005, 1.0, "Precomputed Sample Length Trim", [this]
     {
         model.tools.smpLength = static_cast<float>(std::max(smpLengthKnob.getValue(), static_cast<double>(model.tools.smpStart) + 0.01));
         emitEdit(!dragging);
-    }, flOrange, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
+    }, ColourRole::warn, [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; });
     configureKnob(fadeInKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Fade In", [this] { model.tools.fadeIn = static_cast<float>(fadeInKnob.getValue()); emitEdit(!dragging); });
     configureKnob(fadeOutKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Fade Out", [this] { model.tools.fadeOut = static_cast<float>(fadeOutKnob.getValue()); emitEdit(!dragging); });
     configureKnob(crossfadeKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Loop Crossfade", [this] { model.tools.crossfade = static_cast<float>(crossfadeKnob.getValue()); emitEdit(!dragging); });
     configureKnob(trimKnob, 0.0, 1.0, 0.01, 0.0, "Trailing Silence Gate Threshold", [this] { model.tools.trimThreshold = static_cast<float>(trimKnob.getValue()); emitEdit(!dragging); });
 
-    initSmallLabel(smpStartLbl, "SMP START", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(smpLengthLbl, "LENGTH", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(fadeInLbl, "IN", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(fadeOutLbl, "OUT", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(crossfadeLbl, "CROSSFADE", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(trimLbl, "TRIM", flDim, juce::Justification::centred, 7.5f);
+    initLabel(smpStartLbl, "SMP START", false, juce::Justification::centred, 7.5f);
+    initLabel(smpLengthLbl, "LENGTH", false, juce::Justification::centred, 7.5f);
+    initLabel(fadeInLbl, "IN", false, juce::Justification::centred, 7.5f);
+    initLabel(fadeOutLbl, "OUT", false, juce::Justification::centred, 7.5f);
+    initLabel(crossfadeLbl, "CROSSFADE", false, juce::Justification::centred, 7.5f);
+    initLabel(trimLbl, "TRIM", false, juce::Justification::centred, 7.5f);
     for (auto* c : std::initializer_list<juce::Component*> {
              &smpStartKnob, &smpLengthKnob, &fadeInKnob, &fadeOutKnob, &crossfadeKnob, &trimKnob,
              &smpStartLbl, &smpLengthLbl, &fadeInLbl, &fadeOutLbl, &crossfadeLbl, &trimLbl })
         preToolsGroup.addAndMakeVisible(*c);
 
     // Valve sub-page
-    configureKnob(boostKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Boost", [this] { model.valve.boost = static_cast<float>(boostKnob.getValue()); emitEdit(!dragging); }, flOrange);
-    configureKnob(eqKnob, -1.0, 1.0, 0.01, 0.0, "Precomputed Tilt EQ", [this] { model.valve.eqTilt = static_cast<float>(eqKnob.getValue()); emitEdit(!dragging); }, flBlue);
+    configureKnob(boostKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Boost", [this] { model.valve.boost = static_cast<float>(boostKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn);
+    configureKnob(eqKnob, -1.0, 1.0, 0.01, 0.0, "Precomputed Tilt EQ", [this] { model.valve.eqTilt = static_cast<float>(eqKnob.getValue()); emitEdit(!dragging); }, ColourRole::audio);
     eqKnob.getProperties().set(bipolarProp, true);
     configureKnob(rmMixKnob, 0.0, 1.0, 0.01, 0.0, "Ring Modulator Mix", [this] { model.valve.rmMix = static_cast<float>(rmMixKnob.getValue()); emitEdit(!dragging); });
     configureKnob(rmFreqKnob, 0.0, 1.0, 0.01, 0.25, "Ring Modulator Frequency", [this] { model.valve.rmFreq = static_cast<float>(rmFreqKnob.getValue()); emitEdit(!dragging); });
     configureKnob(cutKnob, 0.0, 1.0, 0.01, 1.0, "Precomputed Low-Pass Cutoff", [this] { model.valve.cut = static_cast<float>(cutKnob.getValue()); emitEdit(!dragging); });
     configureKnob(resKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Filter Resonance", [this] { model.valve.res = static_cast<float>(resKnob.getValue()); emitEdit(!dragging); });
     configureKnob(reverbKnob, 0.0, 1.0, 0.01, 0.0, "Precomputed Reverb Mix", [this] { model.valve.reverbMix = static_cast<float>(reverbKnob.getValue()); emitEdit(!dragging); });
-    configureKnob(delayKnob, -1.0, 1.0, 0.01, 0.0, "Haas Stereo Delay (+/-20ms)", [this] { model.valve.stereoDelay = static_cast<float>(delayKnob.getValue()); emitEdit(!dragging); }, flBlue);
+    configureKnob(delayKnob, -1.0, 1.0, 0.01, 0.0, "Haas Stereo Delay (+/-20ms)", [this] { model.valve.stereoDelay = static_cast<float>(delayKnob.getValue()); emitEdit(!dragging); }, ColourRole::audio);
     delayKnob.getProperties().set(bipolarProp, true);
-    configureKnob(pogoKnob, -1.0, 1.0, 0.01, 0.0, "Pogo Pitch-Drop Envelope", [this] { model.valve.pogo = static_cast<float>(pogoKnob.getValue()); emitEdit(!dragging); }, flOrange);
+    configureKnob(pogoKnob, -1.0, 1.0, 0.01, 0.0, "Pogo Pitch-Drop Envelope", [this] { model.valve.pogo = static_cast<float>(pogoKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn);
     pogoKnob.getProperties().set(bipolarProp, true);
-    clipLed = std::make_unique<LedToggle>("CLIP", flOrange);
-    reverbHallLed = std::make_unique<LedToggle>("HALL", flOrange);
+    clipLed = std::make_unique<LedToggle>("CLIP", colors, ColourRole::warn);
+    reverbHallLed = std::make_unique<LedToggle>("HALL", colors, ColourRole::warn);
     clipLed->onClick = [this] { model.valve.clip = clipLed->getToggleState(); emitEdit(true); };
     reverbHallLed->onClick = [this] { model.valve.reverbHall = reverbHallLed->getToggleState(); emitEdit(true); };
-    initSmallLabel(boostLbl, "BOOST", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(eqLbl, "EQ", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(rmMixLbl, "RM MIX", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(rmFreqLbl, "RM FRQ", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(cutLbl, "CUT", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(resLbl, "RES", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(reverbLbl, "REVERB", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(delayLbl, "ST DEL", flDim, juce::Justification::centred, 7.5f);
-    initSmallLabel(pogoLbl, "POGO", flDim, juce::Justification::centred, 7.5f);
+    initLabel(boostLbl, "BOOST", false, juce::Justification::centred, 7.5f);
+    initLabel(eqLbl, "EQ", false, juce::Justification::centred, 7.5f);
+    initLabel(rmMixLbl, "RM MIX", false, juce::Justification::centred, 7.5f);
+    initLabel(rmFreqLbl, "RM FRQ", false, juce::Justification::centred, 7.5f);
+    initLabel(cutLbl, "CUT", false, juce::Justification::centred, 7.5f);
+    initLabel(resLbl, "RES", false, juce::Justification::centred, 7.5f);
+    initLabel(reverbLbl, "REVERB", false, juce::Justification::centred, 7.5f);
+    initLabel(delayLbl, "ST DEL", false, juce::Justification::centred, 7.5f);
+    initLabel(pogoLbl, "POGO", false, juce::Justification::centred, 7.5f);
     for (auto* c : std::initializer_list<juce::Component*> {
              &boostKnob, &eqKnob, &rmMixKnob, &rmFreqKnob, &cutKnob, &resKnob, &reverbKnob, &delayKnob, &pogoKnob,
              clipLed.get(), reverbHallLed.get(),
@@ -1484,7 +1540,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         preValveGroup.addAndMakeVisible(*c);
 
     // Waveform View + Stop Audition button
-    waveformView = std::make_unique<WaveformView>();
+    waveformView = std::make_unique<WaveformView>(colors, cornerRadius);
     waveformView->onAuditionAt = [this](float offset)
     {
         showReadout("AUDITION", juce::String(static_cast<int>(std::llround(offset * 100.0f))) + "%");
@@ -1533,7 +1589,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     };
     smpPage.addAndMakeVisible(*waveformView);
 
-    stopAuditionBtn = std::make_unique<IconButton>(IconButton::Icon::stopSquare, flRed);
+    stopAuditionBtn = std::make_unique<IconButton>(IconButton::Icon::stopSquare, colors, cornerRadius, ColourRole::crit);
     stopAuditionBtn->setTooltip("Stop Waveform Audition");
     stopAuditionBtn->onClick = [this]
     {
@@ -1555,7 +1611,7 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         btn.onClick = [this, i] { insTarget = i; refreshUiFromModel(); };
         insPage.addAndMakeVisible(btn);
     }
-    envPlot = std::make_unique<EnvelopePlot>();
+    envPlot = std::make_unique<EnvelopePlot>(colors, cornerRadius);
     insPage.addAndMakeVisible(*envPlot);
 
     const auto currentArt = [this]() -> SamplerArticulator&
@@ -1570,45 +1626,45 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         }
     };
 
-    envEnableLed = std::make_unique<LedToggle>("Envelope", flGreen);
+    envEnableLed = std::make_unique<LedToggle>("Envelope", colors, ColourRole::signal);
     envEnableLed->onClick = [this, currentArt] { currentArt().env.enabled = envEnableLed->getToggleState(); envPlot->setEnvelope(currentArt().env); emitEdit(true); };
-    lfoEnableLed = std::make_unique<LedToggle>("LFO", flOrange);
+    lfoEnableLed = std::make_unique<LedToggle>("LFO", colors, ColourRole::warn);
     lfoEnableLed->onClick = [this, currentArt] { currentArt().lfo.enabled = lfoEnableLed->getToggleState(); emitEdit(true); };
-    lfoTempoLed = std::make_unique<LedToggle>("Tempo sync", flOrange);
+    lfoTempoLed = std::make_unique<LedToggle>("Tempo sync", colors, ColourRole::warn);
     lfoTempoLed->onClick = [this, currentArt] { currentArt().lfo.tempoSync = lfoTempoLed->getToggleState(); emitEdit(true); };
-    filterEnableLed = std::make_unique<LedToggle>("Enable Filter", flGreen);
+    filterEnableLed = std::make_unique<LedToggle>("Enable Filter", colors, ColourRole::signal);
     filterEnableLed->onClick = [this] { model.instrument.filterEnabled = filterEnableLed->getToggleState(); emitEdit(true); };
     for (auto* l : { envEnableLed.get(), lfoEnableLed.get(), lfoTempoLed.get(), filterEnableLed.get() })
         insPage.addAndMakeVisible(*l);
 
-    configureKnob(envDelKnob, 0.0, 2000.0, 1.0, 0.0, "Delay (ms)", [this, currentArt] { currentArt().env.delayMs = static_cast<float>(envDelKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, flGreen, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
-    configureKnob(envAttKnob, 0.0, 2000.0, 1.0, 0.0, "Attack (ms)", [this, currentArt] { currentArt().env.attackMs = static_cast<float>(envAttKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, flGreen, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
-    configureKnob(envHoldKnob, 0.0, 2000.0, 1.0, 0.0, "Hold (ms)", [this, currentArt] { currentArt().env.holdMs = static_cast<float>(envHoldKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, flGreen, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
-    configureKnob(envDecKnob, 0.0, 4000.0, 1.0, 200.0, "Decay (ms)", [this, currentArt] { currentArt().env.decayMs = static_cast<float>(envDecKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, flGreen, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(envDelKnob, 0.0, 2000.0, 1.0, 0.0, "Delay (ms)", [this, currentArt] { currentArt().env.delayMs = static_cast<float>(envDelKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(envAttKnob, 0.0, 2000.0, 1.0, 0.0, "Attack (ms)", [this, currentArt] { currentArt().env.attackMs = static_cast<float>(envAttKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(envHoldKnob, 0.0, 2000.0, 1.0, 0.0, "Hold (ms)", [this, currentArt] { currentArt().env.holdMs = static_cast<float>(envHoldKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(envDecKnob, 0.0, 4000.0, 1.0, 200.0, "Decay (ms)", [this, currentArt] { currentArt().env.decayMs = static_cast<float>(envDecKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
     configureKnob(envSusKnob, 0.0, 1.0, 0.01, 1.0, "Sustain Level", [this, currentArt] { currentArt().env.sustain = static_cast<float>(envSusKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); });
-    configureKnob(envRelKnob, 0.0, 4000.0, 1.0, 20.0, "Release (ms)", [this, currentArt] { currentArt().env.releaseMs = static_cast<float>(envRelKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, flGreen, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
-    configureKnob(envAmtKnob, -1.0, 1.0, 0.01, 0.0, "Envelope Amount", [this, currentArt] { currentArt().env.amount = static_cast<float>(envAmtKnob.getValue()); emitEdit(!dragging); }, flGreen);
+    configureKnob(envRelKnob, 0.0, 4000.0, 1.0, 20.0, "Release (ms)", [this, currentArt] { currentArt().env.releaseMs = static_cast<float>(envRelKnob.getValue()); envPlot->setEnvelope(currentArt().env); emitEdit(!dragging); }, ColourRole::signal, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(envAmtKnob, -1.0, 1.0, 0.01, 0.0, "Envelope Amount", [this, currentArt] { currentArt().env.amount = static_cast<float>(envAmtKnob.getValue()); emitEdit(!dragging); }, ColourRole::signal);
     envAmtKnob.getProperties().set(bipolarProp, true);
 
-    configureKnob(lfoSpdKnob, 0.1, 30.0, 0.1, 4.0, "LFO Speed (Hz)", [this, currentArt] { currentArt().lfo.speedHz = static_cast<float>(lfoSpdKnob.getValue()); emitEdit(!dragging); }, flOrange, [](double v) { return juce::String(v, 1) + " Hz"; });
-    configureKnob(lfoAmtKnob, -1.0, 1.0, 0.01, 0.0, "LFO Amount", [this, currentArt] { currentArt().lfo.amount = static_cast<float>(lfoAmtKnob.getValue()); emitEdit(!dragging); }, flOrange);
+    configureKnob(lfoSpdKnob, 0.1, 30.0, 0.1, 4.0, "LFO Speed (Hz)", [this, currentArt] { currentArt().lfo.speedHz = static_cast<float>(lfoSpdKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn, [](double v) { return juce::String(v, 1) + " Hz"; });
+    configureKnob(lfoAmtKnob, -1.0, 1.0, 0.01, 0.0, "LFO Amount", [this, currentArt] { currentArt().lfo.amount = static_cast<float>(lfoAmtKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn);
     lfoAmtKnob.getProperties().set(bipolarProp, true);
-    configureKnob(lfoAttKnob, 0.0, 2000.0, 1.0, 0.0, "LFO Attack (ms)", [this, currentArt] { currentArt().lfo.attackMs = static_cast<float>(lfoAttKnob.getValue()); emitEdit(!dragging); }, flOrange, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(lfoAttKnob, 0.0, 2000.0, 1.0, 0.0, "LFO Attack (ms)", [this, currentArt] { currentArt().lfo.attackMs = static_cast<float>(lfoAttKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
 
-    initSmallLabel(envDelLbl, "DEL", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(envAttLbl, "ATT", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(envHoldLbl, "HOLD", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(envDecLbl, "DEC", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(envSusLbl, "SUS", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(envRelLbl, "REL", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(envAmtLbl, "AMT", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(lfoSpdLbl, "SPD", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(lfoAmtLbl, "AMT", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(lfoAttLbl, "ATT", flDim, juce::Justification::centred, 8.0f);
+    initLabel(envDelLbl, "DEL", false, juce::Justification::centred, 8.0f);
+    initLabel(envAttLbl, "ATT", false, juce::Justification::centred, 8.0f);
+    initLabel(envHoldLbl, "HOLD", false, juce::Justification::centred, 8.0f);
+    initLabel(envDecLbl, "DEC", false, juce::Justification::centred, 8.0f);
+    initLabel(envSusLbl, "SUS", false, juce::Justification::centred, 8.0f);
+    initLabel(envRelLbl, "REL", false, juce::Justification::centred, 8.0f);
+    initLabel(envAmtLbl, "AMT", false, juce::Justification::centred, 8.0f);
+    initLabel(lfoSpdLbl, "SPD", false, juce::Justification::centred, 8.0f);
+    initLabel(lfoAmtLbl, "AMT", false, juce::Justification::centred, 8.0f);
+    initLabel(lfoAttLbl, "ATT", false, juce::Justification::centred, 8.0f);
 
-    initSmallLabel(filterTitle, "SVF Filter", flText, juce::Justification::centredLeft, 11.5f);
-    initSmallLabel(filterCutLbl, "MOD X (CUT)", flDim, juce::Justification::centred, 8.0f);
-    initSmallLabel(filterResLbl, "MOD Y (RES)", flDim, juce::Justification::centred, 8.0f);
+    initLabel(filterTitle, "SVF Filter", true, juce::Justification::centredLeft, 11.5f);
+    initLabel(filterCutLbl, "MOD X (CUT)", false, juce::Justification::centred, 8.0f);
+    initLabel(filterResLbl, "MOD Y (RES)", false, juce::Justification::centred, 8.0f);
     filterTypeBox.addItem("Low Pass", 1);
     filterTypeBox.addItem("Band Pass", 2);
     filterTypeBox.addItem("High Pass", 3);
@@ -1619,8 +1675,8 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
         showReadout("FILTER", filterTypeBox.getText());
         emitEdit(true);
     };
-    configureKnob(filterCutKnob, 0.0, 1.0, 0.01, 1.0, "Filter Cutoff (Mod X)", [this] { model.instrument.filterCutoff = static_cast<float>(filterCutKnob.getValue()); emitEdit(!dragging); }, flGreen);
-    configureKnob(filterResKnob, 0.0, 1.0, 0.01, 0.0, "Filter Resonance (Mod Y)", [this] { model.instrument.filterResonance = static_cast<float>(filterResKnob.getValue()); emitEdit(!dragging); }, flOrange);
+    configureKnob(filterCutKnob, 0.0, 1.0, 0.01, 1.0, "Filter Cutoff (Mod X)", [this] { model.instrument.filterCutoff = static_cast<float>(filterCutKnob.getValue()); emitEdit(!dragging); }, ColourRole::signal);
+    configureKnob(filterResKnob, 0.0, 1.0, 0.01, 0.0, "Filter Resonance (Mod Y)", [this] { model.instrument.filterResonance = static_cast<float>(filterResKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn);
 
     for (auto* c : std::initializer_list<juce::Component*> {
              &envDelKnob, &envAttKnob, &envHoldKnob, &envDecKnob, &envSusKnob, &envRelKnob, &envAmtKnob,
@@ -1633,17 +1689,17 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     // MISC Page
     // =========================================================================
     addChildComponent(miscPage);
-    initSmallLabel(miscChokeTitle, "Group / Polyphony", flText, juce::Justification::centredLeft, 12.0f);
-    initSmallLabel(cutLblMisc, "CUT", flDim, juce::Justification::centred, 9.0f);
-    initSmallLabel(cutByLblMisc, "CUT BY", flDim, juce::Justification::centred, 9.0f);
-    initSmallLabel(polyLblMisc, "MAX POLY", flDim, juce::Justification::centred, 9.0f);
-    initSmallLabel(rootTitle, "Root Note & Slide", flText, juce::Justification::centredLeft, 12.0f);
-    initSmallLabel(slideLbl, "SLIDE (ms)", flDim, juce::Justification::centred, 9.0f);
+    initLabel(miscChokeTitle, "Group / Polyphony", true, juce::Justification::centredLeft, 12.0f);
+    initLabel(cutLblMisc, "CUT", false, juce::Justification::centred, 9.0f);
+    initLabel(cutByLblMisc, "CUT BY", false, juce::Justification::centred, 9.0f);
+    initLabel(polyLblMisc, "MAX POLY", false, juce::Justification::centred, 9.0f);
+    initLabel(rootTitle, "Root Note & Slide", true, juce::Justification::centredLeft, 12.0f);
+    initLabel(slideLbl, "SLIDE (ms)", false, juce::Justification::centred, 9.0f);
 
-    cutGroupSpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.cutGroup, "--");
-    cutBySpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.cutByGroup, "--");
-    maxPolySpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.maxPolyphony, "--");
-    rootNoteSpinner = std::make_unique<LcdSpinner>(0, 127, model.misc.rootNote);
+    cutGroupSpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.cutGroup, colors, cornerRadius, "--");
+    cutBySpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.cutByGroup, colors, cornerRadius, "--");
+    maxPolySpinner = std::make_unique<LcdSpinner>(0, 64, model.misc.maxPolyphony, colors, cornerRadius, "--");
+    rootNoteSpinner = std::make_unique<LcdSpinner>(0, 127, model.misc.rootNote, colors, cornerRadius);
     rootNoteSpinner->defaultVal = 72;
     rootNoteSpinner->setFormatter([](int v) { return midiNoteLabel(v); });
 
@@ -1652,9 +1708,9 @@ ChannelSamplerEditor::ChannelSamplerEditor(int chId, const juce::String& chName,
     maxPolySpinner->onChange = [this](int val, bool commit) { model.misc.maxPolyphony = val; showReadout("MAX POLY", val == 0 ? "INF" : juce::String(val)); emitEdit(commit); };
     rootNoteSpinner->onChange = [this](int val, bool commit) { model.misc.rootNote = val; showReadout("ROOT NOTE", midiNoteLabel(val)); emitEdit(commit); };
 
-    portamentoLed = std::make_unique<LedToggle>("Portamento / Mono", flOrange);
+    portamentoLed = std::make_unique<LedToggle>("Portamento / Mono", colors, ColourRole::warn);
     portamentoLed->onClick = [this] { model.misc.portamento = portamentoLed->getToggleState(); showReadout("PORTAMENTO", model.misc.portamento ? "ON" : "OFF"); emitEdit(true); };
-    configureKnob(slideKnob, 0.0, 500.0, 1.0, 0.0, "Portamento Slide Time (ms)", [this] { model.misc.slideTimeMs = static_cast<float>(slideKnob.getValue()); emitEdit(!dragging); }, flOrange, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
+    configureKnob(slideKnob, 0.0, 500.0, 1.0, 0.0, "Portamento Slide Time (ms)", [this] { model.misc.slideTimeMs = static_cast<float>(slideKnob.getValue()); emitEdit(!dragging); }, ColourRole::warn, [](double v) { return juce::String(static_cast<int>(v)) + " ms"; });
 
     for (auto* c : std::initializer_list<juce::Component*> {
              &miscChokeTitle, &cutLblMisc, &cutByLblMisc, &polyLblMisc, &rootTitle, &slideLbl,
@@ -1692,9 +1748,45 @@ ChannelSamplerEditor::~ChannelSamplerEditor()
     setLookAndFeel(nullptr);
 }
 
+void ChannelSamplerEditor::initLabel(juce::Label& lbl, const juce::String& text, bool isInk,
+                                     juce::Justification just, float size)
+{
+    lbl.setText(text, juce::dontSendNotification);
+    lbl.setFont(juce::Font(juce::FontOptions(size, juce::Font::bold)));
+    lbl.setColour(juce::Label::textColourId, isInk ? colors.ink : colors.textSec);
+    lbl.setJustificationType(just);
+    lbl.setInterceptsMouseClicks(false, false);
+    if (isInk)
+        inkLabels.push_back(&lbl);
+    else
+        secLabels.push_back(&lbl);
+}
+
+void ChannelSamplerEditor::applyTheme(const WorkspaceTheme& theme)
+{
+    colors = theme.pluginColours();
+    cornerRadius = theme.cornerRadius();
+    if (samplerLook)
+        samplerLook->applyColours(colors, cornerRadius);
+
+    for (auto& [slider, role] : knobRingRoles)
+        if (slider != nullptr)
+            slider->getProperties().set(ringColourProp, resolveColourRole(colors, static_cast<int>(role)).toString());
+
+    for (auto* lbl : inkLabels)
+        if (lbl != nullptr)
+            lbl->setColour(juce::Label::textColourId, colors.ink);
+    for (auto* lbl : secLabels)
+        if (lbl != nullptr)
+            lbl->setColour(juce::Label::textColourId, colors.textSec);
+
+    sendLookAndFeelChange();
+    repaint();
+}
+
 void ChannelSamplerEditor::configureKnob(juce::Slider& slider, double min, double max, double step, double resetVal,
                                          const juce::String& tooltip, std::function<void()> onChange,
-                                         juce::Colour ringColour, std::function<juce::String(double)> formatter)
+                                         ColourRole ringRole, std::function<juce::String(double)> formatter)
 {
     slider.setSliderStyle(juce::Slider::RotaryVerticalDrag);
     slider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
@@ -1702,7 +1794,8 @@ void ChannelSamplerEditor::configureKnob(juce::Slider& slider, double min, doubl
     slider.setDoubleClickReturnValue(true, resetVal);
     slider.setTooltip(tooltip);
     slider.setLookAndFeel(samplerLook.get());
-    slider.getProperties().set(ringColourProp, (ringColour.getAlpha() > 0 ? ringColour : flGreen).toString());
+    slider.getProperties().set(ringColourProp, resolveColourRole(colors, static_cast<int>(ringRole)).toString());
+    knobRingRoles.emplace_back(&slider, ringRole);
 
     const juce::String shortName = tooltip.upToFirstOccurrenceOf("(", false, false).trim();
     const auto fmt = formatter ? std::move(formatter) : [](double v) { return juce::String(static_cast<int>(std::llround(v * 100.0))) + "%"; };
@@ -2083,42 +2176,44 @@ void ChannelSamplerEditor::showTimeMenu(juce::Component& anchor)
 
 void ChannelSamplerEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(flChassis);
+    g.fillAll(colors.bg);
 
     // Header bar
     const auto header = getLocalBounds().removeFromTop(58);
-    g.setColour(flHeader);
+    g.setColour(colors.surface);
     g.fillRect(header);
-    g.setColour(flHighlight.withAlpha(0.35f));
+    g.setColour(colors.elevated.withAlpha(colors.isLight ? 0.55f : 0.35f));
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-    g.setColour(flBorder);
+    g.setColour(colors.border);
     g.drawHorizontalLine(header.getBottom() - 1, 0.0f, static_cast<float>(getWidth()));
 
     // Parameter readout pill
     if (!readoutBounds.isEmpty())
     {
         const auto pill = readoutBounds.toFloat();
-        g.setColour(flDark);
-        g.fillRoundedRectangle(pill, 4.0f);
-        g.setColour(processingState ? flOrange.withAlpha(0.75f) : juce::Colour(0xff2c333d));
-        g.drawRoundedRectangle(pill.reduced(0.5f), 4.0f, 1.0f);
-        g.setColour(processingState ? flOrange : flText);
+        const float pillRad = std::clamp(cornerRadius * 0.67f, 2.0f, 6.0f);
+        g.setColour(colors.canvas);
+        g.fillRoundedRectangle(pill, pillRad);
+        g.setColour(processingState ? colors.warn.withAlpha(0.75f) : colors.border);
+        g.drawRoundedRectangle(pill.reduced(0.5f), pillRad, 1.0f);
+        g.setColour(processingState ? colors.warn : colors.ink);
         g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
         g.drawFittedText(readoutText, readoutBounds.reduced(8, 2), juce::Justification::centred, 1);
     }
 
+    const float cardRad = std::clamp(cornerRadius * 0.83f, 2.0f, 7.0f);
     const auto drawBox = [&](juce::Rectangle<int> r, int headerUnderlineY = -1)
     {
         const auto rf = r.toFloat();
-        g.setColour(flPanel);
-        g.fillRoundedRectangle(rf, 5.0f);
-        g.setColour(flBorder);
-        g.drawRoundedRectangle(rf.reduced(0.5f), 5.0f, 1.0f);
-        g.setColour(flHighlight.withAlpha(0.35f));
+        g.setColour(colors.surface);
+        g.fillRoundedRectangle(rf, cardRad);
+        g.setColour(colors.border);
+        g.drawRoundedRectangle(rf.reduced(0.5f), cardRad, 1.0f);
+        g.setColour(colors.elevated.withAlpha(colors.isLight ? 0.55f : 0.35f));
         g.drawHorizontalLine(r.getY() + 1, static_cast<float>(r.getX() + 4), static_cast<float>(r.getRight() - 4));
         if (headerUnderlineY > r.getY())
         {
-            g.setColour(flDivider);
+            g.setColour(colors.border);
             g.drawHorizontalLine(headerUnderlineY, static_cast<float>(r.getX() + 8), static_cast<float>(r.getRight() - 8));
         }
     };
@@ -2471,19 +2566,30 @@ void ChannelSamplerEditor::filesDropped(const juce::StringArray& files, int, int
 // =============================================================================
 // ChannelSamplerWindow
 // =============================================================================
-ChannelSamplerWindow::ChannelSamplerWindow(const juce::String& title, std::unique_ptr<ChannelSamplerEditor> content)
-    : DocumentWindow(title, flChassis, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
+ChannelSamplerWindow::ChannelSamplerWindow(const juce::String& title,
+                                           std::unique_ptr<ChannelSamplerEditor> content,
+                                           PluginWindowHost* host,
+                                           const WorkspaceTheme* theme)
+    : PluginWindowFrame(title, host, theme,
+                        juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton)
 {
-    setUsingNativeTitleBar(true);
     setResizable(true, false);
     setResizeLimits(640, 455, 1120, 840);
     setContentOwned(content.release(), true);
-    centreWithSize(getWidth(), getHeight());
+    if (theme != nullptr)
+        editor().applyTheme(*theme);
+    placeAttachedInitial(getWidth(), getHeight());
 }
 
 ChannelSamplerWindow::~ChannelSamplerWindow()
 {
     clearContentComponent();
+}
+
+void ChannelSamplerWindow::onThemeChanged(const WorkspaceTheme& theme)
+{
+    if (auto* ed = dynamic_cast<ChannelSamplerEditor*>(getContentComponent()))
+        ed->applyTheme(theme);
 }
 
 ChannelSamplerEditor& ChannelSamplerWindow::editor()
