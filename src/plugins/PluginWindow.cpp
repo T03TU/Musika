@@ -6,12 +6,18 @@
 namespace musika::plugins
 {
 
-PluginWindow::PluginWindow(juce::AudioPluginInstance& pluginInstance)
+PluginWindow::PluginWindow(juce::AudioPluginInstance& pluginInstance,
+                           juce::LookAndFeel* lookAndFeel,
+                           bool useNativeTitleBar)
     : DocumentWindow(pluginInstance.getName(),
-                     juce::Colour(0xFF1E1F24),
+                     (lookAndFeel != nullptr ? *lookAndFeel : juce::LookAndFeel::getDefaultLookAndFeel())
+                         .findColour(juce::ResizableWindow::backgroundColourId),
                      DocumentWindow::minimiseButton | DocumentWindow::closeButton)
 {
-    setUsingNativeTitleBar(true);
+    if (lookAndFeel != nullptr)
+        setLookAndFeel(lookAndFeel);
+
+    setUsingNativeTitleBar(useNativeTitleBar);
 
     if (auto* editor = pluginInstance.createEditorIfNeeded())
     {
@@ -31,6 +37,7 @@ PluginWindow::PluginWindow(juce::AudioPluginInstance& pluginInstance)
 PluginWindow::~PluginWindow()
 {
     clearContentComponent();
+    setLookAndFeel(nullptr);
 }
 
 void PluginWindow::closeButtonPressed()

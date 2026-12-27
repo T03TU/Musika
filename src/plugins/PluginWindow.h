@@ -15,7 +15,9 @@ namespace musika::plugins
 class PluginWindow : public juce::DocumentWindow
 {
 public:
-    explicit PluginWindow(juce::AudioPluginInstance& pluginInstance);
+    explicit PluginWindow(juce::AudioPluginInstance& pluginInstance,
+                          juce::LookAndFeel* lookAndFeel = nullptr,
+                          bool useNativeTitleBar = false);
     ~PluginWindow() override;
 
     void closeButtonPressed() override;

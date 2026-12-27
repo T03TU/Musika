@@ -616,8 +616,8 @@ void MainContentComponent::openSampler(int channelIndex)
         };
 
         const juce::String busLabel = project.busDisplayName(channel.destination);
-        samplerWindow = std::make_unique<ChannelSamplerWindow>(channel.name + " (" + busLabel + ")", std::move(editor));
-        samplerWindow->centreAroundComponent(this, samplerWindow->getWidth(), samplerWindow->getHeight());
+        samplerWindow = std::make_unique<ChannelSamplerWindow>(channel.name + " (" + busLabel + ")", std::move(editor),
+                                                               &pluginWindowHost, &theme);
         samplerWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
         {
             if (!safe)
@@ -752,7 +752,8 @@ void MainContentComponent::openHexion(int channelId, const juce::String& name, s
             }
             return result;
         };
-        hexionWindow = std::make_unique<HexionWindow>(L"HEXION  \u00b7  " + name, std::move(editor));
+        hexionWindow = std::make_unique<HexionWindow>(L"HEXION  \u00b7  " + name, std::move(editor),
+                                                       &pluginWindowHost, &theme);
         hexionWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
         {
             if (!safe) return false;
@@ -888,7 +889,8 @@ void MainContentComponent::openOctaform(int channelId, const juce::String& name,
                             + " note(s) to " + pat.getName() + " Piano Roll.");
         };
 
-        octaformWindow = std::make_unique<OctaformWindow>(L"OCTAFORM  \u00b7  " + name, std::move(editor));
+        octaformWindow = std::make_unique<OctaformWindow>(L"OCTAFORM  \u00b7  " + name, std::move(editor),
+                                                           &pluginWindowHost, &theme);
         octaformWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
         {
             if (!safe)
@@ -1007,7 +1009,8 @@ void MainContentComponent::openKinetik(int channelId, const juce::String& name,
             return result;
         };
 
-        kinetikWindow = std::make_unique<KinetikWindow>(L"KINETIK  \u00b7  " + name, std::move(editor));
+        kinetikWindow = std::make_unique<KinetikWindow>(L"KINETIK  \u00b7  " + name, std::move(editor),
+                                                         &pluginWindowHost, &theme);
         kinetikWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
         {
             if (!safe)
@@ -1134,7 +1137,7 @@ void MainContentComponent::showPluginEditor(ProcessorSlot& slot)
         capturePluginState();
         pluginWindow.reset();
         editingPlugin = slot.runtime;
-        pluginWindow = std::make_unique<plugins::PluginWindow>(*editingPlugin->plugin());
+        pluginWindow = std::make_unique<ExternalPluginWindow>(*editingPlugin->plugin(), &pluginWindowHost, &theme);
     }
     pluginWindow->setVisible(true);
     pluginWindow->toFront(true);
@@ -1451,7 +1454,8 @@ void MainContentComponent::showBuiltInEffect(int bus, const ProcessorSlot& slot)
     };
     if (effectWindow)
         effectWindow->closeButtonPressed();
-    effectWindow = std::make_unique<EffectWindow>(slot.name + "  /  " + channel, std::move(panel), *this, theme);
+    effectWindow = std::make_unique<EffectWindow>(slot.name + "  /  " + channel, std::move(panel),
+                                                   &pluginWindowHost, &theme);
     effectWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
     {
         if (!safe)

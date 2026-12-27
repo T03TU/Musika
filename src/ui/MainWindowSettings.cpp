@@ -865,8 +865,7 @@ void MainContentComponent::applyWorkspaceTheme()
         window->setBackgroundColour(palette.background);
         window->sendLookAndFeelChange();
     }
-    if (effectWindow)
-        effectWindow->sendLookAndFeelChange();
+    pluginWindowHost.applyTheme(theme);
     if (tempoTapperWindow)
     {
         tempoTapperWindow->setBackgroundColour(palette.background);

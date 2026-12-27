@@ -39,7 +39,7 @@
 #include "TempoTapperDialog.h"
 #include "../engine/Metronome.h"
 #include "../plugins/HostedProcessor.h"
-#include "../plugins/PluginWindow.h"
+#include "PluginWindowFrame.h"
 
 namespace musika::ui
 {
@@ -60,6 +60,7 @@ public:
     const WorkspaceTheme& workspaceTheme() const noexcept { return theme; }
     const juce::Image& getHeaderLogo() const noexcept { return headerLogo; }
     void showRibbonModeMenu(juce::Component* anchor = nullptr);
+    void attachPluginWindowHost(juce::Component* ownerWindow);
 
 private:
     using Action = std::function<void()>;
@@ -87,6 +88,7 @@ private:
     enum class SettingsPage { workspace, audio, midi, file };
     void showSettings(SettingsPage);
     void showAboutDialog();
+    juce::Rectangle<int> pluginWorkspaceScreenBounds() const;
     void showTypingOptions();
     void applyMidiScale();
     void toggleTypingPiano();
@@ -238,8 +240,9 @@ private:
     AudioMonitorComponent audioMonitor { audioEngine };
     TopRibbonComponent topRibbon;
     plugins::PluginManager pluginManager;
+    PluginWindowHost pluginWindowHost;
     std::shared_ptr<plugins::HostedProcessor> editingPlugin;
-    std::unique_ptr<plugins::PluginWindow> pluginWindow;
+    std::unique_ptr<ExternalPluginWindow> pluginWindow;
     std::unique_ptr<EffectWindow> effectWindow;
     std::unique_ptr<HexionWindow> hexionWindow;
     int editingHexionChannel {};
