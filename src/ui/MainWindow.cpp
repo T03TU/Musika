@@ -1041,6 +1041,7 @@ MainContentComponent::~MainContentComponent()
     effectWindow.reset();
     hexionWindow.reset();
     octaformWindow.reset();
+    kinetikWindow.reset();
     samplerWindow.reset();
     stopSamplerCacheWorker();
     if (tempoTapperWindow)
@@ -1324,6 +1325,8 @@ void MainContentComponent::timerCallback()
         hexionWindow.reset();
     if (octaformWindow && !octaformWindow->isVisible())
         octaformWindow.reset();
+    if (kinetikWindow && !kinetikWindow->isVisible())
+        kinetikWindow.reset();
     if (samplerWindow && !samplerWindow->isVisible())
         samplerWindow.reset();
     if (automationWindow && !automationWindow->isVisible())
@@ -2541,6 +2544,7 @@ void MainContentComponent::undo(bool redo)
     if (controlDragging || rack.isEditingMix() || mixer.isEditing() || (effectWindow && effectWindow->isEditing())
         || (hexionWindow && hexionWindow->editor().isEditing())
         || (octaformWindow && octaformWindow->editor().isEditing())
+        || (kinetikWindow && kinetikWindow->editor().isEditing())
         || (samplerWindow && samplerWindow->editor().isEditing())
         || (automationWindow && automationWindow->isEditing()))
         return;
@@ -2558,12 +2562,15 @@ void MainContentComponent::undo(bool redo)
     const auto channelId = selectedChannel >= 0 ? project.channels[static_cast<std::size_t>(selectedChannel)].id : 0;
     const auto reopenHexion = hexionWindow ? editingHexionChannel : 0;
     const auto reopenOctaform = octaformWindow ? editingOctaformChannel : 0;
+    const auto reopenKinetik = kinetikWindow ? editingKinetikChannel : 0;
     const auto reopenSampler = samplerWindow ? editingSamplerChannel : 0;
     const auto reopenAutomation = automationWindow ? editingAutomationChannel : 0;
     automationWindow.reset();
     editingAutomationChannel = 0;
     hexionWindow.reset();
     octaformWindow.reset();
+    kinetikWindow.reset();
+    editingKinetikChannel = 0;
     samplerWindow.reset();
     pluginWindow.reset();
     editingPlugin.reset();
@@ -2599,6 +2606,10 @@ void MainContentComponent::undo(bool redo)
         for (const auto& channel : project.channels)
             if (channel.id == reopenOctaform && channel.instrument.kind == ProcessorKind::octaform)
                 openOctaform(channel.id, channel.name, channel.instrument.octaformPatch);
+    if (reopenKinetik != 0)
+        for (const auto& channel : project.channels)
+            if (channel.id == reopenKinetik && channel.instrument.kind == ProcessorKind::kinetik)
+                openKinetik(channel.id, channel.name, channel.instrument.kinetikPatch);
     if (reopenSampler != 0)
         for (int i = 0; i < static_cast<int>(project.channels.size()); ++i)
             if (project.channels[static_cast<std::size_t>(i)].id == reopenSampler
@@ -2780,6 +2791,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     effectWindow.reset();
     hexionWindow.reset();
     octaformWindow.reset();
+    kinetikWindow.reset();
     samplerWindow.reset();
     stopSamplerCacheWorker();
     if (tempoTapperWindow)

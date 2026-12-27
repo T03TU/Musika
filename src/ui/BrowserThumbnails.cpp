@@ -143,6 +143,54 @@ void paintProceduralCard(juce::Graphics& g,
         g.setFont(workspace::font(8.5f, juce::Font::bold));
         g.drawText("OCTAFORM", header.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
     }
+    else if (key == kinetikSynth.thumbnail)
+    {
+        g.setColour(juce::Colour(0xff0b0d11));
+        g.fillRect(b);
+
+        auto body = b.reduced(5.0f, 4.0f);
+
+        // Amber "KN" badge on the left
+        auto badgeArea = body.removeFromLeft(22.0f);
+        auto badge = badgeArea.withSizeKeepingCentre(20.0f, 20.0f);
+        g.setColour(juce::Colour(0xfff59e0b));
+        g.fillRoundedRectangle(badge, 3.0f);
+        g.setColour(juce::Colour(0xff0b0d11));
+        g.setFont(workspace::font(8.5f, juce::Font::bold));
+        g.drawText("KN", badge, juce::Justification::centred);
+
+        body.removeFromLeft(5.0f);
+
+        // Dark 4x4 MPC-style drum pad grid
+        const float gap = 2.0f;
+        const float cellW = (body.getWidth() - gap * 3.0f) * 0.25f;
+        const float cellH = (body.getHeight() - gap * 3.0f) * 0.25f;
+        for (int row = 0; row < 4; ++row)
+        {
+            for (int col = 0; col < 4; ++col)
+            {
+                const juce::Rectangle<float> pad(
+                    body.getX() + static_cast<float>(col) * (cellW + gap),
+                    body.getY() + static_cast<float>(row) * (cellH + gap),
+                    cellW, cellH);
+                const bool litAmber = (row == 3 && col == 0) || (row == 2 && col == 1);
+                const bool litCyan = (row == 2 && col == 0) || (row == 3 && col == 3) || (row == 1 && col == 2);
+                if (litAmber)
+                    g.setColour(juce::Colour(0xfff59e0b));
+                else if (litCyan)
+                    g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.85f));
+                else
+                    g.setColour(juce::Colour(0xff1e2430));
+                g.fillRoundedRectangle(pad, 1.5f);
+                g.setColour(juce::Colour(0x28ffffff));
+                g.drawRoundedRectangle(pad, 1.5f, 0.5f);
+            }
+        }
+
+        g.setColour(juce::Colour(0xfff3f5f8));
+        g.setFont(workspace::font(8.5f, juce::Font::bold));
+        g.drawText("KINETIK", header.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
+    }
     else if (key == "builtin:equalizer")
     {
         auto graph = b.reduced(5.0f, 4.0f);

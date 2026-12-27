@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### KINETIK Drum Kit Plugin
+
+- Added **KINETIK** (`ProcessorKind::kinetik = 11`, `src/kinetik/{Patch,KitImporter,SampleBank,Engine}.{h,cpp}`, `src/ui/KinetikEditor.{h,cpp}`), a native 64-voice, 2-bank (32-pad) drum kit plugin with 3 built-in synthesized starter kits (**Kinetic Analog**, **Tight Punch**, **Deep Sub**).
+- Added custom royalty-free one-shot folder import (`KitImporter`) with safety bounds (depth `<= 6`, `<= 2,000` files, `<= 32 MiB`/file, canonical root containment), `.wav`/`.flac`/`.ogg`/`.aif`/`.aiff` support, loop/BPM/metadata filtering, automatic role classification from filename and subfolder context, natural numeric sorting, fallback defaults for unmatched core pads, and `reassignIssueToPad()`.
+- Added shared `SampleBankCache` (deduplicating decoded samples across instances with load-time `LagrangeInterpolator` resampling and cancellable `std::jthread` async reloading) and a zero-allocation, lock-free 64-voice `Engine` (`8`/pad cap, `CH1–CH4` `4 ms` exponential choke, `2 ms` de-click steal, unity-pitch fast path, 32-frame TPT SVF & AHDSR, silent-voice auto-cull, silent-block FX bypass, Hadamard stereo room, glue comp, soft limiter, `4096`-frame `ScopeRingBuffer`, and `EngineTelemetry`).
+- Added the 4-view `KinetikEditor` / `KinetikWindow` UI (**Pads**, **Pad Editor**, **Bus FX**, **Unmapped / Map**) featuring per-pad variant dropdowns above each velocity-sensitive pad button, conditional warning banner for reviewable imports, drag-and-drop WAV/folder loading, `500 ms` throttled **CPU / RAM / Active Voices** pill (with shared sample pool RAM and amber/coral thresholds), and `1234`/`QWER`/`ASDF`/`ZXCV` + `Ctrl+T` Typing Piano keyboard parity.
+- Integrated KINETIK into the Browser (`PLUGINS → Generators`), Channel Rack (**+ Instrument**, **Replace**, **Duplicate**), `Sequencer`, offline `WavExport` (`44.1`/`48 kHz`), and backward-compatible project **schema v14** serialization (keeping `<= v13` when no channel uses KINETIK). Added [KINETIK_SPEC.md](docs/KINETIK_SPEC.md) and updated [README.md](README.md) and [USER_GUIDE.md](docs/USER_GUIDE.md).
+
 ### OCTAFORM Workstation & MIDI Import
 
 - Added a live top-bar **Audio CPU / RAM / Active Voices** monitor pill in `OctaformEditor` (`readPerformance`, throttled `500 ms` polling via `processWorkingSet()` and `getCpuUsage()`, amber highlight at `≥ 70%` CPU or `≥ 24` voices, coral alert at `≥ 90%` CPU) alongside idle FFT/scope gating, coalesced auto-off note tracking, and leak-free case-insensitive QWERTY held-key tracking (`{ keyCode, midiPitch }`).

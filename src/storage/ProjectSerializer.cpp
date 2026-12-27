@@ -122,12 +122,15 @@ juce::var processorData(const ProcessorSlot& slot)
         entry.getDynamicObject()->setProperty("hexionPatch", hexion::encode(*slot.hexionPatch));
     if (slot.octaformPatch)
         entry.getDynamicObject()->setProperty("octaformPatch", octaform::encode(*slot.octaformPatch));
+    if (slot.kinetikPatch)
+        entry.getDynamicObject()->setProperty("kinetikPatch", kinetik::encode(*slot.kinetikPatch));
     return entry;
 }
 
 bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, int version)
 {
-    const auto lastKind = version >= 13 ? ProcessorKind::octaform
+    const auto lastKind = version >= 14 ? ProcessorKind::kinetik
+        : version >= 13 ? ProcessorKind::octaform
         : version >= 11 ? ProcessorKind::automation
         : version >= 8 ? ProcessorKind::hexion
         : version >= 4 ? ProcessorKind::equalizer
@@ -141,7 +144,8 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, 
     slot.kind = static_cast<ProcessorKind>(kind);
     if (slot.kind != ProcessorKind::vst3
         && instrument != (slot.kind == ProcessorKind::tone || slot.kind == ProcessorKind::hexion
-                          || slot.kind == ProcessorKind::automation || slot.kind == ProcessorKind::octaform))
+                          || slot.kind == ProcessorKind::automation || slot.kind == ProcessorKind::octaform
+                          || slot.kind == ProcessorKind::kinetik))
         return false;
     slot.name = item.getProperty("name", {}).toString().substring(0, 200);
     slot.description = item.getProperty("description", {}).toString();
@@ -172,6 +176,12 @@ bool readProcessor(const juce::var& item, ProcessorSlot& slot, bool instrument, 
     {
         slot.octaformPatch = octaform::decode(item.getProperty("octaformPatch", {}));
         if (!slot.octaformPatch)
+            return false;
+    }
+    if (slot.kind == ProcessorKind::kinetik)
+    {
+        slot.kinetikPatch = kinetik::decode(item.getProperty("kinetikPatch", {}));
+        if (!slot.kinetikPatch)
             return false;
     }
     return slot.name.isNotEmpty() && (slot.kind != ProcessorKind::vst3 || slot.description.isNotEmpty());
@@ -970,12 +980,15 @@ juce::Result ProjectSerializer::serialiseToMemory(const engine::Project& state, 
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::hexion; });
     const bool usesOctaform = std::any_of(state.channels.begin(), state.channels.end(),
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::octaform; });
-    const int schemaVersion = usesOctaform ? octaform::patchSchemaVersion
+    const bool usesKinetik = std::any_of(state.channels.begin(), state.channels.end(),
+        [](const auto& channel) { return channel.instrument.kind == ProcessorKind::kinetik; });
+    const int schemaVersion = usesKinetik ? kinetik::patchSchemaVersion
+        : usesOctaform ? octaform::patchSchemaVersion
         : usesV12 ? 12 : usesAutomation ? 11 : usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
     const auto root = object({ { "schemaVersion", schemaVersion }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
-    if (usesMidi || usesHexion || usesOctaform)
+    if (usesMidi || usesHexion || usesOctaform || usesKinetik)
     {
         Array routes, links;
         for (const auto& route : state.midiRoutes)
@@ -1030,7 +1043,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, octaform::patchSchemaVersion);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, kinetik::patchSchemaVersion);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 

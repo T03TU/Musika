@@ -65,6 +65,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
     }
     std::array<bool, maxChannels> usedHexion {};
     std::array<bool, maxChannels> usedOctaform {};
+    std::array<bool, maxChannels> usedKinetik {};
     for (const auto& pattern : project.patterns)
         if (usedPatterns.contains(pattern.id))
             for (std::size_t i = 0; i < project.channels.size(); ++i)
@@ -80,6 +81,7 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
                     return juce::Result::fail("Relink sampler channel " + channel.name + " before exporting.");
                 usedHexion[i] |= used && channel.instrument.kind == ProcessorKind::hexion;
                 usedOctaform[i] |= used && channel.instrument.kind == ProcessorKind::octaform;
+                usedKinetik[i] |= used && channel.instrument.kind == ProcessorKind::kinetik;
             }
     for (std::size_t i = 0; i < offline.channels.size(); ++i)
     {
@@ -89,12 +91,15 @@ juce::Result exportSong(const engine::Project& project, const juce::File& target
                                                            offline.bpm, static_cast<double>(sampleRate));
         const bool isHexion = channel.instrument.kind == ProcessorKind::hexion;
         const bool isOctaform = channel.instrument.kind == ProcessorKind::octaform;
-        if (!isHexion && !isOctaform)
+        const bool isKinetik = channel.instrument.kind == ProcessorKind::kinetik;
+        if (!isHexion && !isOctaform && !isKinetik)
             continue;
         channel.instrument.runtime.reset();
         if (isHexion && !usedHexion[i] && !automatedHexionIds.contains(channel.id))
             continue;
         if (isOctaform && !usedOctaform[i])
+            continue;
+        if (isKinetik && !usedKinetik[i])
             continue;
         if (cancel.stop_requested())
             return cancelled;

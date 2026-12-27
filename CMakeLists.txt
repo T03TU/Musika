@@ -38,6 +38,14 @@ add_library(MusikaCore STATIC
     src/octaform/Effects.cpp
     src/octaform/Engine.h
     src/octaform/Engine.cpp
+    src/kinetik/Patch.h
+    src/kinetik/Patch.cpp
+    src/kinetik/KitImporter.h
+    src/kinetik/KitImporter.cpp
+    src/kinetik/SampleBank.h
+    src/kinetik/SampleBank.cpp
+    src/kinetik/Engine.h
+    src/kinetik/Engine.cpp
     src/engine/TransportController.cpp
     src/engine/TransportController.h
     src/engine/Metronome.cpp
@@ -206,6 +214,8 @@ target_sources(Musika PRIVATE
     src/ui/HexionEditor.h
     src/ui/OctaformEditor.cpp
     src/ui/OctaformEditor.h
+    src/ui/KinetikEditor.cpp
+    src/ui/KinetikEditor.h
     src/ui/ChannelSamplerEditor.cpp
     src/ui/ChannelSamplerEditor.h
     src/ui/AutomationClipEditor.cpp
@@ -245,6 +255,7 @@ add_executable(MusikaTests
     tests/EffectTests.cpp
     tests/HexionTests.cpp
     tests/OctaformTests.cpp
+    tests/KinetikTests.cpp
     tests/MidiImporterTests.cpp
     tests/PianoRollComponentTests.cpp
     tests/PlaylistComponentTests.cpp
@@ -257,6 +268,8 @@ add_executable(MusikaTests
     src/ui/HexionEditor.cpp
     src/ui/OctaformEditor.cpp
     src/ui/OctaformEditor.h
+    src/ui/KinetikEditor.cpp
+    src/ui/KinetikEditor.h
     src/ui/ChannelSamplerEditor.cpp
     src/ui/AutomationClipEditor.cpp
     src/ui/BrowserModel.cpp

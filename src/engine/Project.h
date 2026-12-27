@@ -10,6 +10,7 @@
 #include "AutomationClip.h"
 #include "../hexion/Patch.h"
 #include "../octaform/Patch.h"
+#include "../kinetik/Patch.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <cmath>
@@ -68,6 +69,7 @@ struct ProcessorSlot
     int sidechainSource { -1 };
     std::shared_ptr<const hexion::Patch> hexionPatch;
     std::shared_ptr<const octaform::Patch> octaformPatch;
+    std::shared_ptr<const kinetik::Patch> kinetikPatch;
 
     bool operator==(const ProcessorSlot& other) const
     {
@@ -75,7 +77,8 @@ struct ProcessorSlot
             && state == other.state && amount == other.amount && mix == other.mix && bypass == other.bypass
             && parameters == other.parameters && sidechainSource == other.sidechainSource
             && (hexionPatch == other.hexionPatch || (hexionPatch && other.hexionPatch && *hexionPatch == *other.hexionPatch))
-            && (octaformPatch == other.octaformPatch || (octaformPatch && other.octaformPatch && *octaformPatch == *other.octaformPatch));
+            && (octaformPatch == other.octaformPatch || (octaformPatch && other.octaformPatch && *octaformPatch == *other.octaformPatch))
+            && (kinetikPatch == other.kinetikPatch || (kinetikPatch && other.kinetikPatch && *kinetikPatch == *other.kinetikPatch));
     }
 };
 
