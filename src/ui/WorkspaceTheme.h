@@ -233,7 +233,69 @@ inline Palette resolvePalette(int preset, const ThemeOverrides& overrides)
     return p;
 }
 
+struct PluginColours
+{
+    bool isLight { false };
+    juce::Colour bg, surface, canvas, elevated, elevatedHover;
+    juce::Colour border, borderStrong;
+    juce::Colour ink, textSec, textMuted;
+    juce::Colour accent, accentSoft, accentBorder, onAccent;
+    juce::Colour audio, audioSoft, audioBorder;
+    juce::Colour signal, signalSoft;
+    juce::Colour warn, warnSoft, warnBorder;
+    juce::Colour crit, critSoft, critBorder;
+    juce::Colour lcdBg, lcdText;
+};
+
+inline PluginColours resolvePluginColours(const Palette& p) noexcept
+{
+    const bool isLight = p.background.getPerceivedBrightness() > 0.5f;
+    PluginColours c;
+    c.isLight = isLight;
+
+    c.bg = p.background;
+    c.surface = p.panel;
+    c.canvas = p.canvas;
+    c.elevated = p.raised;
+    c.elevatedHover = isLight ? p.raised.darker(0.06f) : p.raised.brighter(0.09f);
+
+    c.border = p.line;
+    c.borderStrong = isLight ? p.line.darker(0.22f) : p.line.brighter(0.22f);
+
+    c.ink = p.text;
+    c.textSec = p.muted;
+    c.textMuted = p.muted.interpolatedWith(p.panel, isLight ? 0.28f : 0.32f);
+
+    c.accent = p.accent;
+    c.accentSoft = p.accent.withAlpha(isLight ? 0.14f : 0.16f);
+    c.accentBorder = p.accent.withAlpha(isLight ? 0.45f : 0.50f);
+    c.onAccent = p.accent.contrasting();
+
+    c.audio = p.audio;
+    c.audioSoft = p.audio.withAlpha(isLight ? 0.14f : 0.16f);
+    c.audioBorder = p.audio.withAlpha(isLight ? 0.45f : 0.50f);
+
+    c.signal = p.signal;
+    c.signalSoft = p.signal.withAlpha(isLight ? 0.14f : 0.16f);
+
+    const auto baseWarn = isLight ? juce::Colour(0xffb45309) : juce::Colour(0xfff59e0b);
+    c.warn = baseWarn;
+    c.warnSoft = baseWarn.withAlpha(isLight ? 0.13f : 0.16f);
+    c.warnBorder = baseWarn.withAlpha(isLight ? 0.42f : 0.48f);
+
+    const auto baseCrit = isLight ? juce::Colour(0xffb91c1c) : juce::Colour(0xffef4444);
+    c.crit = baseCrit;
+    c.critSoft = baseCrit.withAlpha(isLight ? 0.12f : 0.16f);
+    c.critBorder = baseCrit.withAlpha(isLight ? 0.42f : 0.48f);
+
+    c.lcdBg = isLight ? p.canvas.darker(0.08f) : p.canvas.darker(0.35f);
+    c.lcdText = isLight ? p.text : p.accent.interpolatedWith(p.text, 0.25f);
+
+    return c;
+}
+
 const Palette& colours(const juce::Component&);
+PluginColours pluginColours(const juce::Component&);
 float cornerRadius(const juce::Component&) noexcept;
 
 inline juce::Font font(float size, int style = juce::Font::plain)
@@ -246,10 +308,12 @@ class WorkspaceTheme final : public juce::LookAndFeel_V4
 {
 public:
     static constexpr int customTitleBarHeight = 32;
+    static constexpr int pluginTitleBarHeight = 30;
 
     WorkspaceTheme() { apply(0, workspace::ThemeOverrides{}); }
 
     const workspace::Palette& colours() const noexcept { return palette; }
+    workspace::PluginColours pluginColours() const noexcept { return workspace::resolvePluginColours(palette); }
     const workspace::ThemeOverrides& overrides() const noexcept { return activeOverrides; }
     int presetIndex() const noexcept { return activePreset; }
     float cornerRadius() const noexcept { return activeOverrides.cornerRadius; }
@@ -565,6 +629,11 @@ inline const workspace::Palette& workspace::colours(const juce::Component& compo
     if (const auto* theme = dynamic_cast<const WorkspaceTheme*>(&component.getLookAndFeel()))
         return theme->colours();
     return palettes.front();
+}
+
+inline workspace::PluginColours workspace::pluginColours(const juce::Component& component)
+{
+    return resolvePluginColours(colours(component));
 }
 
 inline float workspace::cornerRadius(const juce::Component& component) noexcept
