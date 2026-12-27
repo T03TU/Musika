@@ -762,6 +762,19 @@ void EffectEditor::lookAndFeelChanged()
     updateControls();
 }
 
+void EffectEditor::applyTheme(const WorkspaceTheme& theme)
+{
+    sendLookAndFeelChange();
+    const auto& palette = theme.colours();
+    channelLabel.setColour(juce::Label::textColourId, palette.muted);
+    if (kind == ProcessorKind::equalizer)
+        for (std::size_t i = 0; i < controls.size(); ++i)
+            controls[i]->knob.setColour(juce::Slider::rotarySliderFillColourId,
+                                        bandColour(palette, static_cast<int>(i / 3)));
+    display->repaint();
+    repaint();
+}
+
 void EffectEditor::updateControls()
 {
     values = state.parameters.value_or(defaultEffectParameters(kind, state.amount));
@@ -853,24 +866,30 @@ void EffectEditor::emitEdit()
         onEdit(state, !dragging);
 }
 
-EffectWindow::EffectWindow(const juce::String& name, std::unique_ptr<EffectEditor> editor,
-                           juce::Component& anchor, juce::LookAndFeel& theme)
-    : DocumentWindow(name, workspace::colours(anchor).background, juce::DocumentWindow::closeButton, false)
+EffectWindow::EffectWindow(const juce::String& name,
+                           std::unique_ptr<EffectEditor> editor,
+                           PluginWindowHost* host,
+                           const WorkspaceTheme* theme)
+    : PluginWindowFrame(name, host, theme, juce::DocumentWindow::closeButton)
 {
-    setLookAndFeel(&theme);
-    setUsingNativeTitleBar(true);
-    setContentOwned(editor.release(), true);
     setResizable(true, false);
     setResizeLimits(844, 474, 1500, 1000);
-    centreAroundComponent(&anchor, getWidth(), getHeight());
-    addToDesktop();
+    setContentOwned(editor.release(), true);
+    if (theme != nullptr)
+        applyTheme(*theme);
+    placeAttachedInitial(getWidth(), getHeight());
     setVisible(true);
 }
 
 EffectWindow::~EffectWindow()
 {
     clearContentComponent();
-    setLookAndFeel(nullptr);
+}
+
+void EffectWindow::onThemeChanged(const WorkspaceTheme& theme)
+{
+    if (auto* editor = dynamic_cast<EffectEditor*>(getContentComponent()))
+        editor->applyTheme(theme);
 }
 
 void EffectWindow::closeButtonPressed()

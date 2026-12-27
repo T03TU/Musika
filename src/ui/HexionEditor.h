@@ -5,6 +5,7 @@
 
 #include "../hexion/Patch.h"
 #include "AutomationUiHelper.h"
+#include "PluginWindowFrame.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <optional>
@@ -27,6 +28,7 @@ public:
     void paint(juce::Graphics&) override;
     void paintOverChildren(juce::Graphics&) override;
     void resized() override;
+    void applyTheme(const WorkspaceTheme& theme);
     void finishGesture();
     void releaseKeys();
     bool isEditing() const noexcept { return dragging; }
@@ -76,7 +78,13 @@ private:
     hexion::PointList& points(Graph);
     float graphSpan(Graph) const noexcept;
     void syncPresetBox();
+    juce::Colour moduleAccent() const noexcept;
+    void refreshTabColours();
+    void refreshKeyboardColours();
+    void styleComboBox(juce::ComboBox&) const;
+    void styleSlider(juce::Slider&, juce::Colour trackColour) const;
 
+    workspace::PluginColours colours { workspace::resolvePluginColours(workspace::palettes.front()) };
     std::shared_ptr<const hexion::Patch> published;
     hexion::Patch model;
     const double rate;
@@ -99,18 +107,24 @@ private:
     unsigned viewRevision {};
     juce::uint32 lastPerformanceRead {};
     float envelopeSpan { 1.f };
-    bool phaseBars {}, dragging {}, pending {}, changed {};
+    bool phaseBars {}, dragging {}, pending {}, changed {}, lastAudioLoadHigh {};
 };
 
-class HexionWindow final : public juce::DocumentWindow
+class HexionWindow final : public PluginWindowFrame
 {
 public:
-    HexionWindow(const juce::String&, std::unique_ptr<HexionEditor>);
+    HexionWindow(const juce::String& name,
+                 std::unique_ptr<HexionEditor> content,
+                 PluginWindowHost* host = nullptr,
+                 const WorkspaceTheme* theme = nullptr);
     ~HexionWindow() override;
     void closeButtonPressed() override;
     void activeWindowStatusChanged() override;
     bool keyPressed(const juce::KeyPress&) override;
     HexionEditor& editor();
     std::function<bool(const juce::KeyPress&)> onShortcut;
+
+protected:
+    void onThemeChanged(const WorkspaceTheme& theme) override;
 };
 }
