@@ -84,6 +84,16 @@ std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::Processor
         }
         runtime->octaformInstrument = std::make_unique<OctaformRuntime>();
     }
+    if (slot.kind == ProcessorKind::kinetik)
+    {
+        if (!slot.kinetikPatch)
+        {
+            error = "Missing Kinetik patch.";
+            return {};
+        }
+        runtime->kinetikInstrument = std::make_unique<KinetikRuntime>();
+        runtime->kinetikInstrument->initialPatch = slot.kinetikPatch;
+    }
     if (slot.kind == ProcessorKind::vst3)
     {
         auto xml = juce::parseXML(slot.description);
@@ -141,6 +151,15 @@ std::shared_ptr<HostedProcessor> HostedProcessor::create(const engine::Processor
 
 HostedProcessor::~HostedProcessor()
 {
+    if (kinetikInstrument)
+    {
+        std::lock_guard<std::mutex> lock(kinetikInstrument->loaderMutex);
+        if (kinetikInstrument->asyncLoader.joinable())
+        {
+            kinetikInstrument->asyncLoader.request_stop();
+            kinetikInstrument->asyncLoader.join();
+        }
+    }
     if (instance != nullptr)
     {
         if (paramListener != nullptr)
@@ -199,9 +218,42 @@ void HostedProcessor::prepare(double rate)
         if (preparedRate > 0.0)
             reprepareMidi.store(true, std::memory_order_release);
     }
+    else if (kinetikInstrument)
+    {
+        kinetikInstrument->synth.prepare(rate, blockSize);
+        kinetikActive.store(false, std::memory_order_relaxed);
+        if (preparedRate > 0.0)
+            reprepareMidi.store(true, std::memory_order_release);
+    }
     preparedRate = rate;
     preparedRateAtomic.store(rate, std::memory_order_release);
     nonVstState.store(0, std::memory_order_release);
+
+    if (kinetikInstrument && kinetikInstrument->initialPatch)
+    {
+        const auto patch = *kinetikInstrument->initialPatch;
+        if (offlineInstance)
+        {
+            reloadKinetikAudioSet(patch, rate, true);
+        }
+        else if (!kinetikInstrument->synth.audioSet())
+        {
+            if (patch.isCustomPack)
+            {
+                auto fallback = kinetik::SampleBankCache::instance().loadAudioSet(kinetik::defaultPatch(), rate);
+                kinetikInstrument->synth.setAudioSet(std::move(fallback));
+                reloadKinetikAudioSet(patch, rate, false);
+            }
+            else
+            {
+                reloadKinetikAudioSet(patch, rate, true);
+            }
+        }
+        else
+        {
+            reloadKinetikAudioSet(patch, rate, false);
+        }
+    }
 }
 
 juce::String HostedProcessor::saveState()
@@ -259,6 +311,14 @@ bool HostedProcessor::beginMidi(bool panic)
         const auto recovering = std::exchange(recoverMidi, false);
         octaformInstrument->panic = panic || wasReprepared || recovering;
         return octaformInstrument->panic;
+    }
+    if (kinetikInstrument)
+    {
+        kinetikInstrument->count = 0;
+        const auto wasReprepared = reprepareMidi.exchange(false, std::memory_order_acquire);
+        const auto recovering = std::exchange(recoverMidi, false);
+        kinetikInstrument->panic = panic || wasReprepared || recovering;
+        return kinetikInstrument->panic;
     }
     midi.clear();
     midiEvents = 0;
@@ -338,6 +398,37 @@ void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t i
         }
         return;
     }
+    if (kinetikInstrument)
+    {
+        auto& k = *kinetikInstrument;
+        if (k.count < k.queue.size())
+        {
+            kinetik::NoteEvent ev;
+            ev.id = id != 0 ? id : static_cast<std::uint32_t>(pitch + 1);
+            ev.pitch = pitch;
+            ev.frame = frame;
+            ev.velocity = velocity;
+            ev.pan = pan;
+            ev.elapsedBeats = elapsedBeats;
+            ev.modX = modX;
+            ev.modY = modY;
+            ev.release = release;
+            ev.colorGroup = static_cast<std::uint8_t>(std::clamp(midiChannel - 1, 0, 15));
+            ev.finePitchSemi = finePitchSemi;
+            ev.isSlide = false;
+            ev.isPortamento = isPortamento;
+            ev.portaFromPitch = portaFromPitch;
+            ev.slideDurationSec = 0.055;
+            k.queue[k.count++] = ev;
+        }
+        else
+        {
+            k.count = 0;
+            k.panic = true;
+            recoverMidi = true;
+        }
+        return;
+    }
     const int ch = std::clamp(midiChannel, 1, 16);
     if (++midiEvents <= 2400)
         midi.addEvent(velocity > 0.0f ? juce::MidiMessage::noteOn(ch, pitch, velocity)
@@ -390,7 +481,7 @@ void HostedProcessor::slide(int pitch, float finePitchSemi, float pan, float mod
 
 void HostedProcessor::pitchBend(int midiChannel, float semitones, int frame)
 {
-    if (hexionInstrument || octaformInstrument || !instance)
+    if (hexionInstrument || octaformInstrument || kinetikInstrument || !instance)
         return;
     const int ch = std::clamp(midiChannel, 1, 16);
     const float norm = std::clamp(semitones / 12.0f, -1.0f, 1.0f);
@@ -410,6 +501,66 @@ std::size_t HostedProcessor::copyOctaformScope(float* left, float* right, std::s
 const octaform::EngineTelemetry* HostedProcessor::octaformTelemetry() const noexcept
 {
     return octaformInstrument ? &octaformInstrument->synth.telemetry() : nullptr;
+}
+
+std::size_t HostedProcessor::copyKinetikScope(float* left, float* right, std::size_t maxFrames) const noexcept
+{
+    if (!kinetikInstrument || left == nullptr || right == nullptr || maxFrames == 0)
+        return 0;
+    const auto limit = static_cast<int>(std::min<std::size_t>(maxFrames, static_cast<std::size_t>(kinetik::scopeCapacity)));
+    return static_cast<std::size_t>(kinetikInstrument->synth.scope().copyLatest(left, right, limit));
+}
+
+const kinetik::EngineTelemetry* HostedProcessor::kinetikTelemetry() const noexcept
+{
+    return kinetikInstrument ? &kinetikInstrument->synth.telemetry() : nullptr;
+}
+
+std::shared_ptr<const kinetik::PadAudioSet> HostedProcessor::kinetikAudioSet() const noexcept
+{
+    return kinetikInstrument ? kinetikInstrument->synth.audioSet() : nullptr;
+}
+
+void HostedProcessor::setKinetikAudioSet(std::shared_ptr<const kinetik::PadAudioSet> audioSet) noexcept
+{
+    if (kinetikInstrument)
+        kinetikInstrument->synth.setAudioSet(std::move(audioSet));
+}
+
+void HostedProcessor::reloadKinetikAudioSet(const kinetik::Patch& patch, double rate, bool sync)
+{
+    if (!kinetikInstrument || !std::isfinite(rate) || rate <= 0.0)
+        return;
+    auto* rt = kinetikInstrument.get();
+    const auto gen = rt->reloadGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (sync)
+    {
+        std::lock_guard<std::mutex> lock(rt->loaderMutex);
+        if (rt->asyncLoader.joinable())
+        {
+            rt->asyncLoader.request_stop();
+            rt->asyncLoader.join();
+        }
+        rt->initialPatch = std::make_shared<const kinetik::Patch>(patch);
+        auto audioSet = kinetik::SampleBankCache::instance().loadAudioSet(patch, rate);
+        rt->synth.setAudioSet(std::move(audioSet));
+        return;
+    }
+
+    auto patchCopy = std::make_shared<const kinetik::Patch>(patch);
+    std::lock_guard<std::mutex> lock(rt->loaderMutex);
+    rt->initialPatch = patchCopy;
+    if (rt->asyncLoader.joinable())
+    {
+        rt->asyncLoader.request_stop();
+        rt->asyncLoader.join();
+    }
+    rt->asyncLoader = std::jthread([rt, patchCopy, rate, gen](std::stop_token stop)
+    {
+        auto audioSet = kinetik::SampleBankCache::instance().loadAudioSet(*patchCopy, rate, stop);
+        if (!stop.stop_requested() && rt->reloadGen.load(std::memory_order_acquire) == gen)
+            rt->synth.setAudioSet(std::move(audioSet));
+    });
 }
 
 void HostedProcessor::process(float* left, float* right, int frames, double rate, double bpm,
@@ -463,7 +614,7 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
     int expected = 0;
     if (!nonVstState.compare_exchange_strong(expected, 1, std::memory_order_acquire, std::memory_order_relaxed))
     {
-        recoverMidi = hexionInstrument != nullptr || octaformInstrument != nullptr;
+        recoverMidi = hexionInstrument != nullptr || octaformInstrument != nullptr || kinetikInstrument != nullptr;
         return;
     }
     struct NonVstGuard
@@ -474,7 +625,7 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
 
     if (preparedRateAtomic.load(std::memory_order_acquire) != rate)
     {
-        recoverMidi = hexionInstrument != nullptr || octaformInstrument != nullptr;
+        recoverMidi = hexionInstrument != nullptr || octaformInstrument != nullptr || kinetikInstrument != nullptr;
         return;
     }
 
@@ -494,6 +645,15 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
         o.synth.render(left, right, frames, bpm, *slot.octaformPatch, offlineInstance,
                        std::span(o.queue.data(), o.count), o.panic);
         octaformActive.store(o.synth.sounding(), std::memory_order_relaxed);
+        return;
+    }
+    if (kinetikInstrument && slot.kinetikPatch)
+    {
+        auto& k = *kinetikInstrument;
+        sortAndClampEvents(k.queue.data(), k.count, frames);
+        k.synth.render(left, right, frames, bpm, *slot.kinetikPatch, offlineInstance,
+                       std::span(k.queue.data(), k.count), k.panic);
+        kinetikActive.store(k.synth.sounding(), std::memory_order_relaxed);
         return;
     }
     if (builtIn)

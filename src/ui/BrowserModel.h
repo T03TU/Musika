@@ -123,7 +123,9 @@ inline constexpr BuiltInGenerator hexionSynth { engine::ProcessorKind::hexion, "
     "plugin:builtin:hexion", "builtin:hexion", "builtin:hexion" };
 inline constexpr BuiltInGenerator octaformSynth { engine::ProcessorKind::octaform, "OCTAFORM",
     "plugin:builtin:octaform", "builtin:octaform", "builtin:octaform" };
-inline constexpr std::array builtInGenerators { basicSynth, hexionSynth, octaformSynth };
+inline constexpr BuiltInGenerator kinetikSynth { engine::ProcessorKind::kinetik, "KINETIK",
+    "plugin:builtin:kinetik", "builtin:kinetik", "builtin:kinetik" };
+inline constexpr std::array builtInGenerators { basicSynth, hexionSynth, octaformSynth, kinetikSynth };
 
 struct DragPayload
 {

@@ -1923,7 +1923,8 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         const double safeBpm = hostBpm > 0.0 ? hostBpm : 120.0;
         const double slideDurSec = std::max(0.005, noteDuration * 60.0 / safeBpm);
         if (channel.instrument.kind == ProcessorKind::hexion
-            || channel.instrument.kind == ProcessorKind::octaform)
+            || channel.instrument.kind == ProcessorKind::octaform
+            || channel.instrument.kind == ProcessorKind::kinetik)
         {
             if (auto* processor = channel.instrument.runtime.get())
                 processor->slide(event.pitch, event.finePitchSemi, event.pan, event.modX, event.modY,
@@ -2001,7 +2002,8 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         return;
     }
     if (channel.instrument.kind == ProcessorKind::hexion
-        || channel.instrument.kind == ProcessorKind::octaform)
+        || channel.instrument.kind == ProcessorKind::octaform
+        || channel.instrument.kind == ProcessorKind::kinetik)
     {
         if (auto* processor = channel.instrument.runtime.get(); processor && event.velocity > 0
             && noteDuration > elapsedBeats && midiVoiceCount < midiVoices.size())
@@ -2192,7 +2194,8 @@ void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexce
         av.liveKey = event.key;
     }
     else if (target->instrument.kind == ProcessorKind::hexion
-             || target->instrument.kind == ProcessorKind::octaform)
+             || target->instrument.kind == ProcessorKind::octaform
+             || target->instrument.kind == ProcessorKind::kinetik)
     {
         if (!target->instrument.runtime)
             return;
@@ -2578,7 +2581,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                             }
                     }
                     if (!sendPanic && (current->channels[index].instrument.kind == ProcessorKind::hexion
-                                       || current->channels[index].instrument.kind == ProcessorKind::octaform))
+                                       || current->channels[index].instrument.kind == ProcessorKind::octaform
+                                       || current->channels[index].instrument.kind == ProcessorKind::kinetik))
                         for (std::size_t i = 0; i < midiVoiceCount; ++i)
                         {
                             const auto& voice = midiVoices[i];
@@ -3333,7 +3337,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         const bool instrumentTail = live && current && !sendPanic && !playing
             && std::any_of(current->channels.begin(), current->channels.end(), [](const auto& channel)
                 { return channel.instrument.runtime
-                      && (channel.instrument.runtime->hasHexionTail() || channel.instrument.runtime->hasOctaformTail()); });
+                      && (channel.instrument.runtime->hasHexionTail()
+                          || channel.instrument.runtime->hasOctaformTail()
+                          || channel.instrument.runtime->hasKinetikTail()); });
         const bool anyExtMonitoring = current != nullptr && extInputEnabled && input != nullptr && inputChannels > 0
             && std::any_of(current->buses.begin(), current->buses.end(), [](const Bus& b)
             {

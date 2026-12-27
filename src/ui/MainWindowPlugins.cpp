@@ -41,6 +41,8 @@ ProcessorSlot builtInSlot(const BuiltInGenerator& generator)
         slot.hexionPatch = hexion::compile(hexion::factoryPatch(0));
     else if (slot.kind == ProcessorKind::octaform)
         slot.octaformPatch = octaform::compile(octaform::defaultPatch());
+    else if (slot.kind == ProcessorKind::kinetik)
+        slot.kinetikPatch = kinetik::compile(kinetik::defaultPatch());
     return slot;
 }
 
@@ -174,7 +176,8 @@ void MainContentComponent::addBrowserInstrument(const juce::String& payload)
                 juce::Time::getCurrentTime()
             });
             showEditor(Pane::rack);
-            if (builtIn->kind == ProcessorKind::hexion || builtIn->kind == ProcessorKind::octaform)
+            if (builtIn->kind == ProcessorKind::hexion || builtIn->kind == ProcessorKind::octaform
+                || builtIn->kind == ProcessorKind::kinetik)
                 openInstrument();
         }
         return;
@@ -302,6 +305,7 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
     menu.addItem(1, basicSynth.name);
     menu.addItem(4, hexionSynth.name);
     menu.addItem(5, octaformSynth.name);
+    menu.addItem(6, kinetikSynth.name);
     const auto descriptions = pluginManager.getInstruments();
     juce::PopupMenu vst;
     for (std::size_t i = 0; i < descriptions.size(); ++i)
@@ -327,6 +331,11 @@ void MainContentComponent::showInstruments(juce::Component& anchor)
             else if (id == 5)
             {
                 if (safe->addInstrument(builtInSlot(octaformSynth), true) >= 0)
+                    safe->openInstrument();
+            }
+            else if (id == 6)
+            {
+                if (safe->addInstrument(builtInSlot(kinetikSynth), true) >= 0)
                     safe->openInstrument();
             }
             else if (id >= 100 && static_cast<std::size_t>(id - 100) < descriptions.size())
@@ -357,6 +366,8 @@ void MainContentComponent::openInstrument()
         openHexion(channel.id, channel.name, slot.hexionPatch);
     else if (slot.kind == ProcessorKind::octaform)
         openOctaform(channel.id, channel.name, slot.octaformPatch);
+    else if (slot.kind == ProcessorKind::kinetik)
+        openKinetik(channel.id, channel.name, slot.kinetikPatch);
     else
         showPluginEditor(slot);
 }
@@ -895,6 +906,125 @@ void MainContentComponent::openOctaform(int channelId, const juce::String& name,
     octaformWindow->toFront(true);
 }
 
+void MainContentComponent::openKinetik(int channelId, const juce::String& name,
+                                       std::shared_ptr<const kinetik::Patch> patch)
+{
+    if (!patch)
+        patch = kinetik::compile(kinetik::defaultPatch());
+    if (!kinetikWindow || editingKinetikChannel != channelId)
+    {
+        if (kinetikWindow)
+            kinetikWindow->editor().finishGesture();
+        kinetikWindow.reset();
+        editingKinetikChannel = channelId;
+        auto editor = std::make_unique<KinetikEditor>(std::move(patch), deviceRate());
+        editor->setChannelId(channelId);
+        editor->onEdit = [safe = SafePointer(this), epoch = projectEpoch, channelId](
+            std::shared_ptr<const kinetik::Patch> current, bool commit)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || channel->instrument.kind != ProcessorKind::kinetik)
+                return;
+            channel->instrument.kinetikPatch = std::move(current);
+            safe->publishEdit(commit, commit ? EditKind::full : EditKind::liveParam);
+        };
+        editor->onPreview = [safe = SafePointer(this), channelId](int pitch, int velocity)
+        {
+            if (safe)
+                safe->audioEngine.getLiveMidi().preview(channelId, pitch, velocity);
+        };
+        editor->onPanic = [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->audioEngine.getLiveMidi().reset();
+        };
+        editor->onRequestAudioReload = [safe = SafePointer(this), epoch = projectEpoch, channelId](
+            const kinetik::Patch& requested)
+        {
+            if (!safe || safe->projectEpoch != epoch)
+                return;
+            auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || channel->instrument.kind != ProcessorKind::kinetik
+                || !channel->instrument.runtime)
+                return;
+            channel->instrument.runtime->reloadKinetikAudioSet(requested, safe->deviceRate(), false);
+        };
+        editor->readScope = [safe = SafePointer(this), channelId](float* left, float* right, std::size_t maxFrames) -> std::size_t
+        {
+            if (!safe)
+                return 0;
+            const auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || !channel->instrument.runtime)
+                return 0;
+            return channel->instrument.runtime->copyKinetikScope(left, right, maxFrames);
+        };
+        editor->readTelemetry = [safe = SafePointer(this), channelId]() -> const kinetik::EngineTelemetry*
+        {
+            if (!safe)
+                return nullptr;
+            const auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || !channel->instrument.runtime)
+                return nullptr;
+            return channel->instrument.runtime->kinetikTelemetry();
+        };
+        editor->readAudioSet = [safe = SafePointer(this), channelId]() -> std::shared_ptr<const kinetik::PadAudioSet>
+        {
+            if (!safe)
+                return nullptr;
+            const auto& channels = safe->project.channels;
+            const auto channel = std::find_if(channels.begin(), channels.end(),
+                [channelId](const auto& item) { return item.id == channelId; });
+            if (channel == channels.end() || !channel->instrument.runtime)
+                return nullptr;
+            return channel->instrument.runtime->kinetikAudioSet();
+        };
+        editor->readPerformance = [safe = SafePointer(this), channelId]
+        {
+            KinetikEditor::Performance result;
+            if (safe)
+            {
+                const auto& audio = safe->audioEngine.getDeviceManager();
+                if (audio.getCurrentAudioDevice() != nullptr)
+                    result.audioLoad = audio.getCpuUsage();
+                result.residentBytes = processWorkingSet();
+                const auto& channels = safe->project.channels;
+                const auto channel = std::find_if(channels.begin(), channels.end(),
+                    [channelId](const auto& item) { return item.id == channelId; });
+                if (channel != channels.end() && channel->instrument.runtime)
+                    if (const auto* telemetry = channel->instrument.runtime->kinetikTelemetry())
+                        result.sampleBytes = telemetry->sampleMemoryBytes.load(std::memory_order_relaxed);
+            }
+            return result;
+        };
+
+        kinetikWindow = std::make_unique<KinetikWindow>(L"KINETIK  \u00b7  " + name, std::move(editor));
+        kinetikWindow->onShortcut = [safe = SafePointer(this)](const juce::KeyPress& key)
+        {
+            if (!safe)
+                return false;
+            if (key == juce::KeyPress::escapeKey)
+            {
+                if (safe->kinetikWindow)
+                    safe->kinetikWindow->closeButtonPressed();
+                return true;
+            }
+            return safe->keyPressed(key);
+        };
+    }
+    kinetikWindow->setVisible(true);
+    kinetikWindow->toFront(true);
+}
+
 void MainContentComponent::importMidiFile()
 {
     if (mediaBusy || chooser != nullptr)
@@ -1016,6 +1146,8 @@ void MainContentComponent::capturePluginState()
         hexionWindow->editor().finishGesture();
     if (octaformWindow && octaformWindow->editor().isEditing())
         octaformWindow->editor().finishGesture();
+    if (kinetikWindow && kinetikWindow->editor().isEditing())
+        kinetikWindow->editor().finishGesture();
     if (!editingPlugin)
         return;
     const auto capture = [&](ProcessorSlot& slot)
@@ -1492,6 +1624,12 @@ void MainContentComponent::closeChannelEditorWindows(int channelId)
         octaformWindow.reset();
         editingOctaformChannel = 0;
     }
+    if (kinetikWindow && editingKinetikChannel == channelId)
+    {
+        kinetikWindow->editor().finishGesture();
+        kinetikWindow.reset();
+        editingKinetikChannel = 0;
+    }
     if (automationWindow && editingAutomationChannel == channelId)
     {
         automationWindow->finishGesture();
@@ -1515,6 +1653,7 @@ std::vector<std::pair<juce::String, juce::String>> MainContentComponent::listRep
     items.emplace_back(basicSynth.name, basicSynth.payload);
     items.emplace_back(hexionSynth.name, hexionSynth.payload);
     items.emplace_back(octaformSynth.name, octaformSynth.payload);
+    items.emplace_back(kinetikSynth.name, kinetikSynth.payload);
     items.emplace_back("Sampler", "builtin:sampler");
     for (const auto& desc : pluginManager.getInstruments())
         items.emplace_back(desc.name + " (VST3)", "vst3:" + desc.createIdentifierString());
@@ -1604,6 +1743,15 @@ void MainContentComponent::duplicateChannelById(int channelId)
         clone.instrument.octaformPatch = clone.instrument.octaformPatch
             ? std::make_shared<const octaform::Patch>(*clone.instrument.octaformPatch)
             : octaform::compile(octaform::defaultPatch());
+        if (!loadProcessor(clone.instrument))
+            return;
+    }
+    else if (clone.instrument.kind == ProcessorKind::kinetik)
+    {
+        clone.instrument.runtime.reset();
+        clone.instrument.kinetikPatch = clone.instrument.kinetikPatch
+            ? std::make_shared<const kinetik::Patch>(*clone.instrument.kinetikPatch)
+            : kinetik::compile(kinetik::defaultPatch());
         if (!loadProcessor(clone.instrument))
             return;
     }
@@ -1739,6 +1887,8 @@ void MainContentComponent::customizeChannelById(int channelId, const juce::Strin
         hexionWindow->setName(L"HEXION  \u00b7  " + ch.name);
     if (octaformWindow && editingOctaformChannel == channelId)
         octaformWindow->setName(L"OCTAFORM  \u00b7  " + ch.name);
+    if (kinetikWindow && editingKinetikChannel == channelId)
+        kinetikWindow->setName(L"KINETIK  \u00b7  " + ch.name);
     if (automationWindow && editingAutomationChannel == channelId)
         automationWindow->updateTitle(ch.name);
 

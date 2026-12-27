@@ -21,6 +21,7 @@
 #include "EffectEditor.h"
 #include "HexionEditor.h"
 #include "OctaformEditor.h"
+#include "KinetikEditor.h"
 #include "ChannelSamplerEditor.h"
 #include "AutomationClipEditor.h"
 #include "AutomationUiHelper.h"
@@ -144,6 +145,7 @@ private:
     void openAudioAssetInSampler(int assetId);
     void openHexion(int channelId, const juce::String& name, std::shared_ptr<const hexion::Patch>);
     void openOctaform(int channelId, const juce::String& name, std::shared_ptr<const octaform::Patch>);
+    void openKinetik(int channelId, const juce::String& name, std::shared_ptr<const kinetik::Patch>);
     void importMidiFile();
     void showEffects(int bus, int slot, juce::Component& anchor);
     void editEffect(int bus, std::size_t index);
@@ -243,6 +245,8 @@ private:
     int editingHexionChannel {};
     std::unique_ptr<OctaformWindow> octaformWindow;
     int editingOctaformChannel {};
+    std::unique_ptr<KinetikWindow> kinetikWindow;
+    int editingKinetikChannel {};
     std::unique_ptr<ChannelSamplerWindow> samplerWindow;
     int editingSamplerChannel {};
     std::unique_ptr<AutomationClipWindow> automationWindow;

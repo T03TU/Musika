@@ -7,10 +7,13 @@
 #include "EffectDSP.h"
 #include "../hexion/Engine.h"
 #include "../octaform/Engine.h"
+#include "../kinetik/Engine.h"
 #include "../engine/Project.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace musika::plugins
@@ -64,6 +67,12 @@ public:
     bool hasOctaformTail() const noexcept { return octaformActive.load(std::memory_order_relaxed); }
     std::size_t copyOctaformScope(float* left, float* right, std::size_t maxFrames) const noexcept;
     const octaform::EngineTelemetry* octaformTelemetry() const noexcept;
+    bool hasKinetikTail() const noexcept { return kinetikActive.load(std::memory_order_relaxed); }
+    std::size_t copyKinetikScope(float* left, float* right, std::size_t maxFrames) const noexcept;
+    const kinetik::EngineTelemetry* kinetikTelemetry() const noexcept;
+    std::shared_ptr<const kinetik::PadAudioSet> kinetikAudioSet() const noexcept;
+    void setKinetikAudioSet(std::shared_ptr<const kinetik::PadAudioSet> audioSet) noexcept;
+    void reloadKinetikAudioSet(const kinetik::Patch& patch, double rate, bool sync);
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
 
@@ -88,7 +97,19 @@ private:
         bool panic {};
     };
     std::unique_ptr<OctaformRuntime> octaformInstrument;
-    std::atomic<bool> hexionActive {}, octaformActive {}, reprepareMidi {};
+    struct KinetikRuntime
+    {
+        kinetik::Engine synth;
+        std::array<kinetik::NoteEvent, kinetik::maxNoteEventsPerBlock> queue;
+        std::size_t count {};
+        bool panic {};
+        std::shared_ptr<const kinetik::Patch> initialPatch;
+        std::atomic<std::uint64_t> reloadGen { 0 };
+        std::mutex loaderMutex;
+        std::jthread asyncLoader;
+    };
+    std::unique_ptr<KinetikRuntime> kinetikInstrument;
+    std::atomic<bool> hexionActive {}, octaformActive {}, kinetikActive {}, reprepareMidi {};
     std::unique_ptr<juce::AudioPluginInstance> instance;
     class ParameterListener;
     std::unique_ptr<ParameterListener> paramListener;
