@@ -97,7 +97,7 @@ void MainContentComponent::setupWorkspace()
             noteLane.setBounds(area.removeFromBottom(laneHeight));
             pianoView.setBounds(area);
             fillViewport(piano, pianoView, PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
-                         PianoRollComponent::rows * PianoRollComponent::rowHeight);
+                         PianoRollComponent::rows * piano.rowHeight);
             noteLane.repaint();
         });
     addPane(Pane::playlist, { { &playlistSnap, 73 }, { &playlistZoom, 73 }, { &addLane, 72 },
@@ -164,7 +164,7 @@ void MainContentComponent::setupWorkspace()
         place(row, recordNotes, scaled(38));
     });
 
-    addToSection(RibbonSectionId::transport, { &playButton, &stopButton, &loopButton, &recordAudio, &outputVolume, &modeButton, &autoScrollButton });
+    addToSection(RibbonSectionId::transport, { &playButton, &stopButton, &loopButton, &recordAudio, &modeButton, &autoScrollButton, &outputVolume });
     topRibbon.configureSection(RibbonSectionId::transport, { 298, 330, false }, [this, scaled](juce::Rectangle<int> area)
     {
         auto row = area.reduced(0, 1);
@@ -172,9 +172,9 @@ void MainContentComponent::setupWorkspace()
         place(row, stopButton, scaled(36));
         place(row, loopButton, scaled(36));
         place(row, recordAudio, scaled(36));
-        outputVolume.setBounds(row.removeFromLeft(scaled(74)));
         place(row, modeButton, scaled(36));
         place(row, autoScrollButton, scaled(36));
+        outputVolume.setBounds(row.removeFromRight(scaled(74)));
     });
 
     addToSection(RibbonSectionId::metronome, { &metronomeButton, &precountButton });

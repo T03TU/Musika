@@ -932,7 +932,13 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         syncSequencerLoopRange();
         if (sel.has_value() && sel->second > sel->first)
         {
-            const int startBar = static_cast<int>(std::floor(toBeats(sel->first) / 4.0)) + 1;
+            const double startBeat = toBeats(sel->first);
+            if (sequencer().isSongMode())
+                sequencer().seek(startBeat, true);
+            else if (startBeat < toBeats(workingPattern.length()))
+                sequencer().seek(startBeat, false);
+            updateTransport();
+            const int startBar = static_cast<int>(std::floor(startBeat / 4.0)) + 1;
             const int endBar = static_cast<int>(std::ceil(toBeats(sel->second) / 4.0)) + 1;
             setStatus("Loop range set: Bar " + juce::String(startBar)
                       + " " + juce::String::charToString(0x2013) + " Bar "
@@ -1007,6 +1013,8 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     configureSnap(playlistSnap, playlist.snap, playlist, "Playlist snap");
     configureZoom(pianoZoom, piano.pixelsPerBeat, 115, "Piano Roll zoom");
     configureZoom(playlistZoom, playlist.pixelsPerBar, 108, "Playlist zoom");
+    piano.onZoomChanged = [this] { pianoRuler.repaint(); noteLane.repaint(); };
+    playlist.onZoomChanged = [] {};
     addLane.onClick = [this] { playlist.addLane(); };
     addInsert.onClick = [this]
     {
@@ -3007,7 +3015,7 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     refreshProject(0, 0);
     rackView.setViewPosition(0, 0);
     playlistView.setViewPosition(0, 0);
-    pianoView.setViewPosition(0, (127 - rackStepPitch) * PianoRollComponent::rowHeight - 75);
+    pianoView.setViewPosition(0, (127 - rackStepPitch) * piano.rowHeight - 75);
     updateTitle();
     syncBrowser();
 
