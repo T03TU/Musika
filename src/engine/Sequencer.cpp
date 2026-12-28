@@ -2462,8 +2462,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     const double metroBarBeats = static_cast<double>(metro.timeSigNum) * metroBeatStep;
 
     const auto requested = command.load();
-    const bool didReset = (requested & ~(playingBit | songBit)) != (lastCommand & ~(playingBit | songBit));
-    if (didReset)
+    if ((requested & ~(playingBit | songBit)) != (lastCommand & ~(playingBit | songBit)))
     {
         beat = seekBeat.load();
         beatRemainder = 0.0;
@@ -2531,7 +2530,6 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     }
     const bool beyondSongEnd = song && beat > 0.0 && beat >= end;
     const auto loop = resolveLoopBounds(song, end, isRender, recActive);
-    bool entryJumpResetOvershoot = didReset || !wasPlaying;
     const auto take = live && playing && !song ? live->recordingTake() : 0u;
     if (take != recordingTake)
     {
@@ -2626,28 +2624,37 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 
     if (song && current != nullptr)
     {
+        const double lookaheadBeats = std::max(1.0, current->bpm / 30.0);
         const double prefetchBeat = (playing && precountBeatsLeft <= 0.0 && loop.active && loop.ranged && beat >= loop.end)
             ? loop.start : beat;
         for (const auto& audio : current->audioClips)
         {
-            if (audio.start > prefetchBeat + current->bpm / 120.0)
+            if (audio.start > prefetchBeat + lookaheadBeats)
                 break;
             if (audio.end > prefetchBeat && (!audio.hasSampler || audio.samplerSample == nullptr))
                 audio.stream->prefetch(static_cast<double>(audio.clip.sourceStart)
                     + std::max(0.0, prefetchBeat - audio.start) * 60.0 / current->bpm * audio.stream->sampleRate());
         }
+        if (playing && precountBeatsLeft <= 0.0 && loop.active
+            && prefetchBeat != loop.start && prefetchBeat + lookaheadBeats >= loop.end)
+        {
+            const double wrapWindowEnd = loop.start + lookaheadBeats;
+            for (const auto& audio : current->audioClips)
+            {
+                if (audio.start > wrapWindowEnd)
+                    break;
+                if (audio.end > loop.start && (!audio.hasSampler || audio.samplerSample == nullptr))
+                    audio.stream->prefetch(static_cast<double>(audio.clip.sourceStart)
+                        + std::max(0.0, loop.start - audio.start) * 60.0 / current->bpm * audio.stream->sampleRate());
+            }
+        }
     }
 
     const auto wrapToLoopStart = [&]() noexcept
     {
-        const double overshoot = (!entryJumpResetOvershoot && beat < loop.end + 1.0)
-            ? std::max(0.0, beat - loop.end)
-            : 0.0;
-        entryJumpResetOvershoot = false;
-        const double span = std::max(epsilon, loop.end - loop.start);
-        beat = loop.start + std::fmod(overshoot, span);
+        beat = loop.start;
         beatRemainder = 0.0;
-        previousFrameBeat = beat - 2.0 * epsilon;
+        previousFrameBeat = loop.start - 2.0 * epsilon;
         if (!song)
         {
             eventIndex = events == nullptr
@@ -3329,7 +3336,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             else
             {
                 if (playing && loop.active && beat + epsilon >= loop.end)
+                {
+                    if (frame > 0)
+                    {
+                        count = frame;
+                        break;
+                    }
                     wrapToLoopStart();
+                }
                 if (playing && (recActive || loop.active || beat + epsilon < end))
                 {
                     if (recActive && precountBeatsLeft <= 0.0 && !recSession->hasStartBeat.load(std::memory_order_relaxed))
