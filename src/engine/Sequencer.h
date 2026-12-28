@@ -396,6 +396,7 @@ private:
     void syncAutomationSnapshotAtomics(const PlaybackSnapshot* previous = nullptr) noexcept;
     void recountLiveVoices() noexcept;
     void recountAutomationVoices() noexcept;
+    void resetPlaybackState(double targetBeat, double metroBeatStep) noexcept;
     std::uint32_t nextHexionNote() noexcept;
 
     static constexpr unsigned playingBit = 1;
@@ -429,7 +430,7 @@ private:
     double beatRemainder {};
     double previousFrameBeat { -1.0 };
     double previousSampleRate {};
-    bool restoreVoices {}, panicMidi { true }, wasPlaying {};
+    bool restoreVoices {}, panicMidi { true }, resetEffects { true }, wasPlaying {};
     std::size_t midiVoiceCount {};
     std::uint32_t hexionNoteSerial { 128 };
     double liveTailSeconds {};

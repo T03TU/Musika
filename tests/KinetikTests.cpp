@@ -711,9 +711,15 @@ TEST_CASE("KINETIK Engine enforces choke groups, 64-voice stress limits, fast pa
             CHECK(std::isfinite(scopeR[static_cast<std::size_t>(i)]));
         }
 
-        // Panic immediately silences engine
-        const auto panicked = renderBlock(engine, *patchPtr, 256, {}, 120.0, false, true);
+        // Panic immediately silences engine (including tone filter and glue comp state)
+        Patch fxPatch = *patchPtr;
+        fxPatch.bus.toneTilt = -0.8f;
+        fxPatch.bus.glueComp = 0.9f;
+        renderBlock(engine, fxPatch, 512, {{ 2, fxPatch.pads[0].midiNote, 0, 0.95f, 0.0f }});
+        const auto panicked = renderBlock(engine, fxPatch, 256, {}, 120.0, false, true);
         CHECK(stereoPeak(panicked) == 0.0);
+        const auto postPanicSilence = renderBlock(engine, fxPatch, 256);
+        CHECK(stereoPeak(postPanicSilence) == 0.0);
         CHECK_FALSE(engine.sounding());
 
         // HostedProcessor tail transition check

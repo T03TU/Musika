@@ -4,7 +4,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "engine/Sequencer.h"
+#include "engine/StreamSource.h"
+#include "engine/LiveMidi.h"
 
 using namespace musika::engine;
 
@@ -599,5 +602,205 @@ TEST_CASE("Song mode wrap with non-divisor block size and BPM triggers the first
         CHECK(hits[1] == Approx(framesPerBar).margin(2.0));
         CHECK(hits[2] == Approx(2.0 * framesPerBar).margin(2.0));
         CHECK(seq.isPlaying());
+    }
+}
+
+TEST_CASE("Sampler and AudioClip stop/play never leak audio from paused position")
+{
+    constexpr double sr = 48000.0;
+    constexpr double bpm = 120.0; // 24000 frames/beat
+    constexpr int blockSize = 512;
+
+    auto renderWithGarbage = [&](Sequencer& seq, int totalFrames, LiveMidi* live)
+    {
+        juce::AudioBuffer<float> out(2, totalFrames);
+        juce::AudioBuffer<float> block(2, blockSize);
+        for (int pos = 0; pos < totalFrames; pos += blockSize)
+        {
+            const int n = std::min(blockSize, totalFrames - pos);
+            std::fill_n(block.getWritePointer(0), n, 0.77f);
+            std::fill_n(block.getWritePointer(1), n, -0.77f);
+            seq.render(block.getArrayOfWritePointers(), 2, n, sr, live);
+            out.copyFrom(0, pos, block, 0, 0, n);
+            out.copyFrom(1, pos, block, 1, 0, n);
+        }
+        return out;
+    };
+
+    auto makeToneSample = [&](double freqHz, int numFrames)
+    {
+        auto s = std::make_shared<Sample>();
+        s->sampleRate = sr;
+        s->audio.setSize(2, numFrames);
+        for (int i = 0; i < numFrames; ++i)
+        {
+            const float v = 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * freqHz * i / sr));
+            s->audio.setSample(0, i, v);
+            s->audio.setSample(1, i, v);
+        }
+        return s;
+    };
+
+    SECTION("Sampler with long ADSR release, loop points, filter, and declick")
+    {
+        Project project;
+        project.bpm = bpm;
+        // Channel 0: 220 Hz triggered at beat 0..2; Channel 1: 880 Hz triggered at beat 4..8
+        project.addChannel("Low", {}, makeToneSample(220.0, 48000));
+        project.addChannel("High", {}, makeToneSample(880.0, 48000));
+        for (auto& ch : project.channels)
+        {
+            ch.mix = { 1.0f, 0.0f, false };
+            ch.destination = 0;
+            ch.sampler.useLoopPoints = true;
+            ch.sampler.loopStart = 0.0f;
+            ch.sampler.loopEnd = 1.0f;
+            ch.sampler.declickMode = DeclickMode::smoothBleeding;
+            ch.sampler.instrument.volume.env.enabled = true;
+            ch.sampler.instrument.volume.env.attackMs = 0.0f;
+            ch.sampler.instrument.volume.env.decayMs = 0.0f;
+            ch.sampler.instrument.volume.env.sustain = 1.0f;
+            ch.sampler.instrument.volume.env.releaseMs = 2000.0f;
+            ch.sampler.instrument.filterEnabled = true;
+            ch.sampler.instrument.filterCutoff = 0.7f;
+            ch.sampler.instrument.filterResonance = 0.5f;
+        }
+        auto& pat = project.patterns.front().data;
+        REQUIRE(pat.setBars(2)); // 8 beats
+        pat.addNote(0, { 60, 0, 2 * ticksPerBeat, 0.9f });
+        pat.addNote(1, { 60, 4 * ticksPerBeat, 4 * ticksPerBeat, 0.9f });
+        project.clips = { { 1, 0, 0, 1 } };
+
+        for (const bool songMode : { false, true })
+        {
+            for (const bool waitWhileStopped : { false, true })
+            {
+                CAPTURE(songMode, waitWhileStopped);
+                auto seq = std::make_unique<Sequencer>();
+                auto live = std::make_unique<LiveMidi>();
+                seq->publish(project, 1);
+                seq->setSongMode(songMode);
+                seq->togglePlay();
+
+                // Play to beat 5.5 (ch 1 880 Hz is loud, ch 0 220 Hz is in release tail)
+                const auto played = renderWithGarbage(*seq, static_cast<int>(5.5 * 24000), live.get());
+                REQUIRE(played.getMagnitude(0, 4 * 24000, 24000) > 0.1f);
+
+                seq->stop();
+                if (waitWhileStopped)
+                {
+                    const auto stopped = renderWithGarbage(*seq, static_cast<int>(3.0 * sr), live.get());
+                    CHECK(stopped.getMagnitude(0, 0, stopped.getNumSamples()) == 0.0f);
+                }
+                seq->togglePlay();
+
+                // Measure high-frequency energy in first 4096 frames. Verify exact match to fresh start!
+                const auto resumed = renderWithGarbage(*seq, 4096, live.get());
+                auto fresh = std::make_unique<Sequencer>();
+                auto freshLive = std::make_unique<LiveMidi>();
+                fresh->publish(project, 1);
+                fresh->setSongMode(songMode);
+                fresh->togglePlay();
+                const auto expected = renderWithGarbage(*fresh, 4096, freshLive.get());
+                float maxDiff = 0.0f;
+                for (int i = 0; i < 4096; ++i)
+                    maxDiff = std::max(maxDiff, std::abs(resumed.getSample(0, i) - expected.getSample(0, i)));
+                CHECK(maxDiff < 1.0e-5f);
+            }
+        }
+    }
+
+    SECTION("Playlist AudioClip (StreamSource and samplerSample) strictly matches fresh start after stop/play")
+    {
+        const juce::TemporaryFile wavFile(".wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::FileOutputStream> fos(wavFile.getFile().createOutputStream());
+            REQUIRE(fos != nullptr);
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(fos.get(), sr, 2, 16, {}, 0));
+            REQUIRE(writer != nullptr);
+            fos.release();
+            const int total = static_cast<int>(8 * 24000); // 8 beats
+            juce::AudioBuffer<float> buf(2, total);
+            for (int i = 0; i < total; ++i)
+            {
+                const double beatPos = static_cast<double>(i) / 24000.0;
+                const float v = beatPos < 2.0
+                    ? 0.0f
+                    : 0.6f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 880.0 * i / sr));
+                buf.setSample(0, i, v);
+                buf.setSample(1, i, v);
+            }
+            REQUIRE(writer->writeFromAudioSampleBuffer(buf, 0, total));
+        }
+
+        auto stream = StreamSource::open(wavFile.getFile(), false);
+        REQUIRE(stream != nullptr);
+
+        for (const bool withSampler : { false, true })
+        {
+            for (const bool waitWhileStopped : { false, true })
+            {
+                CAPTURE(withSampler, waitWhileStopped);
+                Project project;
+                project.bpm = bpm;
+                AudioAsset asset;
+                asset.id = 1;
+                asset.file = wavFile.getFile();
+                asset.sampleRate = sr;
+                asset.frames = stream->length();
+                asset.stream = stream;
+                if (withSampler)
+                {
+                    auto sample = makeToneSample(880.0, static_cast<int>(8 * 24000));
+                    for (int i = 0; i < 2 * 24000; ++i)
+                    {
+                        sample->audio.setSample(0, i, 0.0f);
+                        sample->audio.setSample(1, i, 0.0f);
+                    }
+                    const auto idx = project.addChannel("ClipSampler", wavFile.getFile(), sample);
+                    auto& ch = project.channels[static_cast<std::size_t>(idx)];
+                    ch.mix = { 1.0f, 0.0f, false };
+                    ch.destination = 0;
+                    ch.sampler.instrument.volume.env.enabled = true;
+                    ch.sampler.instrument.volume.env.releaseMs = 2000.0f;
+                    ch.sampler.instrument.filterEnabled = true;
+                    ch.sampler.instrument.filterCutoff = 0.6f;
+                    ch.sampler.instrument.filterResonance = 0.6f;
+                }
+                project.assets.push_back(asset);
+                Clip clip;
+                clip.id = 1;
+                clip.assetId = 1;
+                clip.start = 0;
+                clip.sourceStart = 0;
+                clip.sourceLength = asset.frames;
+                clip.destination = 0;
+                project.clips.push_back(clip);
+
+                auto seq = std::make_unique<Sequencer>();
+                auto live = std::make_unique<LiveMidi>();
+                seq->publish(project, 1);
+                seq->setSongMode(true);
+                seq->togglePlay();
+
+                // Play into beat 5.0 (880 Hz loud)
+                const auto played = renderWithGarbage(*seq, static_cast<int>(5.0 * 24000), live.get());
+                REQUIRE(played.getMagnitude(0, 3 * 24000, 24000) > 0.1f);
+
+                seq->stop();
+                if (waitWhileStopped)
+                {
+                    const auto stopped = renderWithGarbage(*seq, static_cast<int>(3.0 * sr), live.get());
+                    CHECK(stopped.getMagnitude(0, 0, stopped.getNumSamples()) == 0.0f);
+                }
+                seq->togglePlay();
+
+                // Beats 0.0..1.0 (24000 frames) are strictly silent in the WAV
+                const auto resumed = renderWithGarbage(*seq, 24000, live.get());
+                CHECK(resumed.getMagnitude(0, 0, 24000) == 0.0f);
+                CHECK(resumed.getMagnitude(1, 0, 24000) == 0.0f);
+            }
+        }
     }
 }

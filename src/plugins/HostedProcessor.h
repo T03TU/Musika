@@ -55,7 +55,10 @@ public:
     }
     void setAutomatedParameter(int paramIndex, float normalizedValue) noexcept;
 
-    bool beginMidi(bool panic);
+    bool beginMidi(bool panic, bool gateTail = false);
+    void resetDsp() noexcept;
+    bool needsVstDrain() const noexcept { return instance != nullptr && vstDrainBlocksLeft > 0; }
+    bool isVstTailGated() const noexcept { return instance != nullptr && vstTailGated; }
     void note(int pitch, float velocity, int frame, std::uint32_t id = 0, float pan = 0,
               double elapsedBeats = 0, int midiChannel = 1,
               float modX = 0.5f, float modY = 0.5f, float release = 0.5f,
@@ -123,6 +126,7 @@ private:
     std::atomic<bool> applyingAutomation { false };
     juce::CriticalSection configuration;
     std::atomic<int> nonVstState { 0 };
+    std::atomic<bool> pendingReset { false };
     std::atomic<double> preparedRateAtomic { 0.0 };
     double preparedRate {};
     bool offlineInstance {};
@@ -130,6 +134,10 @@ private:
     juce::MidiBuffer midi;
     unsigned midiEvents {};
     bool recoverMidi {};
+    bool vstTailGated {};
+    int vstGateUntilFrame { -1 };
+    int vstDrainBlocksLeft {};
+    int vstSilentBlocks {};
     std::array<std::array<float, blockSize>, 2> samples {};
 };
 }

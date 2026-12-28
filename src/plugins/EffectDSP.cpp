@@ -43,8 +43,8 @@ void EffectDSP::DelayLine::prepare(int size)
     while (cap < needed)
         cap <<= 1;
     data.assign(cap, 0.0f);
-    write = 0;
     mask = static_cast<int>(cap - 1);
+    clear();
 }
 
 float EffectDSP::DelayLine::read(double lag) const noexcept
@@ -55,34 +55,56 @@ float EffectDSP::DelayLine::read(double lag) const noexcept
 
 float EffectDSP::DelayLine::readAt(int whole, float frac) const noexcept
 {
-    const auto newer = (write - whole) & mask;
-    const auto older = (newer - 1) & mask;
-    return std::lerp(data[static_cast<std::size_t>(newer)], data[static_cast<std::size_t>(older)], frac);
+    if (whole <= 0 || whole > valid)
+        return 0.0f;
+    const auto newerIdx = (write - whole) & mask;
+    const float newer = data[static_cast<std::size_t>(newerIdx)];
+    const float older = whole < valid ? data[static_cast<std::size_t>((newerIdx - 1) & mask)] : 0.0f;
+    return std::lerp(newer, older, frac);
 }
 
 void EffectDSP::DelayLine::push(float sample) noexcept
 {
     data[static_cast<std::size_t>(write)] = sample;
     write = (write + 1) & mask;
+    valid = std::min(valid + 1, static_cast<int>(data.size()));
+}
+
+void EffectDSP::reset() noexcept
+{
+    firstBlock = true;
+    sections = {};
+    for (auto& line : delayLines)
+        line.clear();
+    for (auto& line : roomLines)
+        line.clear();
+    roomLengths = {};
+    echoLengths = {};
+    roomDamping = {};
+    echoDamping = {};
+    preDelay = 0.0;
+    envelope = gainDb = extraSection = 0.0f;
+    driveGain = 1.0f;
+    driveBlend = 0.0f;
+    makeupGain = 1.0f;
+    wetMix.setCurrentAndTargetValue(0.0f);
+    reduction.store(0.0f, std::memory_order_relaxed);
+    if (kind == ProcessorKind::reverb)
+        legacyReverb.reset();
+    legacyFilter = {};
+    compCacheValid = false;
+    reverbCacheValid = false;
+    delayCacheValid = false;
+    filterCacheValid = false;
+    filterConverged = false;
 }
 
 void EffectDSP::prepare(double sampleRate, int maxBlockFrames)
 {
     rate = sampleRate;
     smoothing = 1.0 - std::exp(-1.0 / (rate * 0.012));
-    envelope = gainDb = extraSection = 0.0f;
-    firstBlock = true;
-    compCacheValid = false;
-    reverbCacheValid = false;
-    delayCacheValid = false;
-    filterCacheValid = false;
-    filterConverged = false;
-    sections = {};
-    legacyFilter = {};
-    echoDamping = {};
-    roomDamping = {};
-    reduction.store(0.0f, std::memory_order_relaxed);
     wetMix.reset(rate, 0.012);
+    reset();
     if (kind == ProcessorKind::delay || kind == ProcessorKind::reverb)
     {
         const auto longest = kind == ProcessorKind::delay ? maxSyncDelaySeconds * (1.0 + maxDelaySpread) : 0.12;

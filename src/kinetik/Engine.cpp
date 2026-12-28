@@ -1102,6 +1102,8 @@ void Engine::render(float* left,
         state->initFreeList();
         state->declickL = state->declickR = 0.0f;
         state->room.reset();
+        state->toneLpL = state->toneLpR = 0.0f;
+        state->glueEnv = 0.0f;
         state->limEnv = 1.0f;
         state->localPadLevels.fill(0.0f);
         state->minActiveGen.store(curGen, std::memory_order_release);

@@ -236,3 +236,258 @@ TEST_CASE("Mixer effect parameters round-trip while original insert state remain
     CHECK(restored.buses[0].effects == original.buses[0].effects);
     CHECK_FALSE(restored.buses[0].effects.front().parameters.has_value());
 }
+
+TEST_CASE("HostedProcessor resetDsp clears delay, reverb, legacy reverb, filter, and compressor state")
+{
+    SECTION("Delay and reverb (parameterized and legacy) produce strict silence after resetDsp")
+    {
+        for (const bool useLegacy : { false, true })
+        {
+            for (const auto kind : { ProcessorKind::delay, ProcessorKind::reverb })
+            {
+                CAPTURE(useLegacy, static_cast<int>(kind));
+                ProcessorSlot slot;
+                slot.kind = kind;
+                slot.name = "Reset test";
+                slot.mix = 1.0f;
+                slot.amount = 0.7f;
+                if (!useLegacy)
+                {
+                    slot.parameters = defaultEffectParameters(kind);
+                    if (kind == ProcessorKind::delay)
+                    {
+                        (*slot.parameters)[delay::sync] = 1.0f;
+                        (*slot.parameters)[delay::division] = 2.0f;
+                        (*slot.parameters)[delay::feedback] = 75.0f;
+                    }
+                    else
+                    {
+                        (*slot.parameters)[reverb::preDelay] = 0.0f;
+                        (*slot.parameters)[reverb::decay] = 4.0f;
+                    }
+                }
+                juce::String error;
+                slot.runtime = HostedProcessor::create(slot, nullptr, rate, true, error);
+                REQUIRE(slot.runtime != nullptr);
+
+                // Populate tail with loud impulse
+                juce::AudioBuffer<float> audio(2, rate);
+                audio.clear();
+                audio.setSample(0, 0, 1.0f);
+                audio.setSample(1, 0, 1.0f);
+                render(slot, audio);
+                REQUIRE(audio.getMagnitude(0, 0, rate) > 0.05f);
+
+                // Reset and verify strict silence across a full second
+                slot.runtime->resetDsp();
+                audio.clear();
+                render(slot, audio);
+                CHECK(audio.getMagnitude(0, 0, rate) == 0.0f);
+                CHECK(audio.getMagnitude(1, 0, rate) == 0.0f);
+            }
+        }
+    }
+
+    SECTION("Filter and compressor clear internal state and gain reduction on resetDsp")
+    {
+        auto filter = effect(ProcessorKind::filter);
+        filter.mix = 1.0f;
+        (*filter.parameters)[lowpass::cutoff] = 400.0f;
+        (*filter.parameters)[lowpass::q] = 4.0f;
+        juce::AudioBuffer<float> audio(2, 2048);
+        audio.clear();
+        std::fill_n(audio.getWritePointer(0), 512, 1.0f);
+        std::fill_n(audio.getWritePointer(1), 512, 1.0f);
+        render(filter, audio);
+        filter.runtime->resetDsp();
+        audio.clear();
+        render(filter, audio);
+        CHECK(audio.getMagnitude(0, 0, 2048) == 0.0f);
+        CHECK(audio.getMagnitude(1, 0, 2048) == 0.0f);
+
+        auto comp = effect(ProcessorKind::compressor);
+        auto& p = *comp.parameters;
+        p[compressor::threshold] = -24.0f;
+        p[compressor::ratio] = 8.0f;
+        p[compressor::attack] = 1.0f;
+        p[compressor::release] = 200.0f;
+        audio.clear();
+        std::fill_n(audio.getWritePointer(0), 2048, 0.8f);
+        std::fill_n(audio.getWritePointer(1), 2048, 0.8f);
+        render(comp, audio);
+        REQUIRE(comp.runtime->gainReduction() > 1.0f);
+        comp.runtime->resetDsp();
+        CHECK(comp.runtime->gainReduction() == 0.0f);
+    }
+}
+
+TEST_CASE("Stopping and restarting playback strictly starts from the start marker without effect tail bleed")
+{
+    auto makePulseProject = [](ProcessorKind fxKind, int pulseStep, int bars)
+    {
+        Project project;
+        project.bpm = 120.0; // 24000 frames/beat at 48 kHz
+        auto pulse = std::make_shared<Sample>();
+        pulse->sampleRate = rate;
+        pulse->audio.setSize(1, 64);
+        std::fill_n(pulse->audio.getWritePointer(0), 64, 0.9f);
+        project.addChannel("Pulse", {}, pulse);
+        project.channels.front().mix = { 1.0f, 0.0f, false };
+        project.channels.front().destination = 1;
+        auto& pattern = project.patterns.front().data;
+        REQUIRE(pattern.setBars(bars));
+        pattern.getChannels().front().steps[static_cast<std::size_t>(pulseStep)] = true;
+        project.clips = { { 1, 0, 0, 1 } };
+
+        auto fx = effect(fxKind);
+        fx.mix = 1.0f;
+        if (fxKind == ProcessorKind::delay)
+        {
+            (*fx.parameters)[delay::sync] = 1.0f;
+            (*fx.parameters)[delay::division] = 2.0f; // 1/8 = 250ms at 120 bpm
+            (*fx.parameters)[delay::feedback] = 75.0f;
+            (*fx.parameters)[delay::spread] = 0.0f;
+        }
+        else if (fxKind == ProcessorKind::reverb)
+        {
+            (*fx.parameters)[reverb::preDelay] = 0.0f;
+            (*fx.parameters)[reverb::decay] = 4.0f;
+        }
+        project.buses[1].effects.push_back(std::move(fx));
+        project.buses[1].trackEQ = defaultEffectParameters(ProcessorKind::equalizer);
+        (*project.buses[1].trackEQ)[eq::frequency(0) + 1] = 12.0f;
+        return project;
+    };
+
+    auto renderBlocks = [](Sequencer& seq, int totalFrames, int blockSize = 512)
+    {
+        juce::AudioBuffer<float> out(2, totalFrames);
+        out.clear();
+        for (int pos = 0; pos < totalFrames; pos += blockSize)
+        {
+            const int n = std::min(blockSize, totalFrames - pos);
+            float* ptrs[] { out.getWritePointer(0, pos), out.getWritePointer(1, pos) };
+            seq.render(ptrs, 2, n, rate);
+        }
+        return out;
+    };
+
+    SECTION("Delay and reverb bleed is zero after stop and play (with and without intervening stopped render)")
+    {
+        for (const auto fxKind : { ProcessorKind::delay, ProcessorKind::reverb })
+        {
+            for (const bool rapidResume : { false, true })
+            {
+                for (const bool songMode : { false, true })
+                {
+                    CAPTURE(static_cast<int>(fxKind), rapidResume, songMode);
+                    auto project = makePulseProject(fxKind, 4, 1); // pulse at beat 1.0, silent at beat 0.0
+                    Sequencer seq;
+                    seq.publish(project, 1);
+                    seq.setSongMode(songMode);
+                    seq.togglePlay();
+
+                    // Play past beat 1.0 into beat 2.0 so delay/reverb tail is strongly active
+                    const auto played = renderBlocks(seq, 42000);
+                    REQUIRE(played.getMagnitude(0, 24000, 18000) > 0.05f);
+
+                    seq.stop();
+                    if (!rapidResume)
+                    {
+                        const auto stopped = renderBlocks(seq, 1024);
+                        CHECK(stopped.getMagnitude(0, 0, 1024) == 0.0f);
+                    }
+                    seq.togglePlay();
+
+                    // First 0.75 beat (18000 frames) from start marker 0.0 is completely silent in source
+                    const auto resumed = renderBlocks(seq, 18000);
+                    CHECK(resumed.getMagnitude(0, 0, 18000) == 0.0f);
+                    CHECK(resumed.getMagnitude(1, 0, 18000) == 0.0f);
+                }
+            }
+        }
+    }
+
+    SECTION("Non-zero start marker does not receive stale tail from paused position")
+    {
+        auto project = makePulseProject(ProcessorKind::reverb, 24, 2); // pulse at beat 6.0, silent at beat 4.0
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.setSongMode(true);
+        seq.seek(4.0, true);
+        seq.togglePlay();
+
+        // Play beats 4.0..7.0 (72000 frames) so reverb tail rings strongly past beat 6.0
+        const auto played = renderBlocks(seq, 72000);
+        REQUIRE(played.getMagnitude(0, 48000, 24000) > 0.05f);
+
+        seq.stop();
+        CHECK(seq.position() == Approx(4.0));
+        seq.togglePlay();
+
+        // Beats 4.0..5.0 (24000 frames) must be strictly silent
+        const auto resumed = renderBlocks(seq, 24000);
+        CHECK(resumed.getMagnitude(0, 0, 24000) == 0.0f);
+        CHECK(resumed.getMagnitude(1, 0, 24000) == 0.0f);
+    }
+
+    SECTION("Non-loop end-of-song auto-stop resets bus effect tails before restart")
+    {
+        auto project = makePulseProject(ProcessorKind::reverb, 8, 1); // pulse at beat 2.0, end at beat 4.0
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.setSongMode(true);
+        seq.setLoopEnabled(false);
+        seq.togglePlay();
+
+        // Play past song end (4.0 beats = 96000 frames) to trigger auto-stop
+        const auto played = renderBlocks(seq, 100000);
+        REQUIRE(played.getMagnitude(0, 48000, 48000) > 0.05f);
+        REQUIRE_FALSE(seq.isPlaying());
+
+        seq.togglePlay();
+        const auto resumed = renderBlocks(seq, 24000);
+        CHECK(resumed.getMagnitude(0, 0, 24000) == 0.0f);
+        CHECK(resumed.getMagnitude(1, 0, 24000) == 0.0f);
+    }
+
+    SECTION("Bypassed bus effect is still reset on stop before being un-bypassed")
+    {
+        auto project = makePulseProject(ProcessorKind::reverb, 4, 1); // pulse at beat 1.0
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.setSongMode(true);
+        seq.togglePlay();
+        const auto played = renderBlocks(seq, 36000);
+        REQUIRE(played.getMagnitude(0, 24000, 12000) > 0.05f);
+
+        // Bypass while tail is loaded, stop & render stopped block, then un-bypass and resume
+        project.buses[1].effects.front().bypass = true;
+        seq.publish(project, 1);
+        seq.stop();
+        renderBlocks(seq, 1024);
+
+        project.buses[1].effects.front().bypass = false;
+        seq.publish(project, 1);
+        seq.togglePlay();
+        const auto resumed = renderBlocks(seq, 18000);
+        CHECK(resumed.getMagnitude(0, 0, 18000) == 0.0f);
+        CHECK(resumed.getMagnitude(1, 0, 18000) == 0.0f);
+    }
+
+    SECTION("Song-mode loop wrap preserves bus reverb tails")
+    {
+        auto project = makePulseProject(ProcessorKind::reverb, 12, 1); // pulse at beat 3.0, songEnd at beat 4.0
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.setSongMode(true);
+        seq.setLoopEnabled(true);
+        seq.togglePlay();
+
+        // Straddle beat 4.0 (96000 frames) into beat 0.0..0.5 (108000 frames total)
+        const auto passAndWrap = renderBlocks(seq, 108000);
+        REQUIRE(passAndWrap.getMagnitude(0, 72000, 24000) > 0.05f);
+        CHECK(passAndWrap.getMagnitude(0, 96000, 12000) > 0.01f);
+        CHECK(seq.isPlaying());
+    }
+}
