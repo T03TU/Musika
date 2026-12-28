@@ -99,7 +99,11 @@ void MainContentComponent::hydrateProcessors()
         if (slot.kind == ProcessorKind::none || slot.kind == ProcessorKind::tone)
             return;
         if (slot.runtime)
+        {
             slot.runtime->prepare(rate);
+            if (slot.kind == ProcessorKind::kinetik && slot.kinetikPatch)
+                slot.runtime->syncKinetikAudioSet(*slot.kinetikPatch, rate, false);
+        }
         else
             loadProcessor(slot, false, rate);
     };
@@ -764,6 +768,11 @@ void MainContentComponent::openHexion(int channelId, const juce::String& name, s
             }
             return safe->keyPressed(key);
         };
+        hexionWindow->onDeactivate = [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->capturePluginState();
+        };
     }
     hexionWindow->setVisible(true);
     hexionWindow->toFront(true);
@@ -903,6 +912,11 @@ void MainContentComponent::openOctaform(int channelId, const juce::String& name,
             }
             return safe->keyPressed(key);
         };
+        octaformWindow->onDeactivate = [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->capturePluginState();
+        };
     }
     octaformWindow->setVisible(true);
     octaformWindow->toFront(true);
@@ -932,6 +946,8 @@ void MainContentComponent::openKinetik(int channelId, const juce::String& name,
             if (channel == channels.end() || channel->instrument.kind != ProcessorKind::kinetik)
                 return;
             channel->instrument.kinetikPatch = std::move(current);
+            if (channel->instrument.runtime && channel->instrument.kinetikPatch)
+                channel->instrument.runtime->syncKinetikAudioSet(*channel->instrument.kinetikPatch, safe->deviceRate(), false);
             safe->publishEdit(commit, commit ? EditKind::full : EditKind::liveParam);
         };
         editor->onPreview = [safe = SafePointer(this), channelId](int pitch, int velocity)
@@ -955,7 +971,7 @@ void MainContentComponent::openKinetik(int channelId, const juce::String& name,
             if (channel == channels.end() || channel->instrument.kind != ProcessorKind::kinetik
                 || !channel->instrument.runtime)
                 return;
-            channel->instrument.runtime->reloadKinetikAudioSet(requested, safe->deviceRate(), false);
+            channel->instrument.runtime->syncKinetikAudioSet(requested, safe->deviceRate(), false);
         };
         editor->readScope = [safe = SafePointer(this), channelId](float* left, float* right, std::size_t maxFrames) -> std::size_t
         {
@@ -1023,7 +1039,19 @@ void MainContentComponent::openKinetik(int channelId, const juce::String& name,
             }
             return safe->keyPressed(key);
         };
+        kinetikWindow->onDeactivate = [safe = SafePointer(this)]
+        {
+            if (safe)
+                safe->capturePluginState();
+        };
     }
+    for (auto& channel : project.channels)
+        if (channel.id == channelId && channel.instrument.kind == ProcessorKind::kinetik
+            && channel.instrument.runtime && channel.instrument.kinetikPatch)
+        {
+            channel.instrument.runtime->syncKinetikAudioSet(*channel.instrument.kinetikPatch, deviceRate(), false);
+            break;
+        }
     kinetikWindow->setVisible(true);
     kinetikWindow->toFront(true);
 }
@@ -1145,26 +1173,31 @@ void MainContentComponent::showPluginEditor(ProcessorSlot& slot)
 
 void MainContentComponent::capturePluginState()
 {
-    if (hexionWindow && hexionWindow->editor().isEditing())
+    if (hexionWindow)
         hexionWindow->editor().finishGesture();
-    if (octaformWindow && octaformWindow->editor().isEditing())
+    if (octaformWindow)
         octaformWindow->editor().finishGesture();
-    if (kinetikWindow && kinetikWindow->editor().isEditing())
+    if (kinetikWindow)
         kinetikWindow->editor().finishGesture();
-    if (!editingPlugin)
-        return;
-    const auto capture = [&](ProcessorSlot& slot)
+    if (editingPlugin)
     {
-        if (slot.runtime == editingPlugin)
-            slot.state = editingPlugin->saveState();
-    };
-    for (auto& channel : project.channels)
-        capture(channel.instrument);
-    for (auto& bus : project.buses)
-        for (auto& effect : bus.effects)
-            capture(effect);
+        const auto capture = [&](ProcessorSlot& slot)
+        {
+            if (slot.runtime == editingPlugin)
+                slot.state = editingPlugin->saveState();
+        };
+        for (auto& channel : project.channels)
+            capture(channel.instrument);
+        for (auto& bus : project.buses)
+            for (auto& effect : bus.effects)
+                capture(effect);
+    }
     if (history.hasUncommittedChanges(project))
         publishEdit();
+    else if (std::exchange(pendingSequencerPublish, false)
+             && juce::isPositiveAndBelow(activePattern, static_cast<int>(project.patterns.size())))
+        sequencer().publish(project, project.patterns[static_cast<std::size_t>(activePattern)].id,
+                            mixer.soloTracks(), projectEpoch);
 }
 
 void MainContentComponent::showEffects(int bus, int selectedSlot, juce::Component& anchor)

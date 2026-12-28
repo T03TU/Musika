@@ -1344,11 +1344,26 @@ void MainContentComponent::timerCallback()
     if (effectWindow && !effectWindow->isVisible())
         effectWindow.reset();
     if (hexionWindow && !hexionWindow->isVisible())
+    {
+        hexionWindow->editor().finishGesture();
         hexionWindow.reset();
+    }
     if (octaformWindow && !octaformWindow->isVisible())
+    {
+        octaformWindow->editor().finishGesture();
         octaformWindow.reset();
+    }
     if (kinetikWindow && !kinetikWindow->isVisible())
+    {
+        kinetikWindow->editor().finishGesture();
         kinetikWindow.reset();
+    }
+    if (std::exchange(pendingSequencerPublish, false)
+        && juce::isPositiveAndBelow(activePattern, static_cast<int>(project.patterns.size())))
+    {
+        sequencer().publish(project, project.patterns[static_cast<std::size_t>(activePattern)].id,
+                            mixer.soloTracks(), projectEpoch);
+    }
     if (samplerWindow && !samplerWindow->isVisible())
         samplerWindow.reset();
     if (automationWindow && !automationWindow->isVisible())

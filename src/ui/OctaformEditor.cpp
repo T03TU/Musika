@@ -3829,6 +3829,8 @@ void OctaformWindow::closeButtonPressed()
 {
     editor().finishGesture();
     editor().releaseKeys();
+    if (onDeactivate)
+        onDeactivate();
     setVisible(false);
 }
 
@@ -3836,7 +3838,12 @@ void OctaformWindow::activeWindowStatusChanged()
 {
     PluginWindowFrame::activeWindowStatusChanged();
     if (!isActiveWindow() && getContentComponent() != nullptr)
+    {
+        editor().finishGesture();
         editor().releaseKeys();
+        if (onDeactivate)
+            onDeactivate();
+    }
 }
 
 bool OctaformWindow::keyPressed(const juce::KeyPress& key)

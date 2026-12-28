@@ -55,6 +55,7 @@ struct PlaybackEvent
     float modY { 0.5f };
     float finePitchSemi { 0.0f };
     std::uint16_t flags { 0 };
+    bool isRackStep { false };
 
     [[nodiscard]] constexpr bool isSlide() const noexcept
     {

@@ -1369,13 +1369,21 @@ void HexionWindow::closeButtonPressed()
 {
     editor().finishGesture();
     editor().releaseKeys();
+    if (onDeactivate)
+        onDeactivate();
     setVisible(false);
 }
 
 void HexionWindow::activeWindowStatusChanged()
 {
     PluginWindowFrame::activeWindowStatusChanged();
-    if (!isActiveWindow() && getContentComponent() != nullptr) editor().releaseKeys();
+    if (!isActiveWindow() && getContentComponent() != nullptr)
+    {
+        editor().finishGesture();
+        editor().releaseKeys();
+        if (onDeactivate)
+            onDeactivate();
+    }
 }
 
 bool HexionWindow::keyPressed(const juce::KeyPress& key)

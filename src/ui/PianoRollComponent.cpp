@@ -583,21 +583,60 @@ void PianoRollComponent::paint(juce::Graphics& g)
         g.drawLine(static_cast<float>(sliceStart.x), static_cast<float>(sliceStart.y),
                    static_cast<float>(sliceEnd.x), static_cast<float>(sliceEnd.y), 2.0f);
     }
+    const bool isLightTheme = palette.background.getPerceivedBrightness() > 0.5f;
+    const auto whiteKeyCol = isLightTheme ? juce::Colour(0xfffafbfd) : palette.text.interpolatedWith(palette.panel, 0.14f);
+    const auto whiteKeyEdge = palette.line.withAlpha(isLightTheme ? 0.85f : 0.70f);
+    const auto blackKeyCol = isLightTheme ? juce::Colour(0xff232933) : palette.background.interpolatedWith(palette.canvas, 0.35f);
+    const auto blackKeyHighlight = blackKeyCol.brighter(isLightTheme ? 0.22f : 0.16f);
+    const int blackKeyW = static_cast<int>(std::round(static_cast<float>(keyWidth) * 0.62f));
+
     for (int i = firstRow; i < lastRow; ++i)
     {
         const auto pitch = 127 - i;
+        const auto semitone = pitch % 12;
         const auto y = i * rowHeight;
-        const auto key = isBlack(pitch) ? palette.raised : palette.muted;
-        g.setColour(palette.background);
+        const bool black = isBlack(pitch);
+
+        // White key bed spans full key width so black keys sit properly on top of white keys
+        g.setColour(whiteKeyEdge);
         g.fillRect(keyboardX, y, keyWidth, rowHeight);
-        g.setColour(key);
-        g.fillRect(keyboardX, y, keyWidth - 1, rowHeight - 1);
-        if (pitch % 12 == 0)
+        g.setColour(whiteKeyCol);
+        g.fillRect(keyboardX, y, keyWidth - 1, rowHeight - ((!black && (semitone == 0 || semitone == 5)) ? 1 : 0));
+
+        if (black)
         {
-            g.setColour(key.contrasting());
-            g.setFont(workspace::font(11.0f, juce::Font::bold));
-            g.drawText("C" + juce::String(pitch / 12 - 1), keyboardX + 5, y, keyWidth - 12, rowHeight,
+            // Subtle white-key seam extending behind each black key (C|D, D|E, F|G, G|A, A|B)
+            g.setColour(whiteKeyEdge.withAlpha(0.55f));
+            g.drawHorizontalLine(y + rowHeight / 2, static_cast<float>(keyboardX + blackKeyW),
+                                 static_cast<float>(keyboardX + keyWidth - 1));
+
+            // Dark raised ebony key cap on the left (~62% width)
+            g.setColour(blackKeyCol);
+            g.fillRoundedRectangle(static_cast<float>(keyboardX), static_cast<float>(y + 1),
+                                   static_cast<float>(blackKeyW), static_cast<float>(rowHeight - 2), 1.5f);
+            g.setColour(blackKeyHighlight);
+            g.fillRect(keyboardX + 1, y + 1, std::max(1, blackKeyW - 4), 1);
+            g.drawVerticalLine(keyboardX + blackKeyW - 2, static_cast<float>(y + 1), static_cast<float>(y + rowHeight - 2));
+        }
+        else if (semitone == 0)
+        {
+            // Stronger octave boundary line directly under C (separating C from B below)
+            g.setColour(palette.muted.withAlpha(0.65f));
+            g.drawHorizontalLine(y + rowHeight - 1, static_cast<float>(keyboardX),
+                                 static_cast<float>(keyboardX + keyWidth));
+
+            // Crisp octave label on white C key (e.g. C5)
+            g.setColour(isLightTheme ? juce::Colour(0xff1e2430) : palette.background.darker(0.35f));
+            g.setFont(workspace::font(10.5f, juce::Font::bold));
+            g.drawText("C" + juce::String(pitch / 12 - 1), keyboardX + 4, y, keyWidth - 9, rowHeight,
                        juce::Justification::centredRight);
+        }
+        else if (semitone == 5)
+        {
+            // Subtle divider line under F (separating F from E below, matching real piano key layout)
+            g.setColour(palette.muted.withAlpha(0.45f));
+            g.drawHorizontalLine(y + rowHeight - 1, static_cast<float>(keyboardX),
+                                 static_cast<float>(keyboardX + keyWidth));
         }
     }
 }

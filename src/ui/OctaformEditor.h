@@ -331,6 +331,7 @@ public:
 
     OctaformEditor& editor();
     std::function<bool(const juce::KeyPress&)> onShortcut;
+    std::function<void()> onDeactivate;
 
 protected:
     void onThemeChanged(const WorkspaceTheme& theme) override;

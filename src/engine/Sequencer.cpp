@@ -45,16 +45,23 @@ void appendEvents(std::vector<PlaybackEvent>& events, const Pattern& pattern, do
         const auto& channel = channels[index];
         for (int step = 0; step < pattern.stepCount(); ++step)
             if (channel.steps[static_cast<std::size_t>(step)])
-                events.push_back({ start + toBeats(step * ticksPerStep), index, rackStepPitch });
+            {
+                PlaybackEvent ev { start + toBeats(step * ticksPerStep), index, rackStepPitch };
+                ev.isRackStep = true;
+                events.push_back(ev);
+            }
 
+        const bool isRackGrid = channel.rackSteps().has_value();
         for (const auto& note : channel.notes)
         {
             if (note.isMuted())
                 continue;
-            events.push_back({ start + toBeats(note.start), index, note.noteNumber,
+            PlaybackEvent ev { start + toBeats(note.start), index, note.noteNumber,
                                note.velocity, toBeats(note.duration), note.pan,
                                note.colorGroup, note.release, note.modX, note.modY,
-                               note.finePitchSemi, note.flags });
+                               note.finePitchSemi, note.flags };
+            ev.isRackStep = isRackGrid && note.noteNumber == rackStepPitch && note.duration == ticksPerStep;
+            events.push_back(ev);
         }
     }
 }
@@ -2008,12 +2015,16 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         if (auto* processor = channel.instrument.runtime.get(); processor && event.velocity > 0
             && noteDuration > elapsedBeats && midiVoiceCount < midiVoices.size())
         {
+            const int resolvedPitch = (event.isRackStep && channel.instrument.kind == ProcessorKind::kinetik
+                                       && channel.instrument.kinetikPatch)
+                ? channel.instrument.kinetikPatch->pads[0].midiNote
+                : event.pitch;
             const auto token = nextHexionNote();
-            processor->note(event.pitch, event.velocity, frame, token, event.pan, elapsedBeats,
+            processor->note(resolvedPitch, event.velocity, frame, token, event.pan, elapsedBeats,
                             static_cast<int>(event.colorGroup) + 1, event.modX, event.modY, event.release,
                             event.finePitchSemi, event.isPortamento() && hadPrevPitch, prevPitch);
             midiVoices[midiVoiceCount++] = {
-                event.channel, event.pitch, noteDuration - elapsedBeats, token, event.velocity, event.pan, noteDuration, event.colorGroup
+                event.channel, resolvedPitch, noteDuration - elapsedBeats, token, event.velocity, event.pan, noteDuration, event.colorGroup
             };
         }
         return;

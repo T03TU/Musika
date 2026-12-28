@@ -1104,18 +1104,21 @@ void Engine::render(float* left,
         state->room.reset();
         state->limEnv = 1.0f;
         state->localPadLevels.fill(0.0f);
-        std::fill_n(left, frames, 0.0f);
-        std::fill_n(right, frames, 0.0f);
-        state->isSounding.store(false, std::memory_order_relaxed);
-        state->telemetryData.activeVoices.store(0, std::memory_order_relaxed);
-        state->telemetryData.peakLeft.store(0.0f, std::memory_order_relaxed);
-        state->telemetryData.peakRight.store(0.0f, std::memory_order_relaxed);
-        state->telemetryData.limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
-        for (auto& lvl : state->telemetryData.padLevels)
-            lvl.store(0.0f, std::memory_order_relaxed);
         state->minActiveGen.store(curGen, std::memory_order_release);
-        state->renderSeq.fetch_add(1ULL, std::memory_order_release);
-        return;
+        if (notes.empty())
+        {
+            std::fill_n(left, frames, 0.0f);
+            std::fill_n(right, frames, 0.0f);
+            state->isSounding.store(false, std::memory_order_relaxed);
+            state->telemetryData.activeVoices.store(0, std::memory_order_relaxed);
+            state->telemetryData.peakLeft.store(0.0f, std::memory_order_relaxed);
+            state->telemetryData.peakRight.store(0.0f, std::memory_order_relaxed);
+            state->telemetryData.limiterGainReductionDb.store(0.0f, std::memory_order_relaxed);
+            for (auto& lvl : state->telemetryData.padLevels)
+                lvl.store(0.0f, std::memory_order_relaxed);
+            state->renderSeq.fetch_add(1ULL, std::memory_order_release);
+            return;
+        }
     }
 
     bool anySolo = false;
