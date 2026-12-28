@@ -5,6 +5,7 @@
 #include "../engine/MidiScale.h"
 #include "../engine/PianoRollTransforms.h"
 #include "ChordPresets.h"
+#include "ViewportLayout.h"
 #include "WorkspaceTheme.h"
 #include <algorithm>
 #include <array>
@@ -1013,6 +1014,67 @@ void PianoRollComponent::mouseUp(const juce::MouseEvent&)
     if (gesture == Gesture::slice)
         applySliceLine(sliceStart, sliceEnd);
     finishInteraction();
+}
+
+void PianoRollComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (!e.mods.isCtrlDown() || std::abs(wheel.deltaY) <= 0.0f)
+    {
+        juce::Component::mouseWheelMove(e, wheel);
+        return;
+    }
+
+    constexpr int minBeatPx = 28;
+    constexpr int maxBeatPx = 420;
+    constexpr int minRowPx = 10;
+    constexpr int maxRowPx = 42;
+
+    const double factor = std::clamp(std::pow(1.18, static_cast<double>(wheel.deltaY) * 4.0), 0.70, 1.45);
+    const int oldPixelsPerBeat = std::clamp(pixelsPerBeat, minBeatPx, maxBeatPx);
+    const int oldRowHeight = std::clamp(rowHeight, minRowPx, maxRowPx);
+
+    const double anchorTick = std::max(0.0, (e.position.x - keyWidth) * static_cast<double>(ticksPerBeat)
+                                                / static_cast<double>(oldPixelsPerBeat));
+    const double anchorRow = std::max(0.0, e.position.y / static_cast<double>(oldRowHeight));
+    const double cursorX = e.position.x - view.getViewPositionX();
+    const double cursorY = e.position.y - view.getViewPositionY();
+
+    int nextPixelsPerBeat = std::clamp(static_cast<int>(std::llround(oldPixelsPerBeat * factor)), minBeatPx, maxBeatPx);
+    int nextRowHeight = std::clamp(static_cast<int>(std::llround(oldRowHeight * factor)), minRowPx, maxRowPx);
+
+    if (factor > 1.0)
+    {
+        if (nextPixelsPerBeat == oldPixelsPerBeat && oldPixelsPerBeat < maxBeatPx)
+            nextPixelsPerBeat = oldPixelsPerBeat + 1;
+        if (nextRowHeight == oldRowHeight && oldRowHeight < maxRowPx)
+            nextRowHeight = oldRowHeight + 1;
+    }
+    else if (factor < 1.0)
+    {
+        if (nextPixelsPerBeat == oldPixelsPerBeat && oldPixelsPerBeat > minBeatPx)
+            nextPixelsPerBeat = oldPixelsPerBeat - 1;
+        if (nextRowHeight == oldRowHeight && oldRowHeight > minRowPx)
+            nextRowHeight = oldRowHeight - 1;
+    }
+
+    pixelsPerBeat = nextPixelsPerBeat;
+    rowHeight = nextRowHeight;
+
+    fillViewport(*this, view, keyWidth + currentPattern.getBars() * 4 * pixelsPerBeat, rows * rowHeight);
+
+    const int maxViewX = std::max(0, getWidth() - view.getViewWidth());
+    const int maxViewY = std::max(0, getHeight() - view.getViewHeight());
+    const int newViewX = std::clamp(
+        static_cast<int>(std::llround(keyWidth + anchorTick * pixelsPerBeat / static_cast<double>(ticksPerBeat) - cursorX)),
+        0, maxViewX);
+    const int newViewY = std::clamp(
+        static_cast<int>(std::llround(anchorRow * rowHeight - cursorY)),
+        0, maxViewY);
+    view.setViewPosition(newViewX, newViewY);
+
+    if (onZoomChanged)
+        onZoomChanged();
+    repaint();
 }
 
 void PianoRollComponent::mouseDoubleClick(const juce::MouseEvent& e)

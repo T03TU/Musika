@@ -1399,6 +1399,66 @@ void PlaylistComponent::mouseUp(const juce::MouseEvent&)
     repaint();
 }
 
+void PlaylistComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (!e.mods.isCtrlDown() || std::abs(wheel.deltaY) <= 0.0f)
+    {
+        juce::Component::mouseWheelMove(e, wheel);
+        return;
+    }
+
+    constexpr int minBarPx = 24;
+    constexpr int maxBarPx = 420;
+    constexpr int minLanePx = 28;
+    constexpr int maxLanePx = 140;
+
+    const double factor = std::clamp(std::pow(1.18, static_cast<double>(wheel.deltaY) * 4.0), 0.70, 1.45);
+    const int oldPixelsPerBar = std::clamp(pixelsPerBar, minBarPx, maxBarPx);
+    const int oldLaneHeight = std::clamp(laneHeight, minLanePx, maxLanePx);
+
+    const double anchorBeat = std::max(0.0, (e.position.x - headerWidth) * 4.0 / static_cast<double>(oldPixelsPerBar));
+    const double anchorLane = std::max(0.0, (e.position.y - rulerHeight) / static_cast<double>(oldLaneHeight));
+    const double cursorX = e.position.x - view.getViewPositionX();
+    const double cursorY = e.position.y - view.getViewPositionY();
+
+    int nextPixelsPerBar = std::clamp(static_cast<int>(std::llround(oldPixelsPerBar * factor)), minBarPx, maxBarPx);
+    int nextLaneHeight = std::clamp(static_cast<int>(std::llround(oldLaneHeight * factor)), minLanePx, maxLanePx);
+
+    if (factor > 1.0)
+    {
+        if (nextPixelsPerBar == oldPixelsPerBar && oldPixelsPerBar < maxBarPx)
+            nextPixelsPerBar = oldPixelsPerBar + 1;
+        if (nextLaneHeight == oldLaneHeight && oldLaneHeight < maxLanePx)
+            nextLaneHeight = oldLaneHeight + 1;
+    }
+    else if (factor < 1.0)
+    {
+        if (nextPixelsPerBar == oldPixelsPerBar && oldPixelsPerBar > minBarPx)
+            nextPixelsPerBar = oldPixelsPerBar - 1;
+        if (nextLaneHeight == oldLaneHeight && oldLaneHeight > minLanePx)
+            nextLaneHeight = oldLaneHeight - 1;
+    }
+
+    pixelsPerBar = nextPixelsPerBar;
+    laneHeight = nextLaneHeight;
+
+    fit();
+
+    const int maxViewX = std::max(0, getWidth() - view.getViewWidth());
+    const int maxViewY = std::max(0, getHeight() - view.getViewHeight());
+    const int newViewX = std::clamp(
+        static_cast<int>(std::llround(headerWidth + anchorBeat * pixelsPerBar / 4.0 - cursorX)),
+        0, maxViewX);
+    const int newViewY = std::clamp(
+        static_cast<int>(std::llround(rulerHeight + anchorLane * laneHeight - cursorY)),
+        0, maxViewY);
+    view.setViewPosition(newViewX, newViewY);
+
+    if (onZoomChanged)
+        onZoomChanged();
+    repaint();
+}
+
 void PlaylistComponent::zoomToFitHorizontal()
 {
     double startBeat = 0.0;

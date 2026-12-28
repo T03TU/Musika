@@ -60,6 +60,7 @@ public:
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void paintRuler(juce::Graphics&, int height) const;
     void repaintPlayhead(double prevBeat, double nextBeat, juce::Component* ruler = nullptr);
@@ -69,7 +70,7 @@ public:
     void finishNoteControl();
     void setNoteControl(NoteControl control) noexcept { noteControl = control; }
 
-    std::function<void()> onEdit, onFirstNote, onSelectionChanged;
+    std::function<void()> onEdit, onFirstNote, onSelectionChanged, onZoomChanged;
     std::function<void(const juce::String&)> onStatus;
     std::function<void(double)> onSeek;
     std::function<void(int pitch, float velocity)> onAuditionNote;
@@ -87,9 +88,10 @@ public:
     std::uint8_t activeColorGroup { 0 };
     engine::Tick snap { engine::ticksPerStep };
     int pixelsPerBeat { 115 };
+    int rowHeight { defaultRowHeight };
     static constexpr int keyWidth = 58;
     static constexpr int rows = 128;
-    static constexpr int rowHeight = 18;
+    static constexpr int defaultRowHeight = 18;
 
 private:
     enum class Gesture { none, move, resize, marquee, pan, paint, slice, scrub };

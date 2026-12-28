@@ -25,6 +25,7 @@ public:
     void mouseMove(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
     bool isInterestedInDragSource(const SourceDetails&) override;
@@ -58,6 +59,8 @@ public:
     int patternId { 1 };
     engine::Tick snap { engine::ticksPerBar };
     int pixelsPerBar { 108 };
+    int laneHeight { defaultLaneHeight };
+    static constexpr int defaultLaneHeight = 62;
     double playhead { -1.0 };
     double startMarkerBeat { 0.0 };
     bool stepMode { false };
@@ -66,6 +69,7 @@ public:
     std::optional<std::pair<engine::Tick, engine::Tick>> timeSelection;
 
     std::function<void()> onEdit;
+    std::function<void()> onZoomChanged;
     std::function<void(double)> onSeek;
     std::function<void(std::optional<std::pair<engine::Tick, engine::Tick>>)> onTimeSelectionChanged;
     std::function<void(const juce::File&, int, engine::Tick)> onImport;
@@ -95,7 +99,6 @@ private:
 
     static constexpr int headerWidth = 108;
     static constexpr int rulerHeight = 32;
-    static constexpr int laneHeight = 62;
     static constexpr float autoHeaderHeight = 18.0f;
 
     float xAt(double beat) const noexcept;
