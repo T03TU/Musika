@@ -3,6 +3,7 @@
 
 #include "HostedProcessor.h"
 #include <algorithm>
+#include <cstring>
 #include <thread>
 
 namespace musika::plugins
@@ -30,6 +31,43 @@ void sortAndClampEvents(EventT* data, std::size_t count, int frames) noexcept
         }
         data[j] = ev;
     }
+}
+
+std::uint64_t hashBytes(std::uint64_t h, const void* data, std::size_t len) noexcept
+{
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < len; ++i)
+    {
+        h ^= static_cast<std::uint64_t>(bytes[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::uint64_t kinetikAudioSetSignature(const kinetik::Patch& patch, double rate) noexcept
+{
+    std::uint64_t h = 14695981039346656037ULL;
+    const auto rateBits = static_cast<std::int64_t>(std::llround(rate * 100.0));
+    h = hashBytes(h, &rateBits, sizeof(rateBits));
+    for (int i = 0; i < kinetik::totalPads; ++i)
+    {
+        const auto& pad = patch.pads[static_cast<std::size_t>(i)];
+        const auto* variant = pad.activeVariant();
+        const unsigned char sep = static_cast<unsigned char>(i);
+        h = hashBytes(h, &sep, 1);
+        if (variant == nullptr)
+        {
+            const unsigned char emptyTag = 0;
+            h = hashBytes(h, &emptyTag, 1);
+            continue;
+        }
+        const auto& src = variant->sourcePath.isNotEmpty() ? variant->sourcePath : variant->builtinId;
+        const unsigned char kindTag = variant->sourcePath.isNotEmpty() ? 1 : 2;
+        h = hashBytes(h, &kindTag, 1);
+        const auto utf8 = src.toRawUTF8();
+        h = hashBytes(h, utf8, std::strlen(utf8));
+    }
+    return h == 0 ? 1ULL : h;
 }
 } // namespace
 
@@ -532,7 +570,9 @@ void HostedProcessor::reloadKinetikAudioSet(const kinetik::Patch& patch, double 
     if (!kinetikInstrument || !std::isfinite(rate) || rate <= 0.0)
         return;
     auto* rt = kinetikInstrument.get();
+    const auto sig = kinetikAudioSetSignature(patch, rate);
     const auto gen = rt->reloadGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    rt->requestedAudioSig.store(sig, std::memory_order_release);
     if (sync)
     {
         std::lock_guard<std::mutex> lock(rt->loaderMutex);
@@ -544,6 +584,7 @@ void HostedProcessor::reloadKinetikAudioSet(const kinetik::Patch& patch, double 
         rt->initialPatch = std::make_shared<const kinetik::Patch>(patch);
         auto audioSet = kinetik::SampleBankCache::instance().loadAudioSet(patch, rate);
         rt->synth.setAudioSet(std::move(audioSet));
+        rt->loadedAudioSig.store(sig, std::memory_order_release);
         return;
     }
 
@@ -555,12 +596,27 @@ void HostedProcessor::reloadKinetikAudioSet(const kinetik::Patch& patch, double 
         rt->asyncLoader.request_stop();
         rt->asyncLoader.join();
     }
-    rt->asyncLoader = std::jthread([rt, patchCopy, rate, gen](std::stop_token stop)
+    rt->asyncLoader = std::jthread([rt, patchCopy, rate, gen, sig](std::stop_token stop)
     {
         auto audioSet = kinetik::SampleBankCache::instance().loadAudioSet(*patchCopy, rate, stop);
         if (!stop.stop_requested() && rt->reloadGen.load(std::memory_order_acquire) == gen)
+        {
             rt->synth.setAudioSet(std::move(audioSet));
+            rt->loadedAudioSig.store(sig, std::memory_order_release);
+        }
     });
+}
+
+void HostedProcessor::syncKinetikAudioSet(const kinetik::Patch& patch, double rate, bool sync)
+{
+    if (!kinetikInstrument || !std::isfinite(rate) || rate <= 0.0)
+        return;
+    auto* rt = kinetikInstrument.get();
+    const auto sig = kinetikAudioSetSignature(patch, rate);
+    if (rt->requestedAudioSig.load(std::memory_order_acquire) == sig
+        && (!sync || rt->loadedAudioSig.load(std::memory_order_acquire) == sig))
+        return;
+    reloadKinetikAudioSet(patch, rate, sync);
 }
 
 void HostedProcessor::process(float* left, float* right, int frames, double rate, double bpm,

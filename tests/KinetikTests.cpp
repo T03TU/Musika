@@ -1104,3 +1104,85 @@ TEST_CASE("KinetikEditor UI, telemetry tiers, banner, variants, banks, and keybo
     CHECK(editor.keyPressed(juce::KeyPress('[')));
     CHECK(editor.activeBank() == 0);
 }
+
+TEST_CASE("KINETIK syncKinetikAudioSet, Channel Rack step mapping, and window deactivate flush", "[kinetik]")
+{
+    TempDirFixture fixture;
+    const auto customWav = fixture.writeWav("Kick_Custom.wav", 44100.0, 22050, 180.0, 2);
+
+    // 1. syncKinetikAudioSet skips reload on param tweaks & updates when sample source changes at same rate
+    auto defaultP = compile(factoryPatch(0));
+    engine::Project project;
+    addKinetikChannel(project, defaultP, true, kRate48);
+    auto& slot = project.channels[0].instrument;
+    REQUIRE(slot.runtime != nullptr);
+    const auto initialSet = slot.runtime->kinetikAudioSet();
+    REQUIRE(initialSet != nullptr);
+
+    // Tweaking gain/tune/filter must NOT reload or replace the audio set pointer
+    Patch tweaked = *defaultP;
+    tweaked.pads[0].gain = 0.6f;
+    tweaked.pads[0].tuneSemitones = 3.0f;
+    tweaked.bus.roomMix = 0.45f;
+    slot.runtime->syncKinetikAudioSet(tweaked, kRate48, true);
+    CHECK(slot.runtime->kinetikAudioSet().get() == initialSet.get());
+
+    // Changing pad 0 to an imported WAV at the SAME sample rate MUST reload the audio set
+    Patch imported = tweaked;
+    imported.isCustomPack = true;
+    imported.kitName = "Imported Test";
+    imported.pads[0].variants.clear();
+    SampleVariant v;
+    v.displayName = "Kick Custom";
+    v.sourcePath = customWav.getFullPathName();
+    v.inferredCategory = PadCategory::kick;
+    v.confidence = MatchConfidence::high;
+    imported.pads[0].variants.push_back(v);
+    imported.pads[0].selectedVariantIndex = 0;
+    imported.pads[0].isFallbackDefault = false;
+    auto importedPtr = compile(imported);
+    slot.kinetikPatch = importedPtr;
+    slot.runtime->prepare(kRate48); // same rate would previously no-op
+    slot.runtime->syncKinetikAudioSet(*importedPtr, kRate48, true);
+    const auto reloadedSet = slot.runtime->kinetikAudioSet();
+    REQUIRE(reloadedSet != nullptr);
+    CHECK(reloadedSet.get() != initialSet.get());
+    CHECK(reloadedSet->pads[0].get() != initialSet->pads[0].get());
+
+    // 2. Channel Rack step button (rackStepPitch=72) triggers Pad 0's imported sample via Sequencer
+    auto& row = project.patterns.front().data.getChannels()[0];
+    row.steps.fill(false);
+    row.notes.clear();
+    row.setRackStep(0, true);
+    engine::Sequencer seq;
+    seq.publish(project, project.patterns.front().id, {}, 1);
+    seq.togglePlay();
+
+    juce::AudioBuffer<float> mix(2, 2048);
+    mix.clear();
+    float* ptrs[2] { mix.getWritePointer(0), mix.getWritePointer(1) };
+    seq.render(ptrs, 2, 2048, kRate48, nullptr);
+    requireAllFinite(mix);
+    CHECK(stereoPeak(mix) > 0.05);
+
+    // Non-step Piano Roll note at C5 (72) must remain unmapped (silent)
+    row.steps.fill(false);
+    row.notes.clear();
+    row.notes.push_back({ engine::rackStepPitch, 0, engine::ticksPerStep * 2, 1.0f });
+    seq.stop();
+    seq.resetToStartOfProject();
+    seq.publish(project, project.patterns.front().id, {}, 2);
+    seq.togglePlay();
+    mix.clear();
+    seq.render(ptrs, 2, 2048, kRate48, nullptr);
+    requireAllFinite(mix);
+    CHECK(stereoPeak(mix) < 1e-4);
+
+    // 3. KinetikWindow::closeButtonPressed invokes onDeactivate after finishing gesture
+    auto ed = std::make_unique<ui::KinetikEditor>(importedPtr, kRate48);
+    ui::KinetikWindow win("KINETIK Test", std::move(ed));
+    bool deactivated = false;
+    win.onDeactivate = [&] { deactivated = true; };
+    win.closeButtonPressed();
+    CHECK(deactivated);
+}

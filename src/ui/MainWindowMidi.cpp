@@ -233,6 +233,7 @@ bool MainContentComponent::canPlayTypingKeys(juce::Component* focus) const
 {
     return focus != nullptr && (focus == this || isParentOf(focus)
                                || (hexionWindow && (focus == hexionWindow.get() || hexionWindow->isParentOf(focus)))
+                               || (octaformWindow && (focus == octaformWindow.get() || octaformWindow->isParentOf(focus)))
                                || (kinetikWindow && (focus == kinetikWindow.get() || kinetikWindow->isParentOf(focus))))
         && !isCurrentlyBlockedByAnotherModalComponent()
         && dynamic_cast<juce::TextEditor*>(focus) == nullptr

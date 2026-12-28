@@ -3264,6 +3264,8 @@ void KinetikWindow::closeButtonPressed()
 {
     editor().finishGesture();
     editor().releaseKeys();
+    if (onDeactivate)
+        onDeactivate();
     setVisible(false);
 }
 
@@ -3271,7 +3273,12 @@ void KinetikWindow::activeWindowStatusChanged()
 {
     PluginWindowFrame::activeWindowStatusChanged();
     if (!isActiveWindow() && getContentComponent() != nullptr)
+    {
+        editor().finishGesture();
         editor().releaseKeys();
+        if (onDeactivate)
+            onDeactivate();
+    }
 }
 
 bool KinetikWindow::keyPressed(const juce::KeyPress& key)

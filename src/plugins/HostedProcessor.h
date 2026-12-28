@@ -73,6 +73,7 @@ public:
     std::shared_ptr<const kinetik::PadAudioSet> kinetikAudioSet() const noexcept;
     void setKinetikAudioSet(std::shared_ptr<const kinetik::PadAudioSet> audioSet) noexcept;
     void reloadKinetikAudioSet(const kinetik::Patch& patch, double rate, bool sync);
+    void syncKinetikAudioSet(const kinetik::Patch& patch, double rate, bool sync = false);
     void process(float* left, float* right, int frames, double rate, double bpm, double beat,
                  bool playing, const engine::ProcessorSlot&, bool instrument = false, DetectorInput = {}) noexcept;
 
@@ -105,6 +106,8 @@ private:
         bool panic {};
         std::shared_ptr<const kinetik::Patch> initialPatch;
         std::atomic<std::uint64_t> reloadGen { 0 };
+        std::atomic<std::uint64_t> requestedAudioSig { 0 };
+        std::atomic<std::uint64_t> loadedAudioSig { 0 };
         std::mutex loaderMutex;
         std::jthread asyncLoader;
     };
