@@ -112,6 +112,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 
     setLookAndFeel(&theme);
     loadWorkspaceSettings();
+    refreshLoopControls();
     applyMidiScale();
     applyWorkspaceTheme();
     pluginWindowHost.setWorkspaceBoundsProvider([this] { return pluginWorkspaceScreenBounds(); });
@@ -285,6 +286,31 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         sequencer().setSongMode(!sequencer().isSongMode());
         updateTransport();
     };
+    loopButton.onClick = [this]
+    {
+        const bool next = !sequencer().isLoopEnabled();
+        sequencer().setLoopEnabled(next);
+        playlist.loopEnabled = next;
+        playlist.repaint();
+        refreshLoopControls();
+        saveWorkspaceSettings();
+        setStatus(next ? "Loop enabled." : "Loop disabled.");
+    };
+    autoScrollButton.onClick = [this]
+    {
+        if (autoScrollMode == AutoScrollMode::off)
+            autoScrollMode = (lastActiveAutoScrollMode == AutoScrollMode::off)
+                ? AutoScrollMode::page : lastActiveAutoScrollMode;
+        else
+            autoScrollMode = AutoScrollMode::off;
+        refreshLoopControls();
+        saveWorkspaceSettings();
+        setStatus(autoScrollMode == AutoScrollMode::off ? "Auto-scroll disabled."
+                  : autoScrollMode == AutoScrollMode::continuous ? "Auto-scroll: Continuous follow."
+                  : "Auto-scroll: Page turn.");
+    };
+    autoScrollRightClick.onPopup = [this] { showAutoScrollMenu(); };
+    autoScrollButton.addMouseListener(&autoScrollRightClick, false);
     metronomeButton.onClick = [this] { toggleMetronome(); };
     metronomeRightClick.onPopup = [this] { showMetronomeMenu(); };
     metronomeButton.addMouseListener(&metronomeRightClick, false);
@@ -901,6 +927,22 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
         sequencer().seek(beat, true);
         updateTransport();
     };
+    playlist.onTimeSelectionChanged = [this](std::optional<std::pair<Tick, Tick>> sel)
+    {
+        syncSequencerLoopRange();
+        if (sel.has_value() && sel->second > sel->first)
+        {
+            const int startBar = static_cast<int>(std::floor(toBeats(sel->first) / 4.0)) + 1;
+            const int endBar = static_cast<int>(std::ceil(toBeats(sel->second) / 4.0)) + 1;
+            setStatus("Loop range set: Bar " + juce::String(startBar)
+                      + " " + juce::String::charToString(0x2013) + " Bar "
+                      + juce::String(endBar) + " (Ctrl+D to clear).");
+        }
+        else
+        {
+            setStatus("Loop range cleared.");
+        }
+    };
     rack.onSeek = [this](double beat)
     {
         finishRecording();
@@ -1012,6 +1054,7 @@ MainContentComponent::~MainContentComponent()
     stopTimer();
     metronomeButton.removeMouseListener(&metronomeRightClick);
     precountButton.removeMouseListener(&precountRightClick);
+    autoScrollButton.removeMouseListener(&autoScrollRightClick);
     bpm.removeMouseListener(&bpmRightClick);
     gain.removeMouseListener(&gainRightClick);
     pan.removeMouseListener(&panRightClick);
@@ -1719,6 +1762,8 @@ void MainContentComponent::updateTransport()
     transportCache.startMarkerBeat = startBeat;
     transportCache.initialized = true;
 
+    applyAutoScroll(playing, song, precounting, beat);
+
     const bool startChanged = std::abs(prevStart - startBeat) > 1.0e-6;
     if (rackView.isShowing() && std::abs(prevRack - rack.playhead) > 1.0e-6)
         rack.repaintPlayhead(prevRack, rack.playhead);
@@ -1745,6 +1790,102 @@ void MainContentComponent::applyMetronomeSettings(bool save)
     refreshMetronomeControls();
     if (save)
         saveWorkspaceSettings();
+}
+
+void MainContentComponent::syncSequencerLoopRange()
+{
+    const auto sel = playlist.getTimeSelection();
+    if (sel.has_value() && sel->second > sel->first)
+        sequencer().setLoopRange(toBeats(sel->first), toBeats(sel->second));
+    else
+        sequencer().clearLoopRange();
+}
+
+void MainContentComponent::applyAutoScroll(bool playing, bool song, bool precounting, double beat)
+{
+    if (!playing || precounting || autoScrollMode == AutoScrollMode::off || beat < 0.0 || !std::isfinite(beat))
+        return;
+
+    if (song && playlistView.isShowing() && !playlist.isInteracting())
+    {
+        AutoScrollMetrics m;
+        m.viewX = playlistView.getViewPositionX();
+        m.viewWidth = playlistView.getViewWidth();
+        m.contentWidth = playlist.getWidth();
+        m.fixedHeaderWidth = 108;
+        m.playheadX = 108 + juce::roundToInt(beat * static_cast<double>(playlist.pixelsPerBar) / 4.0);
+        if (const auto nextX = computeAutoScrollX(autoScrollMode, m))
+            playlistView.setViewPosition(*nextX, playlistView.getViewPositionY());
+    }
+
+    if (!song && pianoView.isShowing() && !piano.isEditing())
+    {
+        AutoScrollMetrics m;
+        m.viewX = pianoView.getViewPositionX();
+        m.viewWidth = pianoView.getViewWidth();
+        m.contentWidth = piano.getWidth();
+        m.fixedHeaderWidth = PianoRollComponent::keyWidth;
+        m.playheadX = PianoRollComponent::keyWidth
+            + juce::roundToInt(static_cast<double>(toTicks(beat)) * static_cast<double>(piano.pixelsPerBeat)
+                               / static_cast<double>(ticksPerBeat));
+        if (const auto nextX = computeAutoScrollX(autoScrollMode, m))
+            pianoView.setViewPosition(*nextX, pianoView.getViewPositionY());
+    }
+
+    if (!song && rackView.isShowing() && !rack.isEditingMix())
+    {
+        const int stepCount = std::max(1, workingPattern.stepCount());
+        const double stepWidth = static_cast<double>(std::max(1, rack.getWidth() - 348 - 16))
+            / static_cast<double>(stepCount);
+        AutoScrollMetrics m;
+        m.viewX = rackView.getViewPositionX();
+        m.viewWidth = rackView.getViewWidth();
+        m.contentWidth = rack.getWidth();
+        m.fixedHeaderWidth = 348;
+        m.playheadX = 348 + juce::roundToInt(beat * 4.0 * stepWidth);
+        if (const auto nextX = computeAutoScrollX(autoScrollMode, m))
+            rackView.setViewPosition(*nextX, rackView.getViewPositionY());
+    }
+}
+
+void MainContentComponent::showAutoScrollMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Off", true, autoScrollMode == AutoScrollMode::off);
+    menu.addItem(2, "Page turn", true, autoScrollMode == AutoScrollMode::page);
+    menu.addItem(3, "Continuous follow", true, autoScrollMode == AutoScrollMode::continuous);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&autoScrollButton),
+        [safe = SafePointer(this)](int choice)
+        {
+            if (!safe || choice == 0)
+                return;
+            if (choice == 1)
+                safe->autoScrollMode = AutoScrollMode::off;
+            else if (choice == 2)
+                safe->autoScrollMode = safe->lastActiveAutoScrollMode = AutoScrollMode::page;
+            else if (choice == 3)
+                safe->autoScrollMode = safe->lastActiveAutoScrollMode = AutoScrollMode::continuous;
+            safe->refreshLoopControls();
+            safe->saveWorkspaceSettings();
+        });
+}
+
+void MainContentComponent::refreshLoopControls()
+{
+    const bool loopOn = sequencer().isLoopEnabled();
+    playlist.loopEnabled = loopOn;
+    loopButton.setToggleState(loopOn, juce::dontSendNotification);
+    loopButton.setTooltip(loopOn
+        ? "Loop playback (Enabled). Ctrl+drag the Playlist ruler to set a loop range."
+        : "Loop playback (Disabled). Click to enable looping.");
+
+    const bool scrollOn = autoScrollMode != AutoScrollMode::off;
+    autoScrollButton.setToggleState(scrollOn, juce::dontSendNotification);
+    const juce::String modeLabel = autoScrollMode == AutoScrollMode::page ? "Page turn"
+        : autoScrollMode == AutoScrollMode::continuous ? "Continuous follow"
+        : "Off";
+    autoScrollButton.setTooltip("Auto-scroll: " + modeLabel
+        + ". Left-click to toggle, right-click to choose mode.");
 }
 
 void MainContentComponent::refreshMetronomeControls()
@@ -2724,6 +2865,17 @@ bool MainContentComponent::keyPressed(const juce::KeyPress& key)
                 piano.clearSelection();
                 return true;
             }
+            if (playlist.getTimeSelection().has_value())
+            {
+                playlist.clearTimeSelection();
+                return true;
+            }
+            if (activePane == Pane::playlist && !playlist.getSelectedClips().empty())
+            {
+                playlist.clearSelection();
+                playlist.repaint();
+                return true;
+            }
             return inPiano;
         case Shortcut::deleteSelection:
             if (inPiano) piano.deleteSelected();
@@ -2850,6 +3002,8 @@ void MainContentComponent::replaceProject(engine::Project next, const juce::File
     history.reset(project);
     lastSyncedHistoryRev = history.currentRevision();
     playlist.clearSelection();
+    playlist.clearTimeSelection();
+    sequencer().clearLoopRange();
     refreshProject(0, 0);
     rackView.setViewPosition(0, 0);
     playlistView.setViewPosition(0, 0);

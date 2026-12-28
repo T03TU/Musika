@@ -33,6 +33,7 @@
 #include "WorkspaceTheme.h"
 #include "WorkspaceIconButton.h"
 #include "WorkspaceShortcuts.h"
+#include "TimelineAutoScroller.h"
 #include "StepEntry.h"
 #include "TypingPiano.h"
 #include "PatternRecording.h"
@@ -71,6 +72,10 @@ private:
     void stopAudioRecordingSession();
     void updateTransport();
     void updateOutputVolume();
+    void syncSequencerLoopRange();
+    void applyAutoScroll(bool playing, bool song, bool precounting, double beat);
+    void showAutoScrollMenu();
+    void refreshLoopControls();
     void toggleMetronome();
     void togglePrecount();
     void showMetronomeMenu();
@@ -296,8 +301,10 @@ private:
     juce::TextButton fileButton { "File" };
     WorkspaceIconButton playButton { "Play", WorkspaceIconButton::Icon::play },
                         stopButton { "Stop", WorkspaceIconButton::Icon::stop },
+                        loopButton { "Loop", WorkspaceIconButton::Icon::loop },
                         recordAudio { "Record audio", WorkspaceIconButton::Icon::record },
                         modeButton { "Pattern mode", WorkspaceIconButton::Icon::patternMode },
+                        autoScrollButton { "Auto-scroll", WorkspaceIconButton::Icon::autoScroll },
                         metronomeButton { "Metronome", WorkspaceIconButton::Icon::metronome },
                         precountButton { "Recording precount", WorkspaceIconButton::Icon::precount },
                         tapTempoButton { "Tempo Tapper", WorkspaceIconButton::Icon::tapTempo },
@@ -422,6 +429,8 @@ private:
     std::jthread samplerCacheWorker;
     std::uint64_t samplerCacheGeneration {};
     engine::MetronomeSettings metronomeSettings;
+    AutoScrollMode autoScrollMode { AutoScrollMode::page };
+    AutoScrollMode lastActiveAutoScrollMode { AutoScrollMode::page };
     std::unique_ptr<TempoTapperWindow> tempoTapperWindow;
     struct RightClickListener final : public juce::MouseListener
     {
@@ -433,7 +442,7 @@ private:
         }
     };
     RightClickListener metronomeRightClick, precountRightClick, bpmRightClick,
-                       gainRightClick, panRightClick, muteRightClick;
+                       gainRightClick, panRightClick, muteRightClick, autoScrollRightClick;
 };
 
 class MainWindow : public juce::DocumentWindow

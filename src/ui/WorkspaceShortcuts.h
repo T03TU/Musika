@@ -33,7 +33,7 @@ inline const std::array<ShortcutDefinition, static_cast<std::size_t>(Shortcut::c
     { "Redo", "redo", juce::KeyPress('Y', juce::ModifierKeys::commandModifier, 0) },
     { "Redo (alternate)", "redoAlternate", juce::KeyPress('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0) },
     { "Select all notes", "selectNotes", juce::KeyPress('A', juce::ModifierKeys::commandModifier, 0) },
-    { "Deselect notes", "deselectNotes", juce::KeyPress('D', juce::ModifierKeys::commandModifier, 0) },
+    { "Deselect / Clear loop", "deselectNotes", juce::KeyPress('D', juce::ModifierKeys::commandModifier, 0) },
     { "Delete selection", "deleteSelection", juce::KeyPress(juce::KeyPress::deleteKey) },
     { "Duplicate notes", "duplicateNotes", juce::KeyPress('B', juce::ModifierKeys::commandModifier, 0) },
     { "Split note in half", "splitNotes", juce::KeyPress('S') },
