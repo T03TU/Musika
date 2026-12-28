@@ -2,6 +2,7 @@
 // Copyright (C) 2026 MusikaAudio
 
 #include "ui/PlaylistComponent.h"
+#include "ui/TimelineAutoScroller.h"
 #include "ui/ViewportLayout.h"
 #include <catch2/catch_test_macros.hpp>
 
@@ -199,4 +200,116 @@ TEST_CASE("Playlist Ctrl+Drag selects multiple clips, moves them together, and d
     CHECK(playlist.getSelectedClips().empty());
 
     view.setViewedComponent(nullptr, false);
+}
+
+TEST_CASE("Playlist Ctrl+Drag on ruler sets normalized timeSelection and fires notifications")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    engine::Project project;
+    juce::Viewport view;
+    ui::PlaylistComponent playlist(project, view);
+    view.setSize(900, 320);
+    view.setViewedComponent(&playlist, false);
+    playlist.fit();
+
+    std::vector<std::optional<std::pair<engine::Tick, engine::Tick>>> notifications;
+    playlist.onTimeSelectionChanged = [&](std::optional<std::pair<engine::Tick, engine::Tick>> sel)
+    {
+        notifications.push_back(sel);
+    };
+
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto makeEvent = [&](juce::Point<float> pos, juce::Point<float> down, int mods, bool dragging)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, pos, juce::ModifierKeys(mods), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                &playlist, &playlist, now, down, now, 1, dragging);
+    };
+    const int left = juce::ModifierKeys::leftButtonModifier;
+    const int ctrlLeft = left | juce::ModifierKeys::ctrlModifier;
+
+    // Right-to-left Ctrl+Drag on the ruler (bar 4 -> bar 1) normalizes to [1 bar, 4 bars]
+    const float barW = static_cast<float>(playlist.pixelsPerBar);
+    const juce::Point<float> start(108.0f + 4.0f * barW, 16.0f);
+    const juce::Point<float> end(108.0f + 1.0f * barW, 16.0f);
+    playlist.mouseDown(makeEvent(start, start, ctrlLeft, false));
+    playlist.mouseDrag(makeEvent(end, start, ctrlLeft, true));
+    playlist.mouseUp(makeEvent(end, start, juce::ModifierKeys::ctrlModifier, true));
+
+    const auto expected = std::make_pair(1 * engine::ticksPerBar, 4 * engine::ticksPerBar);
+    REQUIRE(playlist.getTimeSelection() == std::optional<std::pair<engine::Tick, engine::Tick>> { expected });
+    REQUIRE_FALSE(notifications.empty());
+    CHECK(notifications.back() == std::optional<std::pair<engine::Tick, engine::Tick>> { expected });
+
+    const std::size_t countBeforeClear = notifications.size();
+    playlist.clearTimeSelection();
+    CHECK_FALSE(playlist.getTimeSelection().has_value());
+    REQUIRE(notifications.size() == countBeforeClear + 1);
+    CHECK_FALSE(notifications.back().has_value());
+
+    // Clearing again when already empty does not fire a duplicate notification
+    playlist.clearTimeSelection();
+    CHECK(notifications.size() == countBeforeClear + 1);
+
+    view.setViewedComponent(nullptr, false);
+}
+
+TEST_CASE("TimelineAutoScroller handles off, page-turn, and continuous follow modes")
+{
+    ui::AutoScrollMetrics m;
+    m.viewX = 100;
+    m.viewWidth = 508;       // laneWidth = 400
+    m.contentWidth = 1508;   // maxViewX = 1000
+    m.fixedHeaderWidth = 108;
+    m.leadInPx = 16;
+    m.rightMarginPx = 24;
+    m.continuousAnchor = 0.35f;
+
+    // Off mode is always a no-op
+    m.playheadX = m.fixedHeaderWidth + 600;
+    CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::off, m).has_value());
+
+    // Narrow viewport and non-scrollable content are no-ops
+    {
+        auto narrow = m;
+        narrow.viewWidth = narrow.fixedHeaderWidth + 8;
+        CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::page, narrow).has_value());
+        CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, narrow).has_value());
+
+        auto fits = m;
+        fits.contentWidth = fits.viewWidth;
+        CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::page, fits).has_value());
+        CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, fits).has_value());
+    }
+
+    // Page-turn: inside visible viewport [100, 476) is a no-op
+    m.playheadX = m.fixedHeaderWidth + 250;
+    CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::page, m).has_value());
+
+    // Page-turn: exiting right (playheadInLane == 476 >= visibleRight) turns page with lead-in
+    m.playheadX = m.fixedHeaderWidth + 476;
+    CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::page, m) == std::optional<int> { 460 });
+
+    // Page-turn: loop wrap jump-left (playheadInLane == 10 < visibleLeft == 100) clamps to 0
+    m.playheadX = m.fixedHeaderWidth + 10;
+    CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::page, m) == std::optional<int> { 0 });
+
+    // Page-turn: right-edge clamps to maxViewX (1000)
+    m.playheadX = m.fixedHeaderWidth + 1200;
+    CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::page, m) == std::optional<int> { 1000 });
+
+    // Continuous: 35% anchor on laneWidth 400 = 140 px
+    m.playheadX = m.fixedHeaderWidth + 500;
+    CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, m) == std::optional<int> { 360 });
+
+    // Continuous: already aligned at anchor -> no-op
+    m.viewX = 360;
+    CHECK_FALSE(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, m).has_value());
+
+    // Continuous: left clamp to 0 and right clamp to maxViewX
+    m.playheadX = m.fixedHeaderWidth + 50;
+    CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, m) == std::optional<int> { 0 });
+
+    m.playheadX = m.fixedHeaderWidth + 1300;
+    CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, m) == std::optional<int> { 1000 });
 }

@@ -3,6 +3,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
 #include "engine/Sequencer.h"
 
 using namespace musika::engine;
@@ -88,6 +89,7 @@ TEST_CASE("Song mode layers pattern instances, uses mixer routing and stops afte
     Sequencer sequencer;
     sequencer.publish(project, 1);
     sequencer.setSongMode(true);
+    sequencer.setLoopEnabled(false);
     sequencer.togglePlay();
 
     const auto output = render(sequencer, 402);
@@ -310,4 +312,216 @@ TEST_CASE("Sequencer preserves user start point across stop and resets on resetT
     sequencer.resetToStartOfProject();
     CHECK(sequencer.position() == Approx(0.0));
     CHECK(sequencer.startPosition(true) == Approx(0.0));
+}
+
+TEST_CASE("Song mode loops back to 0 when looper is enabled")
+{
+    auto project = oneShot();
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+    project.clips = { { 1, 0, 0, 1 } }; // 1 bar = 4 beats = 200 frames at 120 bpm, 100 Hz
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(true);
+    REQUIRE(sequencer.isLoopEnabled());
+    sequencer.togglePlay();
+
+    const auto first = render(sequencer, 150);
+    CHECK(first.getSample(0, 0) == Approx(0.25f));
+    CHECK(first.getMagnitude(0, 1, 149) == 0.0f);
+
+    const auto second = render(sequencer, 100); // straddles beat 4.0 at offset 50
+    CHECK(second.getMagnitude(0, 0, 50) == 0.0f);
+    CHECK(second.getSample(0, 50) == Approx(0.25f));
+    CHECK(second.getMagnitude(0, 51, 49) == 0.0f);
+    CHECK(sequencer.isPlaying());
+    CHECK(sequencer.position() == Approx(1.0));
+}
+
+TEST_CASE("Song mode loops within specified ruler range")
+{
+    auto project = oneShot();
+    project.addChannel("LoopPulse", {}, project.channels.front().sample);
+    project.channels[0].destination = 0;
+    project.channels[0].mix = { 1.0f, -1.0f, false };
+    project.channels[1].destination = 1;
+    project.channels[1].mix = { 1.0f, 1.0f, false };
+
+    // Pattern 1 fires bus 0 (placed at bars 0 and 2, outside [4, 8))
+    project.patterns[0].data.getChannels()[0].steps[0] = true;
+
+    // Pattern 2 fires bus 1 (placed at bar 1, inside [4, 8))
+    NamedPattern p2 { 2, Pattern("Bar 2") };
+    p2.data.addChannel("Pulse");
+    p2.data.addChannel("LoopPulse");
+    p2.data.getChannels()[1].steps[0] = true;
+    project.patterns.push_back(std::move(p2));
+
+    project.clips = {
+        { 1, 0, 0, 1 },
+        { 2, 0, ticksPerBar, 2 },
+        { 3, 0, 2 * ticksPerBar, 1 }
+    };
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(true);
+    sequencer.setLoopRange(4.0, 8.0);
+    REQUIRE(sequencer.getLoopRange() == std::optional<std::pair<double, double>> { { 4.0, 8.0 } });
+
+    sequencer.seek(4.0, true);
+    sequencer.togglePlay();
+
+    const auto first = render(sequencer, 150);  // beats [4.0, 7.0)
+    const auto second = render(sequencer, 100); // beats [7.0, 8.0) -> wraps -> [4.0, 5.0)
+    const auto third = render(sequencer, 200);  // beats [5.0, 8.0) -> wraps -> [4.0, 5.0)
+
+    // Clips outside [4, 8) never trigger
+    CHECK(first.getMagnitude(0, 0, 150) == 0.0f);
+    CHECK(second.getMagnitude(0, 0, 100) == 0.0f);
+    CHECK(third.getMagnitude(0, 0, 200) == 0.0f);
+
+    // Clip inside [4, 8) fires at start, wraps 8->4 at offset 50 of second block, and again at offset 150 of third block
+    CHECK(first.getSample(1, 0) == Approx(0.25f));
+    CHECK(first.getMagnitude(1, 1, 149) == 0.0f);
+    CHECK(second.getMagnitude(1, 0, 50) == 0.0f);
+    CHECK(second.getSample(1, 50) == Approx(0.25f));
+    CHECK(second.getMagnitude(1, 51, 49) == 0.0f);
+    CHECK(third.getMagnitude(1, 0, 150) == 0.0f);
+    CHECK(third.getSample(1, 150) == Approx(0.25f));
+    CHECK(third.getMagnitude(1, 151, 49) == 0.0f);
+    CHECK(sequencer.isPlaying());
+    CHECK(sequencer.position() == Approx(5.0));
+}
+
+TEST_CASE("Song mode jumps to loopStart when starting past loopEnd with active range and preserves parking without range")
+{
+    auto project = oneShot();
+    auto& row = project.patterns.front().data.getChannels().front();
+    row.steps[4] = true; // beat 1.0
+    project.clips = { { 1, 0, 0, 1 } }; // songEnd = 4.0
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(true);
+
+    // Without a loop range: starting past songEnd parks cleanly
+    sequencer.seek(6.25, true);
+    sequencer.togglePlay();
+    const auto parked = render(sequencer, 25);
+    CHECK(parked.getMagnitude(0, 0, 25) == 0.0f);
+    CHECK_FALSE(sequencer.isPlaying());
+    CHECK(sequencer.position() == Approx(6.25));
+
+    // With an active loop range [1.0, 3.0): starting past loopEnd jumps immediately to loopStart
+    sequencer.setLoopRange(1.0, 3.0);
+    sequencer.seek(6.25, true);
+    sequencer.togglePlay();
+    const auto jumped = render(sequencer, 50); // 1 beat from loopStart (1.0 -> 2.0)
+    CHECK(jumped.getSample(0, 0) == Approx(0.25f));
+    CHECK(jumped.getMagnitude(0, 1, 49) == 0.0f);
+    CHECK(sequencer.isPlaying());
+    CHECK(sequencer.position() == Approx(2.0));
+}
+
+TEST_CASE("Pattern mode respects loop range clamped to patternEnd and clears cleanly")
+{
+    auto project = oneShot();
+    auto& pattern = project.patterns.front().data;
+    REQUIRE(pattern.setBars(2)); // 8 beats = 400 frames
+    auto& row = pattern.getChannels().front();
+    row.steps[0] = true;  // beat 0.0 (before loopStart)
+    row.steps[8] = true;  // beat 2.0 (at loopStart)
+    row.steps[16] = true; // beat 4.0 (inside range)
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(false);
+    sequencer.setLoopRange(2.0, 12.0); // clamped to [2.0, 8.0)
+
+    sequencer.seek(0.0, false);
+    sequencer.togglePlay();
+
+    // First pass plays 0..8 (400 frames), then wraps to beat 2.0 (skipping beat 0.0)
+    const auto pass1AndWrap = render(sequencer, 550);
+    CHECK(pass1AndWrap.getSample(0, 0) == Approx(0.25f));   // beat 0.0 (initial pass)
+    CHECK(pass1AndWrap.getSample(0, 100) == Approx(0.25f)); // beat 2.0
+    CHECK(pass1AndWrap.getSample(0, 200) == Approx(0.25f)); // beat 4.0
+    CHECK(pass1AndWrap.getMagnitude(0, 201, 199) == 0.0f);
+    CHECK(pass1AndWrap.getSample(0, 400) == Approx(0.25f)); // wrapped 8.0 -> 2.0 (step 8, NOT step 0)
+    CHECK(pass1AndWrap.getSample(0, 500) == Approx(0.25f)); // beat 4.0 on second pass
+    CHECK(sequencer.position() == Approx(5.0));
+
+    // Clearing restores full [0.0, 8.0) pattern loop
+    sequencer.clearLoopRange();
+    CHECK_FALSE(sequencer.getLoopRange().has_value());
+    sequencer.seek(0.0, false);
+    const auto fullLoop = render(sequencer, 401);
+    CHECK(fullLoop.getSample(0, 0) == Approx(0.25f));   // beat 0.0
+    CHECK(fullLoop.getSample(0, 100) == Approx(0.25f)); // beat 2.0
+    CHECK(fullLoop.getSample(0, 200) == Approx(0.25f)); // beat 4.0
+    CHECK(fullLoop.getSample(0, 400) == Approx(0.25f)); // wrapped 8.0 -> 0.0
+}
+
+TEST_CASE("Loop range is ignored in offline render mode")
+{
+    auto project = oneShot();
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+    project.clips = { { 1, 0, 0, 1 }, { 2, 0, ticksPerBar, 1 } }; // songEnd = 8.0 (400 frames)
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(true);
+    sequencer.setLoopEnabled(true);
+    sequencer.setLoopRange(0.0, 4.0);
+    sequencer.setRenderMode(true);
+    sequencer.togglePlay();
+
+    const auto offline = render(sequencer, 450);
+    CHECK(offline.getSample(0, 0) == Approx(0.25f));
+    CHECK(offline.getMagnitude(0, 1, 199) == 0.0f);
+    CHECK(offline.getSample(0, 200) == Approx(0.25f)); // beat 4.0 played (loop range ignored)
+    CHECK(offline.getMagnitude(0, 201, 249) == 0.0f);  // stopped at songEnd (full loop ignored)
+    CHECK_FALSE(sequencer.isPlaying());
+    CHECK(sequencer.position() == Approx(0.0));
+    sequencer.setRenderMode(false);
+}
+
+TEST_CASE("Invalid loop ranges clear cleanly without crashing")
+{
+    auto project = oneShot();
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+    project.clips = { { 1, 0, 0, 1 } };
+
+    Sequencer sequencer;
+    sequencer.publish(project, 1);
+    sequencer.setSongMode(true);
+
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const std::pair<double, double> invalidRanges[] = {
+        { 4.0, 4.0 },
+        { 6.0, 2.0 },
+        { -1.0, 4.0 },
+        { -4.0, -1.0 },
+        { qnan, 4.0 },
+        { 2.0, qnan },
+        { inf, 8.0 },
+        { 2.0, inf },
+        { -inf, 4.0 }
+    };
+
+    for (const auto& [start, end] : invalidRanges)
+    {
+        sequencer.setLoopRange(1.0, 3.0);
+        REQUIRE(sequencer.getLoopRange().has_value());
+        sequencer.setLoopRange(start, end);
+        CHECK_FALSE(sequencer.getLoopRange().has_value());
+    }
+
+    sequencer.togglePlay();
+    const auto audio = render(sequencer, 250);
+    CHECK(audio.getSample(0, 0) == Approx(0.25f));
+    CHECK(audio.getSample(0, 200) == Approx(0.25f));
+    CHECK(sequencer.isPlaying());
 }
