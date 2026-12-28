@@ -70,16 +70,16 @@ To guarantee that pattern notes, audio clips, and automation ramps never straddl
 
 1. **Sub-block clamp**: Inside `Sequencer::render()`, each sub-block frame count is clamped to `ceil((loop.end - beat - epsilon) / step)` so the sub-block ends right at `loop.end`.
 2. **Pre-gather wrap**: When `beat + epsilon >= loop.end` (or `loop.ranged && beat >= loop.end` on entry), the wrap executes **before** gathering `patternClips`, `audioClips`, and `automationClips` for the next sub-block.
-3. **Overshoot & cursor reset**:
-   - `overshoot = (beat < loop.end + 1.0) ? max(0.0, beat - loop.end) : 0.0`
-   - `span = max(epsilon, loop.end - loop.start)`
-   - `beat = loop.start + fmod(overshoot, span)`
-   - `beatRemainder = 0.0` and `previousFrameBeat = beat - 2.0 * epsilon`
-4. **Mode-specific cleanup**:
+3. **Exact `loop.start` reset & cursor reset**:
+   - `beat = loop.start` (zero overshoot carry — every iteration starts at the exact beginning of the loop)
+   - `beatRemainder = 0.0` and `previousFrameBeat = loop.start - 2.0 * epsilon`
+   - When a wrap occurs inside Song mode's inner frame loop (`frame > 0`), the loop truncates `count = frame` and breaks out cleanly so the next sub-block begins at exact `loop.start` with fresh MIDI panic, pattern, audio, and automation cursors (preventing stale cursors from skipping the first note at `loop.start`).
+4. **Proactive disk-stream prefetch**: During Song-mode playback with looping active, `Sequencer::render()` prefetches audio clips overlapping `[loop.start, loop.start + lookaheadBeats]` (`lookaheadBeats = max(1.0, bpm / 30.0)`, `~2 s`) whenever `beat + lookaheadBeats >= loop.end`, using lock-free atomic `StreamSource::prefetch()` so streamed clips at `loop.start` never drop opening frames on wrap.
+5. **Mode-specific cleanup**:
    - **Pattern mode**: Repositions `eventIndex` via `after(*events, previousFrameBeat + epsilon)`. During live MIDI overdub (`take != 0`), increments `recordingLoopOffset += (loop.end - loop.start)` so multi-pass takes stay chronologically aligned.
    - **Song mode**: Sets `clipMix->staticAutomationValid = false`, resets `clipMix->clipFilterCount = 0`, and emits clean note-off / `panicMidi = true` so hosted VST3 and MIDI voices do not hang across the jump.
-5. **Metronome phase resync**: Recomputes `metroLastBeatIndex` around the wrapped `beat` using `metroBeatStep` and `syncPhaseOffset` so clicks land cleanly on the beat after wrapping.
-6. **Auto-stop guard**: Song-mode auto-stop only fires when `!loop.active`.
+6. **Metronome phase resync**: Recomputes `metroLastBeatIndex` around the wrapped `beat` using `metroBeatStep` and `syncPhaseOffset` so clicks land cleanly on the beat after wrapping.
+7. **Auto-stop guard**: Song-mode auto-stop only fires when `!loop.active`.
 
 ## Playlist Ruler Selection & Shortcuts
 
@@ -87,6 +87,8 @@ To guarantee that pattern notes, audio clips, and automation ramps never straddl
   - Hold **Alt** while dragging to bypass grid snap for arbitrary tick precision (clamped to `[0, timelineLimit - 1]`).
   - Moving the pointer within `20 px` of the left (`max(viewX, headerWidth) + 20`) or right (`viewX + viewWidth - 20`) viewport edge gently auto-scrolls the Playlist horizontally during the drag.
   - `PlaylistComponent::onTimeSelectionChanged` fires whenever the selection changes (including clearing to `std::nullopt`) and on `mouseUp` when finishing a ruler drag, updating `Sequencer` via `MainContentComponent::syncSequencerLoopRange()`.
+  - When a valid range is selected, the playback **start marker** and seek position move automatically to `loopStart` (in Song mode, or in Pattern mode when `loopStart < patternEnd`, preserving the active mode) so playback starts directly from the beginning of the selected section. Clearing the range leaves the start marker untouched.
+- **Cursor-anchored Ctrl+Scroll zooming**: In both the **Playlist** (`pixelsPerBar` `24–420`, `laneHeight` `28–140`) and **Piano Roll** (`pixelsPerBeat` `28–420`, `rowHeight` `10–42`), `Ctrl + Scroll Up/Down` zooms horizontally and vertically together while keeping the exact beat/tick and lane/row under the pointer pinned. Normal scroll without `Ctrl` scrolls normally.
 - **Visual feedback**: The ruler and lane highlight draw crisp vertical edge lines and bottom inward bracket ticks at `selX0` and `selX1`, and dim subtly (alpha multiplier `0.45f`) when `loopEnabled` is turned off.
 - **Clearing the loop range**:
   - **Ctrl + D** (following the precedence below),
@@ -150,7 +152,7 @@ inline std::optional<int> computeAutoScrollX(
 
 ### Transport Controls & Persistence
 
-Both buttons sit in the **Transport** ribbon section (`width: 298 min / 330 pref`, `36 px` icon buttons scaled by `RibbonDensity`):
+Both buttons sit in the **Transport** ribbon section (`width: 298 min / 330 pref`, left-to-right button order: **Play**, **Stop**, **Loop**, **Record**, **Pattern/Song**, **Auto-scroll**, with the **Output volume** knob pinned on the far right):
 
 - **Loop** (`loopButton`, `Icon::loop`): Left-click toggles `loopEnabled`, updates `Sequencer`, syncs `playlist.loopEnabled`, repaints the Playlist highlight, and saves `workspace.xml`.
 - **Auto-scroll** (`autoScrollButton`, `Icon::autoScroll`):

@@ -52,7 +52,7 @@ The top ribbon organizes transport, pattern, input, project, monitor, editor, an
 | --- | --- | --- | --- | --- | --- |
 | `project` | `Project` | `0` (Top) | `0` | `120 / 165`, flexible | **File** menu, project title |
 | `pattern` | `Pattern` | `0` (Top) | `1` | `290 / 396`, fixed | **Pattern** picker, **New**, **Duplicate**, **Rename**, **Bars** |
-| `transport` | `Transport` | `0` (Top) | `2` | `298 / 330`, fixed | **Play**, **Stop**, **Record audio**, **Loop** (`loopButton`), **Auto-scroll** (`autoScrollButton`), **Output volume**, **Pattern/Song** mode |
+| `transport` | `Transport` | `0` (Top) | `2` | `298 / 330`, fixed | Left-to-right: **Play**, **Stop**, **Loop** (`loopButton`), **Record audio**, **Pattern/Song** mode, **Auto-scroll** (`autoScrollButton`); far right: **Output volume** knob |
 | `metronome` | `Metronome` | `0` (Top) | `3` | `76 / 86`, fixed | **Metronome**, **Precount** |
 | `tempo` | `Tempo` | `0` (Top) | `4` | `186 / 206`, fixed | **BPM**, **Tap tempo**, **Position** readout |
 | `input` | `Input` | `1` (Bottom) | `0` | `112 / 122`, fixed | **Typing piano**, **Piano input**, **Record notes** |
