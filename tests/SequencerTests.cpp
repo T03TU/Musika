@@ -525,3 +525,79 @@ TEST_CASE("Invalid loop ranges clear cleanly without crashing")
     CHECK(audio.getSample(0, 200) == Approx(0.25f));
     CHECK(sequencer.isPlaying());
 }
+
+TEST_CASE("Song mode wrap with non-divisor block size and BPM triggers the first note at loopStart on every iteration")
+{
+    constexpr double sampleRate = 44100.0;
+    constexpr double bpm = 130.0;
+    constexpr int blockSize = 127;
+
+    Project project;
+    project.bpm = bpm;
+    auto pulse = std::make_shared<Sample>();
+    pulse->sampleRate = sampleRate;
+    pulse->audio.setSize(1, 1);
+    pulse->audio.setSample(0, 0, 0.5f);
+    project.addChannel("Pulse", {}, pulse);
+    project.channels.front().mix = { 1.0f, 0.0f, false };
+    project.patterns.front().data.getChannels().front().steps[0] = true; // note at exact beat 0.0 of pattern
+    // Place clips at bar 0 (beats 0..4) and bar 1 (beats 4..8)
+    project.clips = { { 1, 0, 0, 1 }, { 2, 0, ticksPerBar, 1 } };
+
+    auto countPulsesAcross = [&](Sequencer& seq, int totalFrames)
+    {
+        std::vector<int> triggerFrames;
+        juce::AudioBuffer<float> block(2, blockSize);
+        for (int pos = 0; pos < totalFrames; pos += blockSize)
+        {
+            const int n = std::min(blockSize, totalFrames - pos);
+            seq.render(block.getArrayOfWritePointers(), 2, n, sampleRate);
+            for (int f = 0; f < n; ++f)
+            {
+                if (std::abs(block.getSample(0, f)) > 0.1f)
+                    triggerFrames.push_back(pos + f);
+            }
+        }
+        return triggerFrames;
+    };
+
+    const double framesPerBar = 4.0 * 60.0 / bpm * sampleRate;
+
+    // 1. Full-song wrap [0, 8): render 3 full song iterations (6 bars)
+    {
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.setSongMode(true);
+        seq.togglePlay();
+
+        const int totalFrames = static_cast<int>(std::ceil(framesPerBar * 6.0)) - 2000;
+        const auto hits = countPulsesAcross(seq, totalFrames);
+        REQUIRE(hits.size() == 6);
+        CHECK(hits[0] == 0);
+        // Every bar (including the wrapped bar 0 on iterations 2 & 3) triggers at its exact sample position
+        for (int i = 1; i < 6; ++i)
+        {
+            const double expected = i * framesPerBar;
+            CHECK(hits[static_cast<std::size_t>(i)] == Approx(expected).margin(2.0));
+        }
+        CHECK(seq.isPlaying());
+    }
+
+    // 2. Ranged Song wrap [4.0, 8.0): render 3 iterations of bar 1
+    {
+        Sequencer seq;
+        seq.publish(project, 1);
+        seq.setSongMode(true);
+        seq.setLoopRange(4.0, 8.0);
+        seq.seek(4.0, true);
+        seq.togglePlay();
+
+        const int totalFrames = static_cast<int>(std::ceil(framesPerBar * 3.0)) - 2000;
+        const auto hits = countPulsesAcross(seq, totalFrames);
+        REQUIRE(hits.size() == 3);
+        CHECK(hits[0] == 0);
+        CHECK(hits[1] == Approx(framesPerBar).margin(2.0));
+        CHECK(hits[2] == Approx(2.0 * framesPerBar).margin(2.0));
+        CHECK(seq.isPlaying());
+    }
+}

@@ -313,3 +313,69 @@ TEST_CASE("TimelineAutoScroller handles off, page-turn, and continuous follow mo
     m.playheadX = m.fixedHeaderWidth + 1300;
     CHECK(ui::computeAutoScrollX(ui::AutoScrollMode::continuous, m) == std::optional<int> { 1000 });
 }
+
+TEST_CASE("Playlist Ctrl+Scroll zooms both axes within bounds and ignores plain scroll")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    engine::Project project;
+    juce::Viewport view;
+    ui::PlaylistComponent playlist(project, view);
+    view.setSize(900, 320);
+    view.setViewedComponent(&playlist, false);
+    playlist.fit();
+
+    int zoomNotifications = 0;
+    playlist.onZoomChanged = [&] { ++zoomNotifications; };
+
+    const int startBarPx = playlist.pixelsPerBar;
+    const int startLanePx = playlist.laneHeight;
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::Point<float> pos(320.0f, 150.0f);
+    const auto makeEvent = [&](int mods)
+    {
+        return juce::MouseEvent(source, pos, juce::ModifierKeys(mods), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                &playlist, &playlist, now, pos, now, 1, false);
+    };
+    const auto makeWheel = [](float deltaY)
+    {
+        juce::MouseWheelDetails w;
+        w.deltaY = deltaY;
+        return w;
+    };
+
+    // Plain scroll (no Ctrl) leaves zoom untouched
+    playlist.mouseWheelMove(makeEvent(0), makeWheel(0.5f));
+    CHECK(playlist.pixelsPerBar == startBarPx);
+    CHECK(playlist.laneHeight == startLanePx);
+    CHECK(zoomNotifications == 0);
+
+    // Ctrl+Scroll Up increases both pixelsPerBar and laneHeight
+    const int ctrl = juce::ModifierKeys::ctrlModifier;
+    playlist.mouseWheelMove(makeEvent(ctrl), makeWheel(0.25f));
+    const int zoomedInBar = playlist.pixelsPerBar;
+    const int zoomedInLane = playlist.laneHeight;
+    CHECK(zoomedInBar > startBarPx);
+    CHECK(zoomedInLane > startLanePx);
+    CHECK(zoomNotifications == 1);
+
+    // Ctrl+Scroll Down decreases both
+    playlist.mouseWheelMove(makeEvent(ctrl), makeWheel(-0.25f));
+    CHECK(playlist.pixelsPerBar < zoomedInBar);
+    CHECK(playlist.laneHeight < zoomedInLane);
+    CHECK(zoomNotifications == 2);
+
+    // Clamps cleanly at upper bounds (420, 140)
+    for (int i = 0; i < 40; ++i)
+        playlist.mouseWheelMove(makeEvent(ctrl), makeWheel(1.0f));
+    CHECK(playlist.pixelsPerBar == 420);
+    CHECK(playlist.laneHeight == 140);
+
+    // Clamps cleanly at lower bounds (24, 28)
+    for (int i = 0; i < 40; ++i)
+        playlist.mouseWheelMove(makeEvent(ctrl), makeWheel(-1.0f));
+    CHECK(playlist.pixelsPerBar == 24);
+    CHECK(playlist.laneHeight == 28);
+
+    view.setViewedComponent(nullptr, false);
+}

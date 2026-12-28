@@ -34,7 +34,7 @@ public:
         pattern.addChannel("Synth");
         view.setSize(680, 280);
         piano.setSize(ui::PianoRollComponent::keyWidth + pattern.length(),
-                      ui::PianoRollComponent::rows * ui::PianoRollComponent::rowHeight);
+                      ui::PianoRollComponent::rows * ui::PianoRollComponent::defaultRowHeight);
         view.setViewedComponent(&piano, false);
         piano.setChannelIndex(0);
         piano.onEdit = [this] { ++edits; };
@@ -44,7 +44,7 @@ public:
 
     static juce::Point<int> at(Tick tick, int pitch)
     {
-        return { ui::PianoRollComponent::keyWidth + tick, (127 - pitch) * ui::PianoRollComponent::rowHeight + 6 };
+        return { ui::PianoRollComponent::keyWidth + tick, (127 - pitch) * ui::PianoRollComponent::defaultRowHeight + 6 };
     }
 
     juce::MouseEvent event(juce::Point<int> position, juce::Point<int> down, int flags, bool dragging = false)
@@ -454,7 +454,7 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
     rack.setSize(rack.contentWidth(), rack.contentHeight());
     rackView.setViewPosition(960, 0);
     editor.piano.setSize(ui::PianoRollComponent::keyWidth + editor.pattern.length(),
-                         ui::PianoRollComponent::rows * ui::PianoRollComponent::rowHeight);
+                         ui::PianoRollComponent::rows * ui::PianoRollComponent::defaultRowHeight);
 
     int opened = -1;
     Tick location = -1;
@@ -480,7 +480,7 @@ TEST_CASE("Channel Rack routes preview clicks to the instrument and the scrolled
     CHECK(location == 2 * ticksPerBar + ticksPerStep);
     CHECK(rack.getSelectedChannelIndex() == 1);
     CHECK(editor.view.getViewPositionX() > 0);
-    const int noteY = (127 - 92) * ui::PianoRollComponent::rowHeight;
+    const int noteY = (127 - 92) * ui::PianoRollComponent::defaultRowHeight;
     CHECK(editor.view.getViewPositionY() <= noteY);
     CHECK(editor.view.getViewPositionY() + editor.view.getViewHeight() > noteY);
     CHECK(stepEdits == 0);
@@ -832,7 +832,7 @@ TEST_CASE("Piano Roll arrow shortcuts nudge selected notes by octave, semitone, 
     PianoFixture editor;
     REQUIRE(editor.pattern.setBars(4));
     editor.piano.setSize(ui::PianoRollComponent::keyWidth + editor.pattern.length(),
-                         ui::PianoRollComponent::rows * ui::PianoRollComponent::rowHeight);
+                         ui::PianoRollComponent::rows * ui::PianoRollComponent::defaultRowHeight);
     auto& piano = editor.piano;
     auto& notes = editor.pattern.getChannels().front().notes;
     notes = { { 60, ticksPerBar, ticksPerStep, 0.8f }, { 64, ticksPerBar + ticksPerStep, ticksPerStep, 0.8f } };
@@ -1225,4 +1225,56 @@ TEST_CASE("Piano Roll Ctrl+Drag selects multiple notes in Draw tool and Ctrl+Shi
     CHECK(piano.activeSelection() == std::vector<int> { 0, 1 });
     CHECK(notes[0].start == 240);
     CHECK(notes[0].noteNumber == 60);
+}
+
+TEST_CASE("Piano Roll Ctrl+Scroll zooms both axes within bounds and ignores plain scroll")
+{
+    PianoFixture editor;
+    auto& piano = editor.piano;
+    int zoomNotifications = 0;
+    piano.onZoomChanged = [&] { ++zoomNotifications; };
+
+    const int startBeatPx = piano.pixelsPerBeat;
+    const int startRowPx = piano.rowHeight;
+    const auto pos = editor.at(ticksPerBeat, 64);
+
+    auto makeWheel = [](float deltaY)
+    {
+        juce::MouseWheelDetails w;
+        w.deltaY = deltaY;
+        return w;
+    };
+
+    // Plain scroll (no Ctrl) leaves zoom untouched
+    piano.mouseWheelMove(editor.event(pos, pos, 0), makeWheel(0.5f));
+    CHECK(piano.pixelsPerBeat == startBeatPx);
+    CHECK(piano.rowHeight == startRowPx);
+    CHECK(zoomNotifications == 0);
+
+    // Ctrl+Scroll Up increases both pixelsPerBeat and rowHeight
+    const int ctrl = juce::ModifierKeys::ctrlModifier;
+    piano.mouseWheelMove(editor.event(pos, pos, ctrl), makeWheel(0.25f));
+    const int zoomedInBeat = piano.pixelsPerBeat;
+    const int zoomedInRow = piano.rowHeight;
+    CHECK(zoomedInBeat > startBeatPx);
+    CHECK(zoomedInRow > startRowPx);
+    CHECK(zoomNotifications == 1);
+
+    // Ctrl+Scroll Down decreases both
+    piano.mouseWheelMove(editor.event(pos, pos, ctrl), makeWheel(-0.25f));
+    CHECK(piano.pixelsPerBeat < zoomedInBeat);
+    CHECK(piano.rowHeight < zoomedInRow);
+    CHECK(zoomNotifications == 2);
+
+    // Clamps cleanly at upper bounds (420, 42)
+    for (int i = 0; i < 40; ++i)
+        piano.mouseWheelMove(editor.event(pos, pos, ctrl), makeWheel(1.0f));
+    CHECK(piano.pixelsPerBeat == 420);
+    CHECK(piano.rowHeight == 42);
+
+    // Clamps cleanly at lower bounds (28, 10)
+    for (int i = 0; i < 40; ++i)
+        piano.mouseWheelMove(editor.event(pos, pos, ctrl), makeWheel(-1.0f));
+    CHECK(piano.pixelsPerBeat == 28);
+    CHECK(piano.rowHeight == 10);
 }
