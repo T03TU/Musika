@@ -49,8 +49,15 @@ class MainContentComponent : public juce::Component, public juce::DragAndDropCon
                              private juce::ChangeListener
 {
 public:
-    explicit MainContentComponent(engine::AudioEngine& engine);
+    explicit MainContentComponent(engine::AudioEngine& engine,
+                                  bool deferStartup = false,
+                                  bool skipAudioDeviceReinit = false);
     ~MainContentComponent() override;
+    void runStartupPluginCatalog();
+    void startStartupLibraryScan(std::function<void()> onDone);
+    void cancelStartupWorkers();
+    void runStartupWorkspaceUi();
+    void runStartupRoutingAndMidi();
     void paint(juce::Graphics& g) override;
     void resized() override;
     void requestQuit();
@@ -119,7 +126,7 @@ private:
     void updateHeaderLogo();
     void applyRibbonPreferences();
     void updateAutoHideRibbonState();
-    void loadWorkspaceSettings();
+    void loadWorkspaceSettings(bool skipAudioDeviceReinit = false);
     void saveWorkspaceSettings();
     void runBackup(bool manualOverwrite);
     void handleBackupDecision(storage::BackupDecision decision);
@@ -427,6 +434,9 @@ private:
     std::atomic<float> exportProgress {};
     std::jthread mediaWorker;
     std::jthread samplerCacheWorker;
+    std::jthread startupScanWorker;
+    bool startupRoutingReady { false };
+    bool startupWorkspaceReady { false };
     std::uint64_t samplerCacheGeneration {};
     engine::MetronomeSettings metronomeSettings;
     AutoScrollMode autoScrollMode { AutoScrollMode::page };
@@ -448,11 +458,14 @@ private:
 class MainWindow : public juce::DocumentWindow
 {
 public:
-    MainWindow(const juce::String& name, engine::AudioEngine& engine);
+    MainWindow(const juce::String& name, engine::AudioEngine& engine,
+               bool deferStartup = false, bool skipAudioDeviceReinit = false);
     ~MainWindow() override;
     void resized() override;
     void closeButtonPressed() override;
     void openProjectFromShell(const juce::File&);
+    void revealFromSplash();
+    MainContentComponent* contentComponent() noexcept;
 
 private:
     std::unique_ptr<juce::Button> ribbonModeButton;
