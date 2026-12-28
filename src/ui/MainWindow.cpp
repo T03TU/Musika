@@ -95,7 +95,9 @@ void MainContentComponent::NoteToolButton::paintButton(juce::Graphics& g, bool h
     }
 }
 
-MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
+MainContentComponent::MainContentComponent(engine::AudioEngine& engine,
+                                           bool deferStartup,
+                                           bool skipAudioDeviceReinit)
     : audioEngine(engine), browser(directoryManager, engine.getDeviceManager()), rack(workingPattern, project),
       piano(workingPattern, pianoView), mixer(project, engine.getSequencer()), playlist(project, playlistView)
 {
@@ -111,7 +113,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
     outputVolume.setValue(100.0, juce::dontSendNotification);
 
     setLookAndFeel(&theme);
-    loadWorkspaceSettings();
+    loadWorkspaceSettings(skipAudioDeviceReinit);
     refreshLoopControls();
     applyMidiScale();
     applyWorkspaceTheme();
@@ -1038,17 +1040,66 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
             setStatus("Could not save the sample folder settings.");
     };
     cancelExport.setVisible(false);
+    if (!deferStartup)
+    {
+        runStartupPluginCatalog();
+        directoryManager.loadConfig(libraryConfig());
+        directoryManager.rescanAll();
+        runStartupWorkspaceUi();
+        runStartupRoutingAndMidi();
+    }
+}
+
+void MainContentComponent::runStartupPluginCatalog()
+{
     pluginManager.loadKnownPlugins(pluginCatalog());
-    directoryManager.loadConfig(libraryConfig());
-    directoryManager.rescanAll();
+}
+
+void MainContentComponent::startStartupLibraryScan(std::function<void()> onDone)
+{
+    cancelStartupWorkers();
+    const auto cfgFile = libraryConfig();
+    directoryManager.loadConfig(cfgFile);
+    startupScanWorker = std::jthread([this, safe = SafePointer(this), onDone = std::move(onDone)](std::stop_token token) mutable
+    {
+        if (!token.stop_requested())
+            directoryManager.rescanAll();
+        if (token.stop_requested())
+            return;
+        juce::MessageManager::callAsync([safe, onDone = std::move(onDone)]() mutable
+        {
+            if (safe != nullptr && onDone)
+                onDone();
+        });
+    });
+}
+
+void MainContentComponent::cancelStartupWorkers()
+{
+    startupScanWorker.request_stop();
+    if (startupScanWorker.joinable())
+        startupScanWorker.join();
+}
+
+void MainContentComponent::runStartupWorkspaceUi()
+{
+    if (startupWorkspaceReady)
+        return;
+    startupWorkspaceReady = true;
     browser.loadBrowserState(browserStateFile());
     syncBrowser();
-
     setupWorkspace();
     setSize(1300, 800);
     replaceProject({});
     sequencer().setSongMode(true);
     updateWorkspaceNavigation();
+}
+
+void MainContentComponent::runStartupRoutingAndMidi()
+{
+    if (startupRoutingReady)
+        return;
+    startupRoutingReady = true;
     audioEngine.getDeviceManager().addChangeListener(this);
     mixer.setAvailableInputs(audioEngine.getAvailableInputChannels());
     mixer.setSampleRate(deviceRate());
@@ -1060,6 +1111,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine)
 MainContentComponent::~MainContentComponent()
 {
     stopTimer();
+    cancelStartupWorkers();
     metronomeButton.removeMouseListener(&metronomeRightClick);
     precountButton.removeMouseListener(&precountRightClick);
     autoScrollButton.removeMouseListener(&autoScrollRightClick);
@@ -1069,7 +1121,8 @@ MainContentComponent::~MainContentComponent()
     mute.removeMouseListener(&muteRightClick);
     chooser.reset();
     browser.stopPreview();
-    audioEngine.getDeviceManager().removeChangeListener(this);
+    if (startupRoutingReady)
+        audioEngine.getDeviceManager().removeChangeListener(this);
     if (audioEngine.getAudioRecorder().isRecording())
     {
         sequencer().endAudioRecording();
@@ -1087,7 +1140,8 @@ MainContentComponent::~MainContentComponent()
         window->setLookAndFeel(nullptr);
         window->exitModalState(0);
     }
-    juce::Desktop::getInstance().removeFocusChangeListener(this);
+    if (startupRoutingReady)
+        juce::Desktop::getInstance().removeFocusChangeListener(this);
     audioEngine.getLiveMidi().reset();
     automationWindow.reset();
     effectWindow.reset();
@@ -4005,7 +4059,8 @@ public:
 };
 }
 
-MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)
+MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine,
+                       bool deferStartup, bool skipAudioDeviceReinit)
     : DocumentWindow(name, workspace::palettes.front().background, allButtons, false)
 {
     setUsingNativeTitleBar(false);
@@ -4014,7 +4069,7 @@ MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)
     setResizable(true, false);
     setResizeLimits(920, 535, 4096, 2160);
     centreWithSize(1300, 800);
-    auto* content = new MainContentComponent(engine);
+    auto* content = new MainContentComponent(engine, deferStartup, skipAudioDeviceReinit);
     setContentOwned(content, false);
     setLookAndFeel(&content->workspaceTheme());
     setBackgroundColour(content->workspaceTheme().colours().background);
@@ -4033,11 +4088,23 @@ MainWindow::MainWindow(const juce::String& name, engine::AudioEngine& engine)
     if (auto* peer = getPeer())
         peer->setIcon(brandIcon());
     setIcon(logo);
+    if (!deferStartup)
+        revealFromSplash();
+}
+
+void MainWindow::revealFromSplash()
+{
     setVisible(true);
     // Always open in fullscreen mode; centreWithSize(1300, 800) above preserves
     // the restore size when clicking the custom title bar's restore button.
     setFullScreen(true);
     resized();
+    toFront(true);
+}
+
+MainContentComponent* MainWindow::contentComponent() noexcept
+{
+    return dynamic_cast<MainContentComponent*>(getContentComponent());
 }
 
 MainWindow::~MainWindow()

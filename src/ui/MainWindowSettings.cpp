@@ -650,7 +650,7 @@ private:
 };
 }
 
-void MainContentComponent::loadWorkspaceSettings()
+void MainContentComponent::loadWorkspaceSettings(bool skipAudioDeviceReinit)
 {
     const auto settings = juce::XmlDocument::parse(libraryConfig().getSiblingFile("workspace.xml"));
     if (settings == nullptr || !settings->hasTagName("workspace"))
@@ -764,12 +764,15 @@ void MainContentComponent::loadWorkspaceSettings()
         const int modeIdx = juce::jlimit(0, 2, audio->getIntAttribute("playbackTrackingMode",
                                          static_cast<int>(engine::PlaybackTrackingMode::hybrid)));
         audioEngine.setPlaybackTrackingMode(static_cast<engine::PlaybackTrackingMode>(modeIdx));
-        if (const auto* deviceSetup = audio->getChildByName("DEVICESETUP"))
+        if (!skipAudioDeviceReinit)
         {
-            auto& dm = audioEngine.getDeviceManager();
-            const auto err = dm.initialise(2, 2, deviceSetup, true);
-            if (err.isNotEmpty() || dm.getCurrentAudioDevice() == nullptr)
-                dm.initialiseWithDefaultDevices(0, 2);
+            if (const auto* deviceSetup = audio->getChildByName("DEVICESETUP"))
+            {
+                auto& dm = audioEngine.getDeviceManager();
+                const auto err = dm.initialise(2, 2, deviceSetup, true);
+                if (err.isNotEmpty() || dm.getCurrentAudioDevice() == nullptr)
+                    dm.initialiseWithDefaultDevices(0, 2);
+            }
         }
     }
 

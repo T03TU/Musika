@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Startup Loading Screen
+
+- Added a native C++20 / JUCE desktop startup loading screen (`StartupSplashComponent` and `StartupSplashWindow` in `src/ui/StartupSplash.h/.cpp`) adapted from the studio splash card design with zero web/browser dependencies (`JUCE_WEB_BROWSER=0`). Features a centered `560 × 360 px` rounded card with soft transparent drop shadow, 3 tapered harmonic sine waves, a `v<MUSIKA_VERSION> • 32-bit float DSP` pill badge, pulsing `BOOT`/`READY` status LED, theme-recolored `assets/musika.png` icon with breathing halo and rotating ring shimmer (plus vector fallback for headless tests), tracked `MUSIKA` wordmark, and smooth ease-out progress bar with shimmer sweep.
+- Added `resolveSplashColours()`, `recolourSplashIcon()`, and `loadStartupConfig()` so the loading screen adapts automatically from frame 1 to all 9 workspace theme presets (including light-mode **Daylight Studio**) and custom `ThemeOverrides` (colour overrides, contrast, and corner radius) persisted in `workspace.xml`.
+- Converted application startup in `src/Main.cpp` and `MainWindow` / `MainContentComponent` into a cancellable staged boot sequence reporting truthful milestones (`AudioEngine`, workspace preferences, VST3 plugin catalog, background `std::jthread` sample library scan, workspace UI, routing/MIDI, and optional CLI `.musika` project open) while keeping `--scan-vst3` and `--register-file-types` completely headless. Eliminated pre-existing duplicate audio device initialization by passing `<DEVICESETUP>` XML directly into `AudioEngine::initialise()`.
+- Added Catch2 unit tests in `tests/StartupSplashTests.cpp` (`[startup][splash]`), added [STARTUP_SPLASH_SPEC.md](docs/STARTUP_SPLASH_SPEC.md), and updated [WORKSPACE_UI_SPEC.md](docs/WORKSPACE_UI_SPEC.md), [USER_GUIDE.md](docs/USER_GUIDE.md), [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md), and [README.md](README.md).
+
 ### Universal Looper & Timeline Autoscroller
 
 - Added lock-free **Universal Looper** support in `Sequencer` (`src/engine/Sequencer.h/.cpp`) using atomic state and a writer-release/reader-acquire seqlock (`loopRangeSeq`) with sub-block clamping so pattern, audio, and automation clips never straddle wrap boundaries. Both **Pattern mode** (`[0, patternEnd)`) and **Song mode** (`[0, songEnd)`) loop by default, with clean MIDI note-off/panic, `staticAutomationValid` reset, clip filter reset, and metronome phase resync on wrap.

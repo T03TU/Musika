@@ -166,6 +166,8 @@ target_sources(Musika PRIVATE
     src/ProjectFileAssociation.cpp
     src/ProjectFileAssociation.h
     src/ui/MainWindow.cpp
+    src/ui/StartupSplash.cpp
+    src/ui/StartupSplash.h
     src/ui/MainWindowMedia.cpp
     src/ui/MainWindowMidi.cpp
     src/ui/MainWindowMidiMapping.cpp
@@ -177,6 +179,8 @@ target_sources(Musika PRIVATE
     src/ui/FileSettingsPanel.h
     src/ui/MainWindowWorkspace.cpp
     src/ui/Workspace.cpp
+    src/ui/StartupSplash.cpp
+    src/ui/StartupSplash.h
     src/ui/Workspace.h
     src/ui/WorkspaceIconButton.h
     src/ui/WorkspaceTheme.h
@@ -262,6 +266,7 @@ add_executable(MusikaTests
     tests/PianoRollComponentTests.cpp
     tests/PlaylistComponentTests.cpp
     tests/WorkspaceTests.cpp
+    tests/StartupSplashTests.cpp
     tests/BrowserTests.cpp
     tests/AudioInputRecordingTests.cpp
     tests/ChannelSamplerTests.cpp
@@ -286,6 +291,8 @@ add_executable(MusikaTests
     src/ui/PlaylistComponent.cpp
     src/ui/TempoTapperDialog.cpp
     src/ui/Workspace.cpp
+    src/ui/StartupSplash.cpp
+    src/ui/StartupSplash.h
     src/ui/PluginWindowFrame.cpp
     src/ui/PluginWindowFrame.h
     src/ui/AudioMonitorComponent.cpp
