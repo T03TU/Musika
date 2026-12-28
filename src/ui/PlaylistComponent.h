@@ -25,6 +25,7 @@ public:
     void mouseMove(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
     bool isInterestedInDragSource(const SourceDetails&) override;
@@ -49,18 +50,28 @@ public:
     void clearAutomationNodeSelection() noexcept { selectedAutoNodes.clear(); repaint(); }
     const std::set<int>& getSelectedClips() const noexcept { return selectedClips; }
     bool isClipSelected(int clipId) const noexcept { return clipId != 0 && (clipId == selected || selectedClips.count(clipId) > 0); }
+    bool isInteracting() const noexcept
+    {
+        return seeking || rulerSelecting || clipMarquee || original.has_value()
+            || !multiOriginal.empty() || autoGesture != AutoGesture::none;
+    }
 
     int patternId { 1 };
     engine::Tick snap { engine::ticksPerBar };
     int pixelsPerBar { 108 };
+    int laneHeight { defaultLaneHeight };
+    static constexpr int defaultLaneHeight = 62;
     double playhead { -1.0 };
     double startMarkerBeat { 0.0 };
     bool stepMode { false };
     bool slideMode { false };
+    bool loopEnabled { true };
     std::optional<std::pair<engine::Tick, engine::Tick>> timeSelection;
 
     std::function<void()> onEdit;
+    std::function<void()> onZoomChanged;
     std::function<void(double)> onSeek;
+    std::function<void(std::optional<std::pair<engine::Tick, engine::Tick>>)> onTimeSelectionChanged;
     std::function<void(const juce::File&, int, engine::Tick)> onImport;
     std::function<void(int, int, engine::Tick)> onPlaceAudio;
     std::function<void(int, int, engine::Tick)> onPlacePattern;
@@ -88,7 +99,6 @@ private:
 
     static constexpr int headerWidth = 108;
     static constexpr int rulerHeight = 32;
-    static constexpr int laneHeight = 62;
     static constexpr float autoHeaderHeight = 18.0f;
 
     float xAt(double beat) const noexcept;

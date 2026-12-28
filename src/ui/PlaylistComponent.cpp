@@ -52,10 +52,14 @@ void PlaylistComponent::setTimeSelection(Tick startTick, Tick endTick)
 {
     const Tick lo = std::clamp(std::min(startTick, endTick), 0, timelineLimit);
     const Tick hi = std::clamp(std::max(startTick, endTick), 0, timelineLimit);
-    if (hi > lo)
-        timeSelection = std::make_pair(lo, hi);
-    else
-        timeSelection.reset();
+    const auto next = hi > lo ? std::optional<std::pair<Tick, Tick>> { std::make_pair(lo, hi) }
+                              : std::optional<std::pair<Tick, Tick>> {};
+    if (next != timeSelection)
+    {
+        timeSelection = next;
+        if (onTimeSelectionChanged)
+            onTimeSelectionChanged(timeSelection);
+    }
     repaint();
 }
 
@@ -64,6 +68,8 @@ void PlaylistComponent::clearTimeSelection() noexcept
     if (timeSelection.has_value())
     {
         timeSelection.reset();
+        if (onTimeSelectionChanged)
+            onTimeSelectionChanged(timeSelection);
         repaint();
     }
 }
@@ -73,6 +79,8 @@ void PlaylistComponent::fit()
     double end = 0.0;
     for (const auto& clip : project.clips)
         end = std::max(end, toBeats(clip.start) + project.clipBeats(clip));
+    if (timeSelection)
+        end = std::max(end, toBeats(timeSelection->second));
     const auto bars = static_cast<int>(std::clamp(std::ceil(end / 4.0) + 8.0, 16.0, static_cast<double>(maxBars)));
     fillViewport(*this, view, headerWidth + bars * pixelsPerBar, rulerHeight + project.lanes.size() * laneHeight);
 }
@@ -112,15 +120,16 @@ void PlaylistComponent::paint(juce::Graphics& g)
 
     if (timeSelection && timeSelection->second > timeSelection->first)
     {
+        const float selAlpha = loopEnabled ? 1.0f : 0.45f;
         const float selX0 = std::max(static_cast<float>(headerWidth), xAt(toBeats(timeSelection->first)));
         const float selX1 = std::max(selX0, xAt(toBeats(timeSelection->second)));
         const float laneTop = static_cast<float>(rulerY + rulerHeight);
         const float laneBot = static_cast<float>(visible.getBottom());
         if (laneBot > laneTop)
         {
-            g.setColour(accent.withAlpha(0.10f));
+            g.setColour(accent.withAlpha(0.10f * selAlpha));
             g.fillRect(selX0, laneTop, selX1 - selX0, laneBot - laneTop);
-            g.setColour(accent.withAlpha(0.45f));
+            g.setColour(accent.withAlpha(0.45f * selAlpha));
             g.drawVerticalLine(static_cast<int>(selX0), laneTop, laneBot);
             g.drawVerticalLine(static_cast<int>(selX1), laneTop, laneBot);
         }
@@ -464,12 +473,22 @@ void PlaylistComponent::paint(juce::Graphics& g)
     g.fillRect(0, rulerY, getWidth(), rulerHeight);
     if (timeSelection && timeSelection->second > timeSelection->first)
     {
+        const float selAlpha = loopEnabled ? 1.0f : 0.45f;
         const float selX0 = std::max(static_cast<float>(headerWidth), xAt(toBeats(timeSelection->first)));
         const float selX1 = std::max(selX0, xAt(toBeats(timeSelection->second)));
-        g.setColour(accent.withAlpha(0.24f));
-        g.fillRect(selX0, static_cast<float>(rulerY), selX1 - selX0, static_cast<float>(rulerHeight));
-        g.setColour(accent);
-        g.fillRect(selX0, static_cast<float>(rulerY), selX1 - selX0, 3.0f);
+        const float rTop = static_cast<float>(rulerY);
+        const float rBot = static_cast<float>(rulerY + rulerHeight);
+        g.setColour(accent.withAlpha(0.24f * selAlpha));
+        g.fillRect(selX0, rTop, selX1 - selX0, static_cast<float>(rulerHeight));
+        g.setColour(accent.withAlpha(selAlpha));
+        g.fillRect(selX0, rTop, selX1 - selX0, 3.0f);
+        g.drawVerticalLine(static_cast<int>(selX0), rTop, rBot);
+        g.drawVerticalLine(static_cast<int>(selX1), rTop, rBot);
+        if (selX1 - selX0 >= 10.0f)
+        {
+            g.fillRect(selX0, rBot - 2.0f, 5.0f, 2.0f);
+            g.fillRect(selX1 - 5.0f, rBot - 2.0f, 5.0f, 2.0f);
+        }
     }
     g.setColour(muted);
     g.setFont(font(13.0f, juce::Font::bold));
@@ -962,7 +981,15 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         if (e.x >= headerWidth && e.mods.isLeftButtonDown() && e.mods.isCtrlDown())
         {
             rulerSelecting = true;
-            rulerAnchorTick = tickAt(e.x, true);
+            if (e.mods.isAltDown())
+            {
+                const auto rawTick = static_cast<double>(e.x - headerWidth) * ticksPerBar / pixelsPerBar;
+                rulerAnchorTick = std::clamp(static_cast<Tick>(std::llround(rawTick)), 0, timelineLimit - 1);
+            }
+            else
+            {
+                rulerAnchorTick = tickAt(e.x, true);
+            }
             timeSelection.reset();
             repaint();
             return;
@@ -1150,7 +1177,26 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
 {
     if (rulerSelecting)
     {
-        const Tick t = tickAt(e.x, true);
+        const int viewX = view.getViewPositionX();
+        const int viewW = view.getViewWidth();
+        const int maxViewX = std::max(0, getWidth() - viewW);
+        const int leftEdge = std::max(viewX, headerWidth) + 20;
+        const int rightEdge = viewX + viewW - 20;
+        constexpr int edgeScrollMaxStep = 16;
+        if (e.x < leftEdge && viewX > 0)
+        {
+            const int step = std::min(edgeScrollMaxStep, std::max(2, (leftEdge - e.x) / 2));
+            view.setViewPosition(std::max(0, viewX - step), view.getViewPositionY());
+        }
+        else if (e.x > rightEdge && viewX < maxViewX)
+        {
+            const int step = std::min(edgeScrollMaxStep, std::max(2, (e.x - rightEdge) / 2));
+            view.setViewPosition(std::min(maxViewX, viewX + step), view.getViewPositionY());
+        }
+
+        const Tick t = e.mods.isAltDown()
+            ? std::clamp(static_cast<Tick>(std::llround(static_cast<double>(e.x - headerWidth) * ticksPerBar / pixelsPerBar)), 0, timelineLimit - 1)
+            : tickAt(e.x, true);
         const Tick lo = std::min(rulerAnchorTick, t);
         const Tick hi = std::max(rulerAnchorTick, t);
         if (hi > lo)
@@ -1293,8 +1339,16 @@ void PlaylistComponent::mouseDrag(const juce::MouseEvent& e)
 
 void PlaylistComponent::mouseUp(const juce::MouseEvent&)
 {
+    const bool finishedRulerSelect = rulerSelecting;
     seeking = false;
     rulerSelecting = false;
+    if (finishedRulerSelect)
+    {
+        if (onTimeSelectionChanged)
+            onTimeSelectionChanged(timeSelection);
+        repaint();
+        return;
+    }
     if (clipMarquee)
     {
         clipMarquee = false;
@@ -1342,6 +1396,66 @@ void PlaylistComponent::mouseUp(const juce::MouseEvent&)
     preview.reset();
     multiOriginal.clear();
     multiPreview.clear();
+    repaint();
+}
+
+void PlaylistComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (!e.mods.isCtrlDown() || std::abs(wheel.deltaY) <= 0.0f)
+    {
+        juce::Component::mouseWheelMove(e, wheel);
+        return;
+    }
+
+    constexpr int minBarPx = 24;
+    constexpr int maxBarPx = 420;
+    constexpr int minLanePx = 28;
+    constexpr int maxLanePx = 140;
+
+    const double factor = std::clamp(std::pow(1.18, static_cast<double>(wheel.deltaY) * 4.0), 0.70, 1.45);
+    const int oldPixelsPerBar = std::clamp(pixelsPerBar, minBarPx, maxBarPx);
+    const int oldLaneHeight = std::clamp(laneHeight, minLanePx, maxLanePx);
+
+    const double anchorBeat = std::max(0.0, (e.position.x - headerWidth) * 4.0 / static_cast<double>(oldPixelsPerBar));
+    const double anchorLane = std::max(0.0, (e.position.y - rulerHeight) / static_cast<double>(oldLaneHeight));
+    const double cursorX = e.position.x - view.getViewPositionX();
+    const double cursorY = e.position.y - view.getViewPositionY();
+
+    int nextPixelsPerBar = std::clamp(static_cast<int>(std::llround(oldPixelsPerBar * factor)), minBarPx, maxBarPx);
+    int nextLaneHeight = std::clamp(static_cast<int>(std::llround(oldLaneHeight * factor)), minLanePx, maxLanePx);
+
+    if (factor > 1.0)
+    {
+        if (nextPixelsPerBar == oldPixelsPerBar && oldPixelsPerBar < maxBarPx)
+            nextPixelsPerBar = oldPixelsPerBar + 1;
+        if (nextLaneHeight == oldLaneHeight && oldLaneHeight < maxLanePx)
+            nextLaneHeight = oldLaneHeight + 1;
+    }
+    else if (factor < 1.0)
+    {
+        if (nextPixelsPerBar == oldPixelsPerBar && oldPixelsPerBar > minBarPx)
+            nextPixelsPerBar = oldPixelsPerBar - 1;
+        if (nextLaneHeight == oldLaneHeight && oldLaneHeight > minLanePx)
+            nextLaneHeight = oldLaneHeight - 1;
+    }
+
+    pixelsPerBar = nextPixelsPerBar;
+    laneHeight = nextLaneHeight;
+
+    fit();
+
+    const int maxViewX = std::max(0, getWidth() - view.getViewWidth());
+    const int maxViewY = std::max(0, getHeight() - view.getViewHeight());
+    const int newViewX = std::clamp(
+        static_cast<int>(std::llround(headerWidth + anchorBeat * pixelsPerBar / 4.0 - cursorX)),
+        0, maxViewX);
+    const int newViewY = std::clamp(
+        static_cast<int>(std::llround(rulerHeight + anchorLane * laneHeight - cursorY)),
+        0, maxViewY);
+    view.setViewPosition(newViewX, newViewY);
+
+    if (onZoomChanged)
+        onZoomChanged();
     repaint();
 }
 

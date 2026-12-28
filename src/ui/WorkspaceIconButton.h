@@ -13,7 +13,7 @@ public:
     enum class Icon
     {
         piano, inputSettings, record, midiLink, effects, track, routing,
-        play, pause, stop, patternMode, songMode, metronome, precount, tapTempo, audioSettings, settings
+        play, pause, stop, loop, autoScroll, patternMode, songMode, metronome, precount, tapTempo, audioSettings, settings
     };
 
     WorkspaceIconButton(const juce::String& name, Icon symbol) : TextButton(name), icon(symbol)
@@ -149,6 +149,32 @@ private:
             case Icon::stop:
                 g.fillRoundedRectangle(4.0f, 4.0f, 12.0f, 12.0f, 1.3f);
                 break;
+
+            case Icon::loop:
+            {
+                juce::Path half;
+                half.startNewSubPath(3.2f, 9.8f);
+                half.lineTo(3.2f, 7.8f);
+                half.quadraticTo(3.2f, 5.5f, 5.5f, 5.5f);
+                half.lineTo(14.8f, 5.5f);
+                half.startNewSubPath(12.6f, 3.3f);
+                half.lineTo(15.3f, 5.5f);
+                half.lineTo(12.6f, 7.7f);
+                g.strokePath(half, stroke);
+                g.strokePath(half, stroke, juce::AffineTransform::rotation(juce::MathConstants<float>::pi, 10.0f, 10.0f));
+                break;
+            }
+
+            case Icon::autoScroll:
+            {
+                g.drawLine(5.5f, 3.5f, 5.5f, 16.5f, weight);
+                juce::Path chevron;
+                chevron.startNewSubPath(10.0f, 5.5f);
+                chevron.lineTo(14.8f, 10.0f);
+                chevron.lineTo(10.0f, 14.5f);
+                g.strokePath(chevron, stroke);
+                break;
+            }
 
             case Icon::patternMode:
                 for (int row = 0; row < 2; ++row)

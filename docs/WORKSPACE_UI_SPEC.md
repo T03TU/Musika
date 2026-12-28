@@ -52,7 +52,7 @@ The top ribbon organizes transport, pattern, input, project, monitor, editor, an
 | --- | --- | --- | --- | --- | --- |
 | `project` | `Project` | `0` (Top) | `0` | `120 / 165`, flexible | **File** menu, project title |
 | `pattern` | `Pattern` | `0` (Top) | `1` | `290 / 396`, fixed | **Pattern** picker, **New**, **Duplicate**, **Rename**, **Bars** |
-| `transport` | `Transport` | `0` (Top) | `2` | `228 / 256`, fixed | **Play**, **Stop**, **Record audio**, **Output volume**, **Pattern/Song** mode |
+| `transport` | `Transport` | `0` (Top) | `2` | `298 / 330`, fixed | Left-to-right: **Play**, **Stop**, **Loop** (`loopButton`), **Record audio**, **Pattern/Song** mode, **Auto-scroll** (`autoScrollButton`); far right: **Output volume** knob |
 | `metronome` | `Metronome` | `0` (Top) | `3` | `76 / 86`, fixed | **Metronome**, **Precount** |
 | `tempo` | `Tempo` | `0` (Top) | `4` | `186 / 206`, fixed | **BPM**, **Tap tempo**, **Position** readout |
 | `input` | `Input` | `1` (Bottom) | `0` | `112 / 122`, fixed | **Typing piano**, **Piano input**, **Record notes** |
@@ -135,7 +135,7 @@ Musika ships **9 built-in colour presets** (`workspace::presetCount = 9`):
 Workspace appearance and ribbon layout persist in `workspace.xml` alongside `libraryConfig()`:
 
 ```xml
-<workspace theme="0" accent="#71e1c0" ...>
+<workspace theme="0" accent="#71e1c0" loopEnabled="1" autoScrollMode="1" ...>
   <themeOverrides contrast="1.0" cornerRadius="6.0" accent="#71e1c0"
                   background="#101419" panel="#191f27" audio="#8ebdf7"/>
   <ribbon showSectionHeaders="1" monitorMode="combined" displayMode="alwaysVisible" density="default">
@@ -153,5 +153,6 @@ Workspace appearance and ribbon layout persist in `workspace.xml` alongside `lib
 </workspace>
 ```
 
+- **Loop & Auto-Scroll Preferences**: `loopEnabled` (`0`/`1`, default `1`) stores the Transport **Loop** toggle state; `autoScrollMode` (`0` = Off, `1` = Page turn, `2` = Continuous, default `1`) stores the Timeline Autoscroller mode. Ruler loop ranges themselves are session-only and are not persisted in `workspace.xml` or `.musika` project files. See [Universal Looper & Timeline Autoscroller specification](LOOPER_AUTOSCROLL_SPEC.md).
 - **Legacy Accent Fallback**: `saveWorkspaceSettings()` continues to write the top-level `accent` attribute when an accent override is active, and `ThemeOverrides::fromXml()` falls back to that legacy `accent` attribute if no `<themeOverrides>` child or `accent` override is present.
 - **Sanitisation**: Out-of-range `theme`, `contrast` (`0.5..1.5`), `cornerRadius` (`0..14`), invalid hex strings, or duplicate/out-of-range ribbon `row`/`order` values are clamped and normalised without throwing.

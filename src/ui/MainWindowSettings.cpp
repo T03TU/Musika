@@ -681,6 +681,14 @@ void MainContentComponent::loadWorkspaceSettings()
         ? PianoRollComponent::NoteControl::pan : PianoRollComponent::NoteControl::velocity;
     autoInitializeControls = settings->getBoolAttribute("autoInitializeControls", true);
     project.autoInitializeControls = autoInitializeControls;
+    const bool savedLoopEnabled = settings->getBoolAttribute("loopEnabled", true);
+    sequencer().setLoopEnabled(savedLoopEnabled);
+    playlist.loopEnabled = savedLoopEnabled;
+    const int savedAutoScroll = juce::jlimit(0, 2, settings->getIntAttribute("autoScrollMode",
+                                                                              static_cast<int>(AutoScrollMode::page)));
+    autoScrollMode = static_cast<AutoScrollMode>(savedAutoScroll);
+    if (autoScrollMode != AutoScrollMode::off)
+        lastActiveAutoScrollMode = autoScrollMode;
     if (const auto* input = settings->getChildByName("midiInput"))
     {
         typingOctave = juce::jlimit(2, 8, input->getIntAttribute("octave", 4));
@@ -786,6 +794,8 @@ void MainContentComponent::saveWorkspaceSettings()
     settings.setAttribute("notePan", activeNoteControl == PianoRollComponent::NoteControl::pan);
     settings.setAttribute("outputVolume", outputVolume.getValue());
     settings.setAttribute("autoInitializeControls", autoInitializeControls);
+    settings.setAttribute("loopEnabled", sequencer().isLoopEnabled());
+    settings.setAttribute("autoScrollMode", static_cast<int>(autoScrollMode));
     auto* input = settings.createNewChildElement("midiInput");
     input->setAttribute("octave", typingOctave);
     input->setAttribute("velocity", typingVelocity);

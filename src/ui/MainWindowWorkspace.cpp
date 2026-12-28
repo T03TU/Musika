@@ -97,7 +97,7 @@ void MainContentComponent::setupWorkspace()
             noteLane.setBounds(area.removeFromBottom(laneHeight));
             pianoView.setBounds(area);
             fillViewport(piano, pianoView, PianoRollComponent::keyWidth + workingPattern.getBars() * 4 * piano.pixelsPerBeat,
-                         PianoRollComponent::rows * PianoRollComponent::rowHeight);
+                         PianoRollComponent::rows * piano.rowHeight);
             noteLane.repaint();
         });
     addPane(Pane::playlist, { { &playlistSnap, 73 }, { &playlistZoom, 73 }, { &addLane, 72 },
@@ -164,15 +164,17 @@ void MainContentComponent::setupWorkspace()
         place(row, recordNotes, scaled(38));
     });
 
-    addToSection(RibbonSectionId::transport, { &playButton, &stopButton, &recordAudio, &outputVolume, &modeButton });
-    topRibbon.configureSection(RibbonSectionId::transport, { 228, 256, false }, [this, scaled](juce::Rectangle<int> area)
+    addToSection(RibbonSectionId::transport, { &playButton, &stopButton, &loopButton, &recordAudio, &modeButton, &autoScrollButton, &outputVolume });
+    topRibbon.configureSection(RibbonSectionId::transport, { 298, 330, false }, [this, scaled](juce::Rectangle<int> area)
     {
         auto row = area.reduced(0, 1);
         place(row, playButton, scaled(42));
         place(row, stopButton, scaled(36));
+        place(row, loopButton, scaled(36));
         place(row, recordAudio, scaled(36));
-        outputVolume.setBounds(row.removeFromLeft(scaled(74)));
         place(row, modeButton, scaled(36));
+        place(row, autoScrollButton, scaled(36));
+        outputVolume.setBounds(row.removeFromRight(scaled(74)));
     });
 
     addToSection(RibbonSectionId::metronome, { &metronomeButton, &precountButton });
@@ -236,7 +238,7 @@ void MainContentComponent::setupWorkspace()
 
     topRibbon.setPreferences(ribbonPrefs);
     audioMonitor.setMode(ribbonPrefs.monitorMode);
-    for (auto* iconBtn : { &playButton, &stopButton, &recordAudio, &modeButton,
+    for (auto* iconBtn : { &playButton, &stopButton, &loopButton, &recordAudio, &modeButton, &autoScrollButton,
                            &metronomeButton, &precountButton, &tapTempoButton,
                            &audioButton, &settingsButton,
                            &typingPiano, &typingOptions, &recordNotes, &midiMappings })
@@ -247,7 +249,7 @@ void MainContentComponent::applyRibbonPreferences()
 {
     topRibbon.setPreferences(ribbonPrefs);
     audioMonitor.setMode(ribbonPrefs.monitorMode);
-    for (auto* iconBtn : { &playButton, &stopButton, &recordAudio, &modeButton,
+    for (auto* iconBtn : { &playButton, &stopButton, &loopButton, &recordAudio, &modeButton, &autoScrollButton,
                            &metronomeButton, &precountButton, &tapTempoButton,
                            &audioButton, &settingsButton,
                            &typingPiano, &typingOptions, &recordNotes, &midiMappings })
