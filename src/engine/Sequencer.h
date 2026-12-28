@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 
 namespace musika::plugins { class HostedProcessor; }
 
@@ -263,6 +264,11 @@ public:
     void triggerMetronomeAudition(bool downbeat) noexcept;
     void syncMetronomePhase() noexcept;
     void setRenderMode(bool offline) noexcept;
+    void setLoopEnabled(bool enabled) noexcept;
+    bool isLoopEnabled() const noexcept;
+    void setLoopRange(double startBeat, double endBeat) noexcept;
+    void clearLoopRange() noexcept;
+    std::optional<std::pair<double, double>> getLoopRange() const noexcept;
     void setRecordingArmed(bool armed) noexcept;
     void setInputChannelMap(bool enabled, std::uint64_t mask) noexcept;
     void setLatencyState(PlaybackTrackingMode mode, int rtlSamples) noexcept;
@@ -364,8 +370,16 @@ private:
         float gain {};
         bool active {};
     };
+    struct EffectiveLoop
+    {
+        double start {};
+        double end {};
+        bool active { false };
+        bool ranged { false };
+    };
     struct MixBlock;
 
+    EffectiveLoop resolveLoopBounds(bool song, double fullEnd, bool isRender, bool recActive) const noexcept;
     void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
     bool initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
                           int pitch, float velocity, float notePan, double durationBeats,
@@ -432,6 +446,11 @@ private:
     std::atomic<std::uint32_t> metroTimeSig { (4u << 16) | 4u };
     std::atomic<double> tempoNudge { 1.0 };
     std::atomic<bool> renderMode { false };
+    std::atomic<bool> loopEnabled { true };
+    std::atomic<bool> loopRangeActive { false };
+    std::atomic<double> loopStartBeat { 0.0 };
+    std::atomic<double> loopEndBeat { 0.0 };
+    std::atomic<std::uint32_t> loopRangeSeq { 0 }; // seqlock: odd=writing, even=stable
     std::atomic<bool> recordingArmed { false };
     std::atomic<std::uint32_t> auditionDownbeatPending { 0 };
     std::atomic<std::uint32_t> auditionOffbeatPending { 0 };

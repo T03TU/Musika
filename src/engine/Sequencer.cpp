@@ -1063,6 +1063,108 @@ void Sequencer::setRenderMode(bool offline) noexcept
     renderMode.store(offline, std::memory_order_release);
 }
 
+void Sequencer::setLoopEnabled(bool enabled) noexcept
+{
+    loopEnabled.store(enabled, std::memory_order_release);
+}
+
+bool Sequencer::isLoopEnabled() const noexcept
+{
+    return loopEnabled.load(std::memory_order_acquire);
+}
+
+void Sequencer::setLoopRange(double startBeat, double endBeat) noexcept
+{
+    if (!std::isfinite(startBeat) || !std::isfinite(endBeat)
+        || startBeat < 0.0 || endBeat <= startBeat)
+    {
+        clearLoopRange();
+        return;
+    }
+    const auto s = loopRangeSeq.load(std::memory_order_relaxed);
+    loopRangeSeq.store(s + 1u, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    loopStartBeat.store(startBeat, std::memory_order_relaxed);
+    loopEndBeat.store(endBeat, std::memory_order_relaxed);
+    loopRangeActive.store(true, std::memory_order_relaxed);
+    loopRangeSeq.store(s + 2u, std::memory_order_release);
+}
+
+void Sequencer::clearLoopRange() noexcept
+{
+    const auto s = loopRangeSeq.load(std::memory_order_relaxed);
+    loopRangeSeq.store(s + 1u, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    loopRangeActive.store(false, std::memory_order_relaxed);
+    loopStartBeat.store(0.0, std::memory_order_relaxed);
+    loopEndBeat.store(0.0, std::memory_order_relaxed);
+    loopRangeSeq.store(s + 2u, std::memory_order_release);
+}
+
+std::optional<std::pair<double, double>> Sequencer::getLoopRange() const noexcept
+{
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        const auto seq0 = loopRangeSeq.load(std::memory_order_acquire);
+        if ((seq0 & 1u) != 0u)
+            continue;
+        const bool active = loopRangeActive.load(std::memory_order_relaxed);
+        const double start = loopStartBeat.load(std::memory_order_relaxed);
+        const double end = loopEndBeat.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const auto seq1 = loopRangeSeq.load(std::memory_order_relaxed);
+        if (seq0 == seq1)
+        {
+            if (active && std::isfinite(start) && std::isfinite(end) && start >= 0.0 && end > start)
+                return std::pair<double, double> { start, end };
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+Sequencer::EffectiveLoop Sequencer::resolveLoopBounds(bool song, double fullEnd, bool isRender, bool recActive) const noexcept
+{
+    if (isRender || !loopEnabled.load(std::memory_order_acquire) || fullEnd <= 0.0)
+        return {};
+    if (song && recActive)
+        return {};
+
+    bool selActive = false;
+    double selStart = 0.0;
+    double selEnd = 0.0;
+    const auto seq0 = loopRangeSeq.load(std::memory_order_acquire);
+    bool seqValid = false;
+    if ((seq0 & 1u) == 0u)
+    {
+        selActive = loopRangeActive.load(std::memory_order_relaxed);
+        selStart = loopStartBeat.load(std::memory_order_relaxed);
+        selEnd = loopEndBeat.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        seqValid = (seq0 == loopRangeSeq.load(std::memory_order_relaxed));
+    }
+
+    if (seqValid && selActive && std::isfinite(selStart) && std::isfinite(selEnd)
+        && selStart >= 0.0 && selEnd > selStart)
+    {
+        if (!song)
+        {
+            if (selStart < fullEnd)
+            {
+                const double clampedEnd = std::min(selEnd, fullEnd);
+                if (selStart < clampedEnd)
+                    return { selStart, clampedEnd, true, true };
+            }
+            return { 0.0, fullEnd, true, false };
+        }
+        return { selStart, selEnd, true, true };
+    }
+
+    if (song && beat >= fullEnd)
+        return {};
+    return { 0.0, fullEnd, true, false };
+}
+
 void Sequencer::setRecordingArmed(bool armed) noexcept
 {
     recordingArmed.store(armed, std::memory_order_release);
@@ -2360,7 +2462,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     const double metroBarBeats = static_cast<double>(metro.timeSigNum) * metroBeatStep;
 
     const auto requested = command.load();
-    if ((requested & ~(playingBit | songBit)) != (lastCommand & ~(playingBit | songBit)))
+    const bool didReset = (requested & ~(playingBit | songBit)) != (lastCommand & ~(playingBit | songBit));
+    if (didReset)
     {
         beat = seekBeat.load();
         beatRemainder = 0.0;
@@ -2427,6 +2530,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         beatRemainder = 0.0;
     }
     const bool beyondSongEnd = song && beat > 0.0 && beat >= end;
+    const auto loop = resolveLoopBounds(song, end, isRender, recActive);
+    bool entryJumpResetOvershoot = didReset || !wasPlaying;
     const auto take = live && playing && !song ? live->recordingTake() : 0u;
     if (take != recordingTake)
     {
@@ -2520,14 +2625,48 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     };
 
     if (song && current != nullptr)
+    {
+        const double prefetchBeat = (playing && precountBeatsLeft <= 0.0 && loop.active && loop.ranged && beat >= loop.end)
+            ? loop.start : beat;
         for (const auto& audio : current->audioClips)
         {
-            if (audio.start > beat + current->bpm / 120.0)
+            if (audio.start > prefetchBeat + current->bpm / 120.0)
                 break;
-            if (audio.end > beat && (!audio.hasSampler || audio.samplerSample == nullptr))
+            if (audio.end > prefetchBeat && (!audio.hasSampler || audio.samplerSample == nullptr))
                 audio.stream->prefetch(static_cast<double>(audio.clip.sourceStart)
-                    + std::max(0.0, beat - audio.start) * 60.0 / current->bpm * audio.stream->sampleRate());
+                    + std::max(0.0, prefetchBeat - audio.start) * 60.0 / current->bpm * audio.stream->sampleRate());
         }
+    }
+
+    const auto wrapToLoopStart = [&]() noexcept
+    {
+        const double overshoot = (!entryJumpResetOvershoot && beat < loop.end + 1.0)
+            ? std::max(0.0, beat - loop.end)
+            : 0.0;
+        entryJumpResetOvershoot = false;
+        const double span = std::max(epsilon, loop.end - loop.start);
+        beat = loop.start + std::fmod(overshoot, span);
+        beatRemainder = 0.0;
+        previousFrameBeat = beat - 2.0 * epsilon;
+        if (!song)
+        {
+            eventIndex = events == nullptr
+                ? 0u
+                : static_cast<std::size_t>(after(*events, previousFrameBeat + epsilon) - events->begin());
+            if (take != 0)
+                recordingLoopOffset += (loop.end - loop.start);
+        }
+        else
+        {
+            clipMix->staticAutomationValid = false;
+            clipMix->clipFilterCount = 0;
+            panicMidi = true;
+        }
+        const double shifted = beat - syncPhaseOffset;
+        const double nearestBeat = std::round(shifted / metroBeatStep) * metroBeatStep;
+        const auto currentIdx = static_cast<std::int64_t>(std::floor((shifted + epsilon) / metroBeatStep));
+        metroLastBeatIndex = std::abs(shifted - nearestBeat) < 1.0e-5 ? currentIdx - 1 : currentIdx;
+    };
 
     bool missed = false;
     std::array<StereoPeak, maxBusCount> peaks {};
@@ -2537,6 +2676,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     const auto busCount = current == nullptr ? 0 : current->buses.size();
     for (int offset = 0; offset < frames;)
     {
+        bool wrappedThisSubBlock = false;
+        if (playing && precountBeatsLeft <= 0.0 && loop.active
+            && (beat + epsilon >= loop.end || (loop.ranged && offset == 0 && beat >= loop.end)))
+        {
+            wrapToLoopStart();
+            wrappedThisSubBlock = true;
+        }
+
         const int remainingFrames = frames - offset;
         int count = std::min(blockFrames, remainingFrames);
         if (current != nullptr && current->hasAutomation)
@@ -2567,6 +2714,17 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
             if (needFineStep)
                 count = std::min(automationControlFrames, remainingFrames);
+        }
+        if (playing && precountBeatsLeft <= 0.0 && loop.active && current != nullptr)
+        {
+            const double clampBpm = (current->workingBpm > 0.0 ? current->workingBpm : current->bpm) * nudge;
+            const double clampStep = clampBpm / (60.0 * sampleRate);
+            if (clampStep > 0.0)
+            {
+                const double framesToLoopEnd = std::ceil((loop.end - beat - epsilon) / clampStep);
+                if (std::isfinite(framesToLoopEnd) && framesToLoopEnd < static_cast<double>(count))
+                    count = std::max(1, static_cast<int>(framesToLoopEnd));
+            }
         }
         const auto blockBeat = beat;
         const auto sendPanic = std::exchange(panicMidi, false);
@@ -2661,17 +2819,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 liveTailSeconds = std::max(0.0, liveTailSeconds - count / sampleRate);
         }
 
-        if (offset == 0 && playing && precountBeatsLeft <= 0.0 && (restoreVoices || restartMidi || (sendPanic && beat > 0.0)))
+        if (offset == 0 && playing && precountBeatsLeft <= 0.0
+            && (restoreVoices || restartMidi || (sendPanic && !wrappedThisSubBlock && beat > 0.0)))
             restoreAtPlayhead(!restoreVoices);
-
-        if (playing && precountBeatsLeft <= 0.0 && beat + epsilon >= end && !song)
-        {
-            beat = std::max(0.0, beat - end);
-            if (take != 0)
-                recordingLoopOffset += end;
-            beatRemainder = 0.0;
-            eventIndex = 0;
-        }
 
         if (current)
             evaluateAutomationSubBlock(count, sampleRate, song, playing, precountBeatsLeft > 0.0, nudge);
@@ -3178,15 +3328,9 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             }
             else
             {
-                if (playing && beat + epsilon >= end && !song)
-                {
-                    beat = std::max(0.0, beat - end);
-                    if (take != 0)
-                        recordingLoopOffset += end;
-                    beatRemainder = 0.0;
-                    eventIndex = 0;
-                }
-                if (playing && (!song || recActive || beat + epsilon < end))
+                if (playing && loop.active && beat + epsilon >= loop.end)
+                    wrapToLoopStart();
+                if (playing && (recActive || loop.active || beat + epsilon < end))
                 {
                     if (recActive && precountBeatsLeft <= 0.0 && !recSession->hasStartBeat.load(std::memory_order_relaxed))
                     {
@@ -3541,14 +3685,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         offset += count;
     }
 
-    if (song && !recActive && (requested & playingBit) != 0 && precountBeatsLeft <= 0.0 && (end <= 0.0 || beat + epsilon >= end))
+    if (!recActive && !loop.active && (requested & playingBit) != 0 && precountBeatsLeft <= 0.0 && (end <= 0.0 || beat + epsilon >= end))
     {
         auto expected = requested;
         if (command.compare_exchange_strong(expected, requested & ~playingBit))
         {
-            if (!beyondSongEnd)
+            if (!(song && beyondSongEnd))
             {
-                const double savedStart = songStartBeat.load(std::memory_order_relaxed);
+                const double savedStart = (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
                 beat = (savedStart >= 0.0 && savedStart < end) ? savedStart : 0.0;
             }
             beatRemainder = 0.0;
