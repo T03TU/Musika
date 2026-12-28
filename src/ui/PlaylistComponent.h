@@ -49,6 +49,11 @@ public:
     void clearAutomationNodeSelection() noexcept { selectedAutoNodes.clear(); repaint(); }
     const std::set<int>& getSelectedClips() const noexcept { return selectedClips; }
     bool isClipSelected(int clipId) const noexcept { return clipId != 0 && (clipId == selected || selectedClips.count(clipId) > 0); }
+    bool isInteracting() const noexcept
+    {
+        return seeking || rulerSelecting || clipMarquee || original.has_value()
+            || !multiOriginal.empty() || autoGesture != AutoGesture::none;
+    }
 
     int patternId { 1 };
     engine::Tick snap { engine::ticksPerBar };
@@ -57,10 +62,12 @@ public:
     double startMarkerBeat { 0.0 };
     bool stepMode { false };
     bool slideMode { false };
+    bool loopEnabled { true };
     std::optional<std::pair<engine::Tick, engine::Tick>> timeSelection;
 
     std::function<void()> onEdit;
     std::function<void(double)> onSeek;
+    std::function<void(std::optional<std::pair<engine::Tick, engine::Tick>>)> onTimeSelectionChanged;
     std::function<void(const juce::File&, int, engine::Tick)> onImport;
     std::function<void(int, int, engine::Tick)> onPlaceAudio;
     std::function<void(int, int, engine::Tick)> onPlacePattern;
