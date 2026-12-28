@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Universal Looper & Timeline Autoscroller
+
+- Added lock-free **Universal Looper** support in `Sequencer` (`src/engine/Sequencer.h/.cpp`) using atomic state and a writer-release/reader-acquire seqlock (`loopRangeSeq`) with sub-block clamping so pattern, audio, and automation clips never straddle wrap boundaries. Both **Pattern mode** (`[0, patternEnd)`) and **Song mode** (`[0, songEnd)`) loop by default, with clean MIDI note-off/panic, `staticAutomationValid` reset, clip filter reset, and metronome phase resync on wrap.
+- Added Playlist ruler loop-range selection (`Ctrl + Left-drag` on `timeSelection` with **Alt** snap bypass, horizontal edge auto-scrolling, dimmed highlight when looping is disabled, and crisp ruler edge ticks) via `PlaylistComponent::onTimeSelectionChanged`. Ranges are session-only (cleared on project load/new, no schema bump from **v14**), clamp to `patternEnd` in Pattern mode, preserve `beyondSongEnd` parking when no range is set, and jump immediately to `loopStart` when starting/seeking past `loopEnd` with a range active.
+- Added safety guards ensuring offline WAV export (`setRenderMode(true)`) never loops, Song-mode audio recording suppresses auto-looping, and Pattern-mode MIDI overdub recording accumulates `recordingLoopOffset += (loopEnd - loopStart)`.
+- Updated **Ctrl + D** (`Shortcut::deselectNotes`, **"Deselect / Clear loop"**) precedence to clear Piano Roll note selection → Playlist loop range → Playlist selected clips (alongside ruler right-click/double-click and **Tools → Clear time selection**).
+- Added header-only **Timeline Autoscroller** (`src/ui/TimelineAutoScroller.h`) supporting **Off** (`0`), **Page turn** (`1`, default), and **Continuous** (`2`, `35%` anchor) modes across the **Playlist** (Song mode), **Piano Roll** (Pattern mode), and multi-bar **Channel Rack** (Pattern mode), yielding to active user drags and edits.
+- Added **Loop** (`loopButton`) and **Auto-scroll** (`autoScrollButton`, left-click toggles Off/last active, right-click opens mode menu) controls to the **Transport** ribbon section (`298 / 330 px`) and persisted `loopEnabled` and `autoScrollMode` in `workspace.xml`. Added [LOOPER_AUTOSCROLL_SPEC.md](docs/LOOPER_AUTOSCROLL_SPEC.md) and updated [WORKSPACE_UI_SPEC.md](docs/WORKSPACE_UI_SPEC.md), [USER_GUIDE.md](docs/USER_GUIDE.md), and [SMOKE_TEST_CHECKLIST.md](docs/SMOKE_TEST_CHECKLIST.md).
+
 ### Plugin Subwindows, Custom Title Bars & Live Theming
 
 - Added `PluginWindowHost`, `PluginWindowFrame`, and `ExternalPluginWindow` (`src/ui/PluginWindowFrame.h/.cpp`) giving all native plugin/effect editors (**Hexion**, **OCTAFORM**, **KINETIK**, **Channel Sampler**, **Automation Clip**, and built-in **Effects**) and hosted VST3 plugins a unified custom theme-synced `30 px` title bar (`setUsingNativeTitleBar(false)`, `WorkspaceTheme::pluginTitleBarHeight = 30`), a `1 px` focus border, and zero-teardown **Detach** (`↗`) / **Attach** (`↙`) hosting (button or title-bar double-click).
