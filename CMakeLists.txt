@@ -265,6 +265,7 @@ add_executable(MusikaTests
     tests/MidiImporterTests.cpp
     tests/PianoRollComponentTests.cpp
     tests/PlaylistComponentTests.cpp
+    tests/ChannelRackComponentTests.cpp
     tests/WorkspaceTests.cpp
     tests/StartupSplashTests.cpp
     tests/BrowserTests.cpp
