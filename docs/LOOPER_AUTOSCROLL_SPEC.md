@@ -4,7 +4,7 @@ Musika's **Universal Looper** and **Timeline Autoscroller** provide seamless, sa
 
 ## Design Summary
 
-- **Full-length looping by default**: Both **Pattern mode** (`[0, patternEnd)`) and **Song mode** (`[0, songEnd)`) loop continuously when the Transport **Loop** toggle is enabled (`loopEnabled = true` by default, persisted in `workspace.xml`).
+- **Full-length looping by default**: **Pattern mode** (`[0, patternEnd)`) and **Song mode** (`[songStartBeat, songEnd)`, starting at `0` when the start marker is at the beginning) loop continuously when the Transport **Loop** toggle is enabled (`loopEnabled = true` by default, persisted in `workspace.xml`).
 - **Session-only ruler loop range**: `Ctrl + Left-drag` on the Playlist ruler (`timeSelection`) defines an explicit `[loopStart, loopEnd)` loop region for the current session. It is cleared automatically on **New** / **Open** project so it never alters the `.musika` project schema (`v14`).
 - **Safety-first guards**: Offline WAV export (`setRenderMode(true)`) never loops; Song-mode audio recording suppresses auto-looping; Pattern-mode MIDI overdub recording preserves continuity by accumulating `recordingLoopOffset += (loopEnd - loopStart)`.
 - **Three-mode Timeline Autoscroller**: Follows the playhead in **Off** (`0`), **Page turn** (`1`, default), or **Continuous** (`2`, `35%` viewport anchor) mode across the **Playlist** (Song mode), **Piano Roll** (Pattern mode), and multi-bar **Channel Rack** (Pattern mode), always yielding while the user drags or edits.
@@ -56,8 +56,8 @@ std::optional<std::pair<double, double>> getLoopRange() const noexcept;
 | **Pattern mode** | `!song && fullEnd > 0` with no active range (or `selStart >= fullEnd`) | `[0, fullEnd)` (`ranged = false`) | Loops the full active pattern |
 | **Song mode** | `song && recActive` | Disabled (`active = false`) | Audio recording suppresses auto-looping |
 | **Song mode** | `song && !recActive && fullEnd > 0` with active ruler range and `selEnd > selStart` | `[selStart, selEnd)` (`ranged = true`) | Allowed even when `selEnd > songEnd` |
-| **Song mode** | `song && !recActive && fullEnd > 0` with no active range and `beat < fullEnd` | `[0, fullEnd)` (`ranged = false`) | Loops the full arrangement |
-| **Song mode (parked)** | `song && !recActive` with no active range and `beat >= fullEnd` | Disabled (`active = false`) | Preserves `beyondSongEnd` parking |
+| **Song mode** | `song && !recActive && fullEnd > 0` with no active range and `beat < fullEnd` | `[startMarker, fullEnd)` (`ranged = false`) | Loops from `songStartBeat` (if `0 <= songStartBeat < fullEnd`, else `0`) to the end of the final bar, including when a block ends right on `fullEnd` |
+| **Song mode (parked)** | `song && !recActive` with no active range and `beat >= fullEnd` (unless `beat <= fullEnd + epsilon` with valid `songStartBeat < fullEnd`) | Disabled (`active = false`) | Preserves `beyondSongEnd` parking |
 
 ### Starting & Seeking Past `loopEnd`
 

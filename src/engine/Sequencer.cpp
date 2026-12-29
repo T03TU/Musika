@@ -1181,9 +1181,15 @@ Sequencer::EffectiveLoop Sequencer::resolveLoopBounds(bool song, double fullEnd,
         return { selStart, selEnd, true, true };
     }
 
+    const double savedStart = song ? songStartBeat.load(std::memory_order_relaxed) : 0.0;
+    const bool validSongStart = std::isfinite(savedStart) && savedStart >= 0.0 && savedStart < fullEnd;
     if (song && beat >= fullEnd)
+    {
+        if (validSongStart && beat <= fullEnd + epsilon)
+            return { savedStart, fullEnd, true, false };
         return {};
-    return { 0.0, fullEnd, true, false };
+    }
+    return { (song && validSongStart) ? savedStart : 0.0, fullEnd, true, false };
 }
 
 void Sequencer::setRecordingArmed(bool armed) noexcept
@@ -2710,7 +2716,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     if (song && current != nullptr)
     {
         const double lookaheadBeats = std::max(1.0, current->bpm / 30.0);
-        const double prefetchBeat = (playing && precountBeatsLeft <= 0.0 && loop.active && loop.ranged && beat >= loop.end)
+        const double prefetchBeat = (playing && precountBeatsLeft <= 0.0 && loop.active && beat >= loop.end)
             ? loop.start : beat;
         for (const auto& audio : current->audioClips)
         {

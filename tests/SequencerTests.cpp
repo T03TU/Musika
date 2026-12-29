@@ -342,6 +342,92 @@ TEST_CASE("Song mode loops back to 0 when looper is enabled")
     CHECK(sequencer.position() == Approx(1.0));
 }
 
+TEST_CASE("Song mode loops back to start marker when no loop range is set")
+{
+    auto project = oneShot();
+    project.addChannel("StartPulse", {}, project.channels.front().sample);
+    project.channels[0].destination = 0;
+    project.channels[0].mix = { 1.0f, -1.0f, false };
+    project.channels[1].destination = 1;
+    project.channels[1].mix = { 1.0f, 1.0f, false };
+
+    // Pattern 1 fires bus 0 at bar 0 (before start marker)
+    project.patterns[0].data.getChannels()[0].steps[0] = true;
+
+    // Pattern 2 fires bus 1 at bar 1 (at start marker, beat 4.0)
+    NamedPattern p2 { 2, Pattern("Bar 2") };
+    p2.data.addChannel("Pulse");
+    p2.data.addChannel("StartPulse");
+    p2.data.getChannels()[1].steps[0] = true;
+    project.patterns.push_back(std::move(p2));
+
+    // Pattern 3 is silent at bar 2 (songEnd = 12.0 beats = 600 frames at 120 bpm, 100 Hz)
+    NamedPattern p3 { 3, Pattern("Bar 3") };
+    p3.data.addChannel("Pulse");
+    p3.data.addChannel("StartPulse");
+    project.patterns.push_back(std::move(p3));
+
+    project.clips = {
+        { 1, 0, 0, 1 },
+        { 2, 0, ticksPerBar, 2 },
+        { 3, 0, 2 * ticksPerBar, 3 }
+    };
+
+    SECTION("Wraps across a block straddling songEnd")
+    {
+        Sequencer sequencer;
+        sequencer.publish(project, 1);
+        sequencer.setSongMode(true);
+        REQUIRE(sequencer.isLoopEnabled());
+        REQUIRE_FALSE(sequencer.getLoopRange().has_value());
+
+        sequencer.seek(4.0, true);
+        sequencer.togglePlay();
+
+        const auto first = render(sequencer, 350);  // beats [4.0, 11.0)
+        const auto second = render(sequencer, 100); // beats [11.0, 12.0) -> wraps to 4.0 -> [4.0, 5.0)
+        const auto third = render(sequencer, 400);  // beats [5.0, 12.0) -> wraps to 4.0 -> [4.0, 5.0)
+
+        // Bar 0 (before start marker) never triggers
+        CHECK(first.getMagnitude(0, 0, 350) == 0.0f);
+        CHECK(second.getMagnitude(0, 0, 100) == 0.0f);
+        CHECK(third.getMagnitude(0, 0, 400) == 0.0f);
+
+        // Bar 1 fires at start, wraps 12->4 at offset 50 of second block, and again at offset 350 of third block
+        CHECK(first.getSample(1, 0) == Approx(0.25f));
+        CHECK(first.getMagnitude(1, 1, 349) == 0.0f);
+        CHECK(second.getMagnitude(1, 0, 50) == 0.0f);
+        CHECK(second.getSample(1, 50) == Approx(0.25f));
+        CHECK(second.getMagnitude(1, 51, 49) == 0.0f);
+        CHECK(third.getMagnitude(1, 0, 350) == 0.0f);
+        CHECK(third.getSample(1, 350) == Approx(0.25f));
+        CHECK(third.getMagnitude(1, 351, 49) == 0.0f);
+        CHECK(sequencer.isPlaying());
+        CHECK(sequencer.position() == Approx(5.0));
+    }
+
+    SECTION("Wraps cleanly when a block ends right on songEnd")
+    {
+        Sequencer sequencer;
+        sequencer.publish(project, 1);
+        sequencer.setSongMode(true);
+        sequencer.seek(4.0, true);
+        sequencer.togglePlay();
+
+        const auto pass1 = render(sequencer, 400); // beats [4.0, 12.0] ending exactly at songEnd
+        const auto pass2 = render(sequencer, 100); // wraps 12.0 -> 4.0 -> [4.0, 6.0)
+
+        CHECK(pass1.getMagnitude(0, 0, 400) == 0.0f);
+        CHECK(pass1.getSample(1, 0) == Approx(0.25f));
+        CHECK(pass1.getMagnitude(1, 1, 399) == 0.0f);
+        CHECK(pass2.getMagnitude(0, 0, 100) == 0.0f);
+        CHECK(pass2.getSample(1, 0) == Approx(0.25f));
+        CHECK(pass2.getMagnitude(1, 1, 99) == 0.0f);
+        CHECK(sequencer.isPlaying());
+        CHECK(sequencer.position() == Approx(6.0));
+    }
+}
+
 TEST_CASE("Song mode loops within specified ruler range")
 {
     auto project = oneShot();
