@@ -138,6 +138,12 @@ jobs:
           & cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Generate sample projects for unit tests
+        shell: pwsh
+        run: |
+          python scripts/pack_installer.py --generate-demos samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build and run Release unit tests
         shell: pwsh
         run: |
