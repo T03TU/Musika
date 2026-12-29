@@ -358,6 +358,7 @@ struct Sequencer::MixBlock
         const PlaybackEvent* next {};
         const PlaybackEvent* end {};
         double offset {};
+        int lane { -1 };
     };
     struct ClipFilterState
     {
@@ -419,6 +420,9 @@ struct Sequencer::MixBlock
     Plane metroLeft {}, metroRight {};
     Plane extLeft {}, extRight {};
     Plane clipScratchLeft {}, clipScratchRight {};
+    std::array<float, maxChannels> channelPeaks {};
+    std::array<float, maxLanes> lanePeaks {};
+    std::array<int, maxChannels> lastLaneForChannel {};
 };
 
 namespace
@@ -595,6 +599,7 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
                     : destination(clip.destination);
 
                 PlaybackAudioClip entry { routed, asset->stream, start, end };
+                entry.lane = clip.lane;
                 if (linked != nullptr)
                 {
                     entry.hasSampler = true;
@@ -622,7 +627,8 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
                         start,
                         end,
                         clip.automationStart,
-                        clip.automationLength
+                        clip.automationLength,
+                        clip.lane
                     });
                     break;
                 }
@@ -630,7 +636,7 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
         }
         else if (const auto* pattern = project.findPattern(clip.patternId))
         {
-            patternClips.push_back({ start, end, static_cast<std::size_t>(pattern - project.patterns.data()) });
+            patternClips.push_back({ start, end, static_cast<std::size_t>(pattern - project.patterns.data()), clip.lane });
         }
     }
 
@@ -893,7 +899,10 @@ PlaybackSnapshot::PlaybackSnapshot(const Project& project, int activePatternId, 
                 hasInternalInput.set(static_cast<std::size_t>(send.destination));
 }
 
-Sequencer::Sequencer() : clipMix(std::make_unique<MixBlock>()) {}
+Sequencer::Sequencer() : clipMix(std::make_unique<MixBlock>())
+{
+    clipMix->lastLaneForChannel.fill(-1);
+}
 
 Sequencer::~Sequencer()
 {
@@ -1245,6 +1254,20 @@ StereoPeak Sequencer::extStereoMeter(int bus) const noexcept
     return { meter.left.load(std::memory_order_relaxed), meter.right.load(std::memory_order_relaxed) };
 }
 
+float Sequencer::channelMeter(int channel) const noexcept
+{
+    if (!juce::isPositiveAndBelow(channel, maxChannels))
+        return 0.0f;
+    return channelMeters[static_cast<std::size_t>(channel)].load(std::memory_order_relaxed);
+}
+
+float Sequencer::laneMeter(int lane) const noexcept
+{
+    if (!juce::isPositiveAndBelow(lane, maxLanes))
+        return 0.0f;
+    return laneMeters[static_cast<std::size_t>(lane)].load(std::memory_order_relaxed);
+}
+
 AutomationTelemetry Sequencer::getAutomationTelemetry(int channelId) const noexcept
 {
     for (const auto& slot : automationTelemetry)
@@ -1553,6 +1576,15 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
             automationTelemetry[autoChIdx].scaled.store(eval.scaled, std::memory_order_relaxed);
             automationTelemetry[autoChIdx].active.store(true, std::memory_order_release);
         }
+        if (playing && !inPrecountState && autoCh.channelIndex < maxChannels
+            && (autoCh.channelIndex >= current->workingChannels.size()
+                || !current->workingChannels[autoCh.channelIndex].mix.muted))
+        {
+            const float autoLevel = 0.35f + 0.65f * static_cast<float>(
+                std::clamp(std::isfinite(eval.combined) ? eval.combined : 0.0, 0.0, 1.0));
+            clipMix->channelPeaks[autoCh.channelIndex] =
+                std::max(clipMix->channelPeaks[autoCh.channelIndex], autoLevel);
+        }
         for (const auto& link : autoCh.links)
         {
             if (!link.target.resolved || link.target.trackedSlotIdx < 0)
@@ -1596,6 +1628,15 @@ void Sequencer::evaluateAutomationSubBlock(int count, double sampleRate, bool so
                 + std::max(0.0, beat - clip.startBeat) * static_cast<double>(ticksPerBeat);
             const auto eval = evaluateAutomationClip(autoCh.data, localTicks);
             driveChannelLinks(clip.autoChannelIdx, eval);
+            if (playing && !inPrecountState && clip.lane >= 0 && clip.lane < maxLanes
+                && (autoCh.channelIndex >= current->workingChannels.size()
+                    || !current->workingChannels[autoCh.channelIndex].mix.muted))
+            {
+                const float autoLevel = 0.35f + 0.65f * static_cast<float>(
+                    std::clamp(std::isfinite(eval.combined) ? eval.combined : 0.0, 0.0, 1.0));
+                clipMix->lanePeaks[static_cast<std::size_t>(clip.lane)] =
+                    std::max(clipMix->lanePeaks[static_cast<std::size_t>(clip.lane)], autoLevel);
+            }
         }
     }
 
@@ -2015,7 +2056,8 @@ void Sequencer::applySamplerChoke(std::size_t channelIndex, int cutGroup, int ma
     }
 }
 
-void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double elapsedBeats, int frame) noexcept
+void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double elapsedBeats, int frame,
+                        int songLane) noexcept
 {
     if (event.channel >= current->channels.size() || event.pitch < 0 || event.pitch > 127)
         return;
@@ -2024,6 +2066,20 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
     auto& liveMidiCounts = clipMix->liveMidiCounts;
     if (event.isMuted())
         return;
+    const auto recordTriggerActivity = [&]() noexcept
+    {
+        if (event.channel < maxChannels && !current->workingChannels[event.channel].mix.muted && event.velocity > 0.0f)
+        {
+            const float bump = std::clamp(event.velocity, 0.25f, 1.0f);
+            clipMix->channelPeaks[event.channel] = std::max(clipMix->channelPeaks[event.channel], bump);
+            if (songLane >= 0 && songLane < maxLanes)
+            {
+                clipMix->lastLaneForChannel[event.channel] = songLane;
+                clipMix->lanePeaks[static_cast<std::size_t>(songLane)] =
+                    std::max(clipMix->lanePeaks[static_cast<std::size_t>(songLane)], bump);
+            }
+        }
+    };
     const auto& channel = current->channels[event.channel];
     const auto noteDuration = event.duration == 0.0 ? 0.25 : event.duration;
     const double hostBpm = current->workingBpm > 0.0 ? current->workingBpm : current->bpm;
@@ -2119,6 +2175,7 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
             if (!wasActive)
                 ++clipMix->activeAutomationVoiceCount;
             clipMix->staticAutomationValid = false;
+            recordTriggerActivity();
         }
         return;
     }
@@ -2140,6 +2197,7 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
             midiVoices[midiVoiceCount++] = {
                 event.channel, resolvedPitch, noteDuration - elapsedBeats, token, event.velocity, event.pan, noteDuration, event.colorGroup
             };
+            recordTriggerActivity();
         }
         return;
     }
@@ -2164,6 +2222,7 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
                 processor->note(event.pitch, event.velocity, frame, 0, 0.0f, 0.0, midiCh);
             midiVoices[midiVoiceCount++] = { event.channel, event.pitch, noteDuration - elapsedBeats, 0,
                                              event.velocity, event.pan, noteDuration, event.colorGroup };
+            recordTriggerActivity();
         }
         return;
     }
@@ -2178,6 +2237,7 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
         return;
 
     nextVoiceCandidate.colorGroup = event.colorGroup;
+    nextVoiceCandidate.lane = songLane;
     nextVoiceCandidate.finePitchSemi = event.finePitchSemi;
     const float targetPitchSemi = static_cast<float>(event.pitch) + event.finePitchSemi;
     nextVoiceCandidate.currentPitchSemi = targetPitchSemi;
@@ -2207,6 +2267,7 @@ void Sequencer::trigger(const PlaybackEvent& event, double sampleRate, double el
 
     const auto slot = activeVoices < voices.size() ? activeVoices++ : nextVoice++ % voices.size();
     voices[slot] = nextVoiceCandidate;
+    recordTriggerActivity();
 }
 
 std::uint32_t Sequencer::nextHexionNote() noexcept
@@ -2363,6 +2424,7 @@ void Sequencer::resetPlaybackState(double targetBeat, double metroBeatStep) noex
     nextVoice = 0;
     clipMix->clipFilterCount = 0;
     clipMix->equalizers = {};
+    clipMix->lastLaneForChannel.fill(-1);
     for (auto& av : clipMix->automationVoices)
         if (!av.live)
             av.active = false;
@@ -2623,14 +2685,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     const auto restoreAtPlayhead = [&](bool midiOnly)
     {
         const auto lookback = std::max(current->longestVoiceBeats, current->maxPatternBeats);
-        const auto restore = [&](const auto& items, double start)
+        const auto restore = [&](const auto& items, double start, int songLane)
         {
             const auto endOfRange = after(items, previousFrameBeat + epsilon - start);
             for (auto event = after(items, beat - start - lookback); event < endOfRange; ++event)
                 if (!midiOnly
                     || isHostedInstrument(current->channels[event->channel].instrument.kind)
                     || current->channels[event->channel].instrument.kind == ProcessorKind::automation)
-                    trigger(*event, sampleRate, beat - start - event->beat);
+                    trigger(*event, sampleRate, beat - start - event->beat, 0, songLane);
         };
         if (song)
             for (const auto& clip : current->patternClips)
@@ -2638,10 +2700,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 if (clip.start >= beat)
                     break;
                 if (clip.end + lookback > beat && current->songPatterns[clip.pattern] != nullptr)
-                    restore(*current->songPatterns[clip.pattern], clip.start);
+                    restore(*current->songPatterns[clip.pattern], clip.start, clip.lane);
             }
         else if (events != nullptr)
-            restore(*events, 0.0);
+            restore(*events, 0.0, -1);
         restoreVoices = false;
     };
 
@@ -2701,6 +2763,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     bool missed = false;
     std::array<StereoPeak, maxBusCount> peaks {};
     std::array<StereoPeak, maxBusCount> extPeaks {};
+    clipMix->channelPeaks.fill(0.0f);
+    clipMix->lanePeaks.fill(0.0f);
     const bool extInputEnabled = inputMapEnabled.load(std::memory_order_acquire);
     const std::uint64_t extInputMask = activeInputMask.load(std::memory_order_acquire);
     const auto busCount = current == nullptr ? 0 : current->buses.size();
@@ -2899,7 +2963,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                 const auto lastEvent = after(sequence, last - clip.start);
                 if (first < lastEvent)
                     clipMix->patterns[patternCount++] = { sequence.data() + (first - sequence.begin()),
-                                                          sequence.data() + (lastEvent - sequence.begin()), clip.start };
+                                                          sequence.data() + (lastEvent - sequence.begin()), clip.start, clip.lane };
             }
 
             const auto findClipFilter = [&](int clipId, double startBeat) noexcept -> MixBlock::ClipFilterState&
@@ -2947,9 +3011,32 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     const int mixCount = endFrame - startFrame;
                     if (acMix.gain == 1.0f && acMix.pan == 0.0f)
                     {
-                        if (!audio.stream->mix(clipMix->left[bus].data() + startFrame, clipMix->right[bus].data() + startFrame,
-                                               mixCount, sourceFrame, sourceRate / sampleRate, audio.clip))
+                        if (audio.lane >= 0 && audio.lane < maxLanes)
+                        {
+                            std::fill_n(clipMix->clipScratchLeft.begin(), mixCount, 0.0f);
+                            std::fill_n(clipMix->clipScratchRight.begin(), mixCount, 0.0f);
+                            if (!audio.stream->mix(clipMix->clipScratchLeft.data(), clipMix->clipScratchRight.data(),
+                                                   mixCount, sourceFrame, sourceRate / sampleRate, audio.clip))
+                                missed = true;
+                            const auto rangeL = juce::FloatVectorOperations::findMinAndMax(
+                                clipMix->clipScratchLeft.data(), mixCount);
+                            const auto rangeR = juce::FloatVectorOperations::findMinAndMax(
+                                clipMix->clipScratchRight.data(), mixCount);
+                            const float clipPeak = std::max({ std::abs(rangeL.getStart()), std::abs(rangeL.getEnd()),
+                                                              std::abs(rangeR.getStart()), std::abs(rangeR.getEnd()) });
+                            clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)] =
+                                std::max(clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)], clipPeak);
+                            juce::FloatVectorOperations::add(clipMix->left[bus].data() + startFrame,
+                                                             clipMix->clipScratchLeft.data(), mixCount);
+                            juce::FloatVectorOperations::add(clipMix->right[bus].data() + startFrame,
+                                                             clipMix->clipScratchRight.data(), mixCount);
+                        }
+                        else if (!audio.stream->mix(clipMix->left[bus].data() + startFrame,
+                                                    clipMix->right[bus].data() + startFrame,
+                                                    mixCount, sourceFrame, sourceRate / sampleRate, audio.clip))
+                        {
                             missed = true;
+                        }
                     }
                     else
                     {
@@ -2958,13 +3045,18 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         if (!audio.stream->mix(clipMix->clipScratchLeft.data(), clipMix->clipScratchRight.data(),
                                                mixCount, sourceFrame, sourceRate / sampleRate, audio.clip))
                             missed = true;
+                        float clipPeak = 0.0f;
                         for (int i = 0; i < mixCount; ++i)
                         {
                             Stereo level { clipMix->clipScratchLeft[i], clipMix->clipScratchRight[i] };
                             level.apply(acMix);
                             clipMix->left[bus][startFrame + i] += level.left;
                             clipMix->right[bus][startFrame + i] += level.right;
+                            clipPeak = std::max(clipPeak, std::max(std::abs(level.left), std::abs(level.right)));
                         }
+                        if (audio.lane >= 0 && audio.lane < maxLanes)
+                            clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)] =
+                                std::max(clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)], clipPeak);
                     }
                     continue;
                 }
@@ -3026,6 +3118,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                     const bool useDeclick = s.declickMode != DeclickMode::outOnlyNoBleeding
                         || s.startOffset > 0.0f || s.tools.smpStart > 0.0f || s.tools.smpLength < 1.0f;
                     auto& filterState = findClipFilter(audio.clip.id, beat + startFrame * step);
+                    float clipPeak = 0.0f;
 
                     for (int f = startFrame; f < endFrame; ++f)
                     {
@@ -3126,7 +3219,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         level.apply(effectiveMix, s.circularPan);
                         clipMix->left[bus][f] += level.left;
                         clipMix->right[bus][f] += level.right;
+                        clipPeak = std::max(clipPeak, std::max(std::abs(level.left), std::abs(level.right)));
                     }
+                    if (audio.lane >= 0 && audio.lane < maxLanes)
+                        clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)] =
+                            std::max(clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)], clipPeak);
+                    if (audio.samplerChannelIdx >= 0 && audio.samplerChannelIdx < maxChannels)
+                        clipMix->channelPeaks[static_cast<std::size_t>(audio.samplerChannelIdx)] =
+                            std::max(clipMix->channelPeaks[static_cast<std::size_t>(audio.samplerChannelIdx)], clipPeak);
                     filterState.lastBeat = beat + endFrame * step;
                 }
                 else
@@ -3159,6 +3259,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         missed = true;
 
                     auto& filterState = findClipFilter(audio.clip.id, beat + startFrame * step);
+                    float clipPeak = 0.0f;
                     for (int i = 0; i < mixCount; ++i)
                     {
                         float l = clipMix->clipScratchLeft[i];
@@ -3174,7 +3275,14 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         level.apply(acMix, s.circularPan);
                         clipMix->left[bus][startFrame + i] += level.left;
                         clipMix->right[bus][startFrame + i] += level.right;
+                        clipPeak = std::max(clipPeak, std::max(std::abs(level.left), std::abs(level.right)));
                     }
+                    if (audio.lane >= 0 && audio.lane < maxLanes)
+                        clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)] =
+                            std::max(clipMix->lanePeaks[static_cast<std::size_t>(audio.lane)], clipPeak);
+                    if (audio.samplerChannelIdx >= 0 && audio.samplerChannelIdx < maxChannels)
+                        clipMix->channelPeaks[static_cast<std::size_t>(audio.samplerChannelIdx)] =
+                            std::max(clipMix->channelPeaks[static_cast<std::size_t>(audio.samplerChannelIdx)], clipPeak);
                     filterState.lastBeat = beat + endFrame * step;
                 }
             }
@@ -3300,6 +3408,16 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             {
                 clipMix->left[bus][frame] += level.left;
                 clipMix->right[bus][frame] += level.right;
+                if (playing && precountBeatsLeft <= 0.0)
+                {
+                    const float voicePeak = std::max(std::abs(level.left), std::abs(level.right));
+                    if (voice.channel < maxChannels)
+                        clipMix->channelPeaks[voice.channel] =
+                            std::max(clipMix->channelPeaks[voice.channel], voicePeak);
+                    if (voice.lane >= 0 && voice.lane < maxLanes)
+                        clipMix->lanePeaks[static_cast<std::size_t>(voice.lane)] =
+                            std::max(clipMix->lanePeaks[static_cast<std::size_t>(voice.lane)], voicePeak);
+                }
             }
 
             voice.elapsedSamples += 1.0;
@@ -3430,7 +3548,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         {
                             auto& cursor = clipMix->patterns[i];
                             while (cursor.next != cursor.end && cursor.offset + cursor.next->beat <= beat + epsilon)
-                                trigger(*cursor.next++, sampleRate, 0.0, frame);
+                                trigger(*cursor.next++, sampleRate, 0.0, frame, cursor.lane);
                         }
                     }
                     else if (events != nullptr)
@@ -3589,6 +3707,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         ? MixSettings { current->workingHexion[static_cast<std::size_t>(hIdx)].volume,
                                         current->workingHexion[static_cast<std::size_t>(hIdx)].pan, false }
                         : MixSettings {};
+                    float instPeak = 0.0f;
                     for (int frame = 0; frame < mixFrames; ++frame)
                     {
                         Stereo signal { left[frame], right[frame] };
@@ -3597,6 +3716,15 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
                         signal.apply(channel.mix);
                         clipMix->left[bus][frame] += signal.left;
                         clipMix->right[bus][frame] += signal.right;
+                        instPeak = std::max(instPeak, std::max(std::abs(signal.left), std::abs(signal.right)));
+                    }
+                    if (playing && precountBeatsLeft <= 0.0 && chIdx < maxChannels)
+                    {
+                        clipMix->channelPeaks[chIdx] = std::max(clipMix->channelPeaks[chIdx], instPeak);
+                        const int lane = clipMix->lastLaneForChannel[chIdx];
+                        if (lane >= 0 && lane < maxLanes)
+                            clipMix->lanePeaks[static_cast<std::size_t>(lane)] =
+                                std::max(clipMix->lanePeaks[static_cast<std::size_t>(lane)], instPeak);
                     }
                 }
             }
@@ -3770,6 +3898,23 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         update(meters[bus].right, peaks[bus].right, bus < busCount);
         update(extMeters[bus].left, extPeaks[bus].left, bus < busCount);
         update(extMeters[bus].right, extPeaks[bus].right, bus < busCount);
+    }
+    const bool showActivity = playing && precountBeatsLeft <= 0.0;
+    const auto activityDecay = static_cast<float>(std::exp(-static_cast<double>(frames) / (sampleRate * 0.14)));
+    const auto chCount = current == nullptr ? std::size_t { 0 } : std::min(current->channels.size(), channelMeters.size());
+    for (std::size_t ch = 0; ch < channelMeters.size(); ++ch)
+    {
+        const float next = (showActivity && ch < chCount)
+            ? std::max(clipMix->channelPeaks[ch], channelMeters[ch].load(std::memory_order_relaxed) * activityDecay)
+            : 0.0f;
+        channelMeters[ch].store(next, std::memory_order_relaxed);
+    }
+    for (std::size_t lane = 0; lane < laneMeters.size(); ++lane)
+    {
+        const float next = showActivity
+            ? std::max(clipMix->lanePeaks[lane], laneMeters[lane].load(std::memory_order_relaxed) * activityDecay)
+            : 0.0f;
+        laneMeters[lane].store(next, std::memory_order_relaxed);
     }
     if ((command.load() & ~(playingBit | songBit)) == (requested & ~(playingBit | songBit)))
         displayBeat.store(beat);

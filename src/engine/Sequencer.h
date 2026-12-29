@@ -87,6 +87,7 @@ struct PlaybackPatternClip
     double start {};
     double end {};
     std::size_t pattern {};
+    int lane { -1 };
 };
 
 struct PlaybackAudioClip
@@ -102,6 +103,7 @@ struct PlaybackAudioClip
     int samplerChannelIdx { -1 };
     double sourceAssetFrames { 0.0 };
     double sourceAssetRate { 0.0 };
+    int lane { -1 };
 };
 
 struct PlaybackSnapshot
@@ -155,6 +157,7 @@ struct PlaybackSnapshot
         double endBeat {};
         Tick sourceStartTicks {};
         Tick lengthTicks {};
+        int lane { -1 };
     };
 
     struct PlaybackInitializedControl
@@ -285,6 +288,8 @@ public:
     float meter(int bus) const noexcept;
     StereoPeak stereoMeter(int bus) const noexcept;
     StereoPeak extStereoMeter(int bus) const noexcept;
+    float channelMeter(int channel) const noexcept;
+    float laneMeter(int lane) const noexcept;
     unsigned underrunCount() const noexcept { return underruns.load(std::memory_order_relaxed); }
     AutomationTelemetry getAutomationTelemetry(int channelId) const noexcept;
     std::optional<double> getAutomatedTargetValue(const AutomationTarget& target) const noexcept;
@@ -342,6 +347,7 @@ private:
         double slideElapsedSamples { 0.0 };
         double slideTotalSamples { 1.0 };
         std::array<double, 2> svfIc1 {}, svfIc2 {};
+        int lane { -1 };
     };
     struct MidiVoice
     {
@@ -380,7 +386,8 @@ private:
     struct MixBlock;
 
     EffectiveLoop resolveLoopBounds(bool song, double fullEnd, bool isRender, bool recActive) const noexcept;
-    void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0) noexcept;
+    void trigger(const PlaybackEvent&, double sampleRate, double elapsedBeats = 0.0, int frame = 0,
+                 int songLane = -1) noexcept;
     bool initSamplerVoice(Voice& out, std::size_t channelIndex, const PlaybackChannel& ch,
                           int pitch, float velocity, float notePan, double durationBeats,
                           double elapsedBeats, double sampleRate, float startOffsetOverride,
@@ -418,6 +425,8 @@ private:
     struct Meter { std::atomic<float> left {}, right {}; };
     std::array<Meter, maxBusCount> meters {};
     std::array<Meter, maxBusCount> extMeters {};
+    std::array<std::atomic<float>, maxChannels> channelMeters {};
+    std::array<std::atomic<float>, maxLanes> laneMeters {};
     std::atomic<bool> inputMapEnabled { false };
     std::atomic<std::uint64_t> activeInputMask { 0 };
     std::atomic<PlaybackTrackingMode> latencyTrackingMode { PlaybackTrackingMode::hybrid };

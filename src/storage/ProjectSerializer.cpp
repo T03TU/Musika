@@ -14,6 +14,7 @@ namespace
 {
 using namespace engine;
 using Array = juce::Array<juce::var>;
+inline constexpr int laneColourSchemaVersion = 15;
 
 juce::var object(std::initializer_list<std::pair<const char*, juce::var>> properties)
 {
@@ -663,6 +664,25 @@ bool readArrangement(const juce::var& root, const juce::File& parent, Project& p
                 return false;
             project.lanes.add(lane.toString());
         }
+        if (root.hasProperty("laneColours"))
+        {
+            if (version < laneColourSchemaVersion)
+                return false;
+            const auto laneColours = root.getProperty("laneColours", {});
+            if (!laneColours.isArray() || laneColours.size() > project.lanes.size())
+                return false;
+            project.laneColours.reserve(static_cast<std::size_t>(project.lanes.size()));
+            for (const auto& entry : *laneColours.getArray())
+            {
+                if (!entry.isInt() && !entry.isInt64())
+                    return false;
+                const auto val = static_cast<juce::int64>(entry);
+                if (val < 0 || val > static_cast<juce::int64>(0xffffffffu))
+                    return false;
+                project.laneColours.push_back(static_cast<std::uint32_t>(val));
+            }
+            project.laneColours.resize(static_cast<std::size_t>(project.lanes.size()), 0);
+        }
 
         std::set<int> ids;
         for (const auto& asset : *assets.getArray())
@@ -982,12 +1002,27 @@ juce::Result ProjectSerializer::serialiseToMemory(const engine::Project& state, 
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::octaform; });
     const bool usesKinetik = std::any_of(state.channels.begin(), state.channels.end(),
         [](const auto& channel) { return channel.instrument.kind == ProcessorKind::kinetik; });
-    const int schemaVersion = usesKinetik ? kinetik::patchSchemaVersion
+    bool usesLaneColours = false;
+    for (int i = 0; i < state.lanes.size(); ++i)
+        if (state.laneColour(i) != 0)
+        {
+            usesLaneColours = true;
+            break;
+        }
+    const int schemaVersion = usesLaneColours ? laneColourSchemaVersion
+        : usesKinetik ? kinetik::patchSchemaVersion
         : usesOctaform ? octaform::patchSchemaVersion
         : usesV12 ? 12 : usesAutomation ? 11 : usesSamplerSettings ? 10 : usesInputBinding ? 9 : usesHexion ? 8 : usesMidi ? 7 : version;
     const auto root = object({ { "schemaVersion", schemaVersion }, { "bpm", state.bpm }, { "channels", channels },
                                { "patterns", patterns }, { "lanes", lanes }, { "assets", assets },
                                { "clips", clips }, { "buses", buses } });
+    if (usesLaneColours)
+    {
+        Array laneColours;
+        for (int i = 0; i < state.lanes.size(); ++i)
+            laneColours.add(static_cast<juce::int64>(state.laneColour(i)));
+        root.getDynamicObject()->setProperty("laneColours", laneColours);
+    }
     if (usesMidi || usesHexion || usesOctaform || usesKinetik)
     {
         Array routes, links;
@@ -1043,7 +1078,7 @@ juce::Result ProjectSerializer::loadProject(const juce::File& file, engine::Proj
         return invalid;
 
     const bool legacy = !root.hasProperty("schemaVersion") && root.getProperty("version", {}).toString() == "0.1.0";
-    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, kinetik::patchSchemaVersion);
+    const int version = legacy ? 0 : integer(root.getProperty("schemaVersion", {}), 1, laneColourSchemaVersion);
     if (version < 0)
         return juce::Result::fail("Unsupported Musika project format.");
 
