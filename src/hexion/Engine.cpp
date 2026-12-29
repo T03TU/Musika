@@ -668,6 +668,7 @@ struct Note
     bool releasing {};
     int silentHostFrames {};
     Stereo lastOut {};
+    std::array<std::array<FilterState, filters>, 2> noteFilter {};
 };
 
 struct Modulation
@@ -799,6 +800,8 @@ struct Engine::State
     alignas(32) std::array<float, maxInternalBlock> busOutL {}, busOutR {}, busFxL {}, busFxR {};
     alignas(32) std::array<float, maxInternalBlock> masterBlock {}, xBlock {}, yBlock {};
     alignas(32) std::array<float, maxInternalBlock> notePitchHz {}, filtBuf {}, serialBuf {};
+    alignas(32) std::array<std::array<float, maxInternalBlock>, filters> filtSumL {}, filtSumR {};
+    alignas(32) std::array<float, maxInternalBlock> filtSerialL {}, filtSerialR {};
     alignas(32) std::array<float, maxInternalBlock + halfBandHist> halfBandScratch {};
     alignas(32) std::array<std::array<float, maxInternalBlock>, operators> opAudio {};
     alignas(32) std::array<std::array<std::array<float, maxInternalBlock>, 6>, operators> oscMod {}, sharedOscMod {};
@@ -1341,6 +1344,39 @@ struct Engine::State
                 Stereo noteEndOut {};
                 bool allVolEnvsDone = true;
 
+                // Exact linearity fast-path: when multiple unison subvoices share envelopes/LFOs
+                // and every active filter is linear (Vanilla biquads 3..10) with zero waveshaper
+                // drive, zero per-voice/dynamic modulation, and zero route pan offset, summing
+                // subvoices into L/R before filtering is mathematically identical and cuts filter
+                // evaluations from note.count (up to 9x) down to 2x (stereo L/R).
+                bool useSharedLinearFilters = (sharedComputed && note.count > 1 && patch.activeFilterCount > 0);
+                if (useSharedLinearFilters)
+                {
+                    for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                    {
+                        const int i = patch.activeFilters[fi];
+                        const auto& p = patch.filter[i].values;
+                        const int type = static_cast<int>(p[filt::type]);
+                        const auto& route = patch.route[operators + i];
+                        if (type < 3 || type > 10 || p[filt::drive] != 0.f || route.pan != 0.f
+                            || patch.filterStaticArtMask[i] != 0 || patch.filterXyArtMask[i] != 0
+                            || patch.filterDynamicArtMask[i] != 0)
+                        {
+                            useSharedLinearFilters = false;
+                            break;
+                        }
+                    }
+                }
+                if (useSharedLinearFilters)
+                {
+                    for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                    {
+                        const int i = patch.activeFilters[fi];
+                        std::fill_n(filtSumL[i].data(), activeSlices, 0.f);
+                        std::fill_n(filtSumR[i].data(), activeSlices, 0.f);
+                    }
+                }
+
                 for (int svIdx = 0; svIdx < note.count; ++svIdx)
                 {
                     auto& sub = subs[static_cast<std::size_t>(note.sub[svIdx])];
@@ -1709,8 +1745,9 @@ struct Engine::State
                                     }
                                 }
                             }
-                            for (int s = 0; s < activeSlices; ++s)
-                                notePeak = std::max(notePeak, std::abs(audio[s]));
+                            if (note.releasing)
+                                for (int s = 0; s < activeSlices; ++s)
+                                    notePeak = std::max(notePeak, std::abs(audio[s]));
                         }
                     }
                     else
@@ -1900,7 +1937,36 @@ struct Engine::State
                     }
 
                     // Block-based filters
-                    if (patch.activeFilterCount > 0)
+                    if (useSharedLinearFilters)
+                    {
+                        for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                        {
+                            const int i = patch.activeFilters[fi];
+                            const int inCount = patch.activeFiltInCount[i];
+                            if (inCount == 0)
+                                continue;
+                            const float pVal = fastClamp(subPan, -1.f, 1.f);
+                            const float gL = 1.f - std::max(pVal, 0.f);
+                            const float gR = 1.f + std::min(pVal, 0.f);
+                            float* dstL = filtSumL[i].data();
+                            float* dstR = filtSumR[i].data();
+                            for (int ii = 0; ii < inCount; ++ii)
+                            {
+                                const int j = patch.activeFiltIn[i][ii];
+                                const float weight = patch.filterInput[i][j];
+                                const float wL = weight * gL;
+                                const float wR = weight * gR;
+                                const float* src = opAudio[j].data();
+                                for (int s = 0; s < activeSlices; ++s)
+                                {
+                                    const float x = src[s];
+                                    dstL[s] += wL * x;
+                                    dstR[s] += wR * x;
+                                }
+                            }
+                        }
+                    }
+                    else if (patch.activeFilterCount > 0)
                     {
                         float prevNext = 0.f;
                         int prevFiltIdx = -1;
@@ -2088,9 +2154,89 @@ struct Engine::State
                                     }
                                 }
                             }
-                            for (int s = 0; s < activeSlices; ++s)
-                                notePeak = std::max(notePeak, std::abs(buf[s]));
+                            if (note.releasing)
+                                for (int s = 0; s < activeSlices; ++s)
+                                    notePeak = std::max(notePeak, std::abs(buf[s]));
                         }
+                    }
+                }
+
+                if (useSharedLinearFilters)
+                {
+                    float prevNext = 0.f;
+                    int prevFiltIdx = -1;
+                    for (int fi = 0; fi < patch.activeFilterCount; ++fi)
+                    {
+                        const int i = patch.activeFilters[fi];
+                        const auto& p = patch.filter[i].values;
+                        float* bufL = filtSumL[i].data();
+                        float* bufR = filtSumR[i].data();
+                        if (prevFiltIdx >= 0 && prevFiltIdx + 1 == i && prevNext != 0.f)
+                        {
+                            for (int s = 0; s < activeSlices; ++s)
+                            {
+                                bufL[s] += filtSerialL[s];
+                                bufR[s] += filtSerialR[s];
+                            }
+                        }
+                        const int type = static_cast<int>(p[filt::type]);
+                        const float slope = p[filt::slope];
+                        const int stageCount = sections(slope);
+                        const float dbPerStage = p[filt::gain] / static_cast<float>(stageCount);
+                        const float cutoff = fastClamp(p[filt::cut], 5.f, .45f * internalRate);
+                        const float res = fastClamp(p[filt::res], 0.f, 1.f);
+                        const float q = resonance(res, slope);
+                        const float fb = feedbackResonance(res, slope);
+                        note.noteFilter[0][i].update(type, cutoff, q, dbPerStage, internalRate);
+                        note.noteFilter[0][i].processBlockConst(bufL, activeSlices, stageCount, fb);
+                        note.noteFilter[1][i].update(type, cutoff, q, dbPerStage, internalRate);
+                        note.noteFilter[1][i].processBlockConst(bufR, activeSlices, stageCount, fb);
+
+                        const float fVol = p[filt::volume];
+                        if (fVol != 1.f)
+                        {
+                            for (int s = 0; s < activeSlices; ++s)
+                            {
+                                bufL[s] *= fVol;
+                                bufR[s] *= fVol;
+                            }
+                        }
+
+                        prevNext = (i + 1 < filters) ? p[filt::next] : 0.f;
+                        prevFiltIdx = i;
+                        if (prevNext != 0.f && fi + 1 < patch.activeFilterCount && patch.activeFilters[fi + 1] == i + 1)
+                        {
+                            for (int s = 0; s < activeSlices; ++s)
+                            {
+                                filtSerialL[s] = bufL[s] * prevNext;
+                                filtSerialR[s] = bufR[s] * prevNext;
+                            }
+                        }
+
+                        const auto& route = patch.route[operators + i];
+                        if (route.out != 0.f)
+                        {
+                            const float rOut = route.out;
+                            for (int s = 0; s < activeSlices; ++s)
+                            {
+                                busOutL[s] += bufL[s] * rOut;
+                                busOutR[s] += bufR[s] * rOut;
+                            }
+                            noteEndOut.left += bufL[activeSlices - 1] * rOut;
+                            noteEndOut.right += bufR[activeSlices - 1] * rOut;
+                        }
+                        if (route.fx != 0.f && needFxSlices)
+                        {
+                            const float rFx = route.fx;
+                            for (int s = 0; s < activeSlices; ++s)
+                            {
+                                busFxL[s] += bufL[s] * rFx;
+                                busFxR[s] += bufR[s] * rFx;
+                            }
+                        }
+                        if (note.releasing)
+                            for (int s = 0; s < activeSlices; ++s)
+                                notePeak = std::max(notePeak, std::max(std::abs(bufL[s]), std::abs(bufR[s])));
                     }
                 }
 
