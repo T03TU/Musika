@@ -24,8 +24,11 @@ InstallWizardView::InstallWizardView(WizardHost host)
     licenseEditor_.setScrollbarsShown(true);
     licenseEditor_.setCaretVisible(false);
     licenseEditor_.setFont(Theme::monoFont(10.6f));
+    licenseEditor_.setIndents(12, 10);
     licenseEditor_.setColour(juce::TextEditor::backgroundColourId, Theme::terminalBg);
     licenseEditor_.setColour(juce::TextEditor::textColourId, Theme::textSecondary);
+    licenseEditor_.setColour(juce::TextEditor::outlineColourId, Theme::borderSubtle);
+    licenseEditor_.setColour(juce::TextEditor::focusedOutlineColourId, Theme::borderStrong);
     loadLicenseText();
     addChildComponent(licenseEditor_);
 
@@ -193,6 +196,8 @@ void InstallWizardView::updateVisibility()
 
     launchCheck_.setVisible(step_ == 4 && summary_.result.ok);
     userGuideCheck_.setVisible(step_ == 4 && summary_.result.ok);
+
+    resized();
 }
 
 FooterState InstallWizardView::getFooterState() const

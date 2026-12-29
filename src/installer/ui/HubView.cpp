@@ -121,11 +121,29 @@ void HubView::drawCardIcon(juce::Graphics& g, juce::Rectangle<float> r, SetupMod
     }
     else if (mode == SetupMode::update)
     {
-        // Refresh circular arc + arrow
-        p.addCentredArc(c.x, c.y, s * 0.82f, s * 0.82f, 0.0f, 0.4f, 5.2f, true);
-        p.startNewSubPath(c.x + s * 0.20f, c.y - s * 0.92f);
-        p.lineTo(c.x + s * 0.40f, c.y - s * 0.40f);
-        p.lineTo(c.x - s * 0.16f, c.y - s * 0.42f);
+        // Crisp clockwise refresh arc (0 = 12 o'clock) with tangent arrowhead at exact end tip
+        const float rArc = s * 0.80f;
+        const float startA = 1.62f; // ~3:05
+        const float endA = 6.96f;   // ~1:15 (leaves clean ~54 deg gap)
+        p.addCentredArc(c.x, c.y, rArc, rArc, 0.0f, startA, endA, true);
+
+        const float tipX = c.x + rArc * std::sin(endA);
+        const float tipY = c.y - rArc * std::cos(endA);
+        const float tx = std::cos(endA);   // clockwise tangent
+        const float ty = std::sin(endA);
+        const float nx = -std::sin(endA);  // inward normal
+        const float ny = std::cos(endA);
+        const float headLen = s * 0.56f;
+        const float headSpread = s * 0.36f;
+
+        juce::Path arrow;
+        arrow.startNewSubPath(tipX - tx * headLen + nx * headSpread, tipY - ty * headLen + ny * headSpread);
+        arrow.lineTo(tipX, tipY);
+        arrow.lineTo(tipX - tx * headLen - nx * headSpread, tipY - ty * headLen - ny * headSpread);
+        g.setColour(col);
+        g.strokePath(p, juce::PathStrokeType(1.85f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(arrow, juce::PathStrokeType(1.85f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+        return;
     }
     else if (mode == SetupMode::repair)
     {

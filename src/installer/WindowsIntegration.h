@@ -69,6 +69,7 @@ namespace WindowsIntegration
     bool launchExecutable(const juce::File& exe, const juce::String& args = {});
     bool spawnSelfCopyForMaintenance(const CliOptions& opts);
     void scheduleDeleteSelfOnExit(const juce::File& tempExe);
+    void cleanupStaleTempCopies();
     bool openUrlInBrowser(const juce::String& url);
     bool openFileInShell(const juce::File& path);
 

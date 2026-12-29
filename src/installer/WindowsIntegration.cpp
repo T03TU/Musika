@@ -615,45 +615,28 @@ bool spawnSelfCopyForMaintenance(const CliOptions& opts)
 
 void scheduleDeleteSelfOnExit(const juce::File& tempExe)
 {
-#if JUCE_WINDOWS
-    if (!tempExe.existsAsFile())
-        return;
-
-    const auto rawPath = tempExe.getFullPathName();
-    if (rawPath.containsChar('"'))
-        return;
-
-    wchar_t sysDir[MAX_PATH] {};
-    const UINT sysLen = ::GetSystemDirectoryW(sysDir, MAX_PATH);
-    if (sysLen == 0 || sysLen >= MAX_PATH)
-        return;
-
-    const auto cmdExe = juce::File(juce::String(sysDir, sysLen)).getChildFile("cmd.exe");
-    if (!cmdExe.existsAsFile())
-        return;
-
-    // Escape '%' for cmd.exe parsing and pass explicit lpApplicationName (prevents CWE-426).
-    const auto escapedPath = rawPath.replace("%", "%%");
-    const juce::String cmd = cmdExe.getFullPathName().quoted()
-                           + " /d /c ping 127.0.0.1 -n 3 > nul & del /f /q " + escapedPath.quoted();
-    STARTUPINFOW si {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi {};
-    const auto* wideCmd = cmd.toWideCharPointer();
-    std::vector<wchar_t> mutableCmd(wideCmd, wideCmd + std::wcslen(wideCmd) + 1);
-
-    if (::CreateProcessW(cmdExe.getFullPathName().toWideCharPointer(),
-                         mutableCmd.data(), nullptr, nullptr, FALSE,
-                         CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi))
-    {
-        ::CloseHandle(pi.hThread);
-        ::CloseHandle(pi.hProcess);
-    }
-#else
+    // Intentionally avoid spawning hidden cmd.exe ("ping ... & del") self-delete chains,
+    // which trigger false-positive antivirus/Defender heuristics. Any locked temp copy is
+    // cleaned up cleanly on the next setup/maintenance run via cleanupStaleTempCopies().
     juce::ignoreUnused(tempExe);
-#endif
+}
+
+void cleanupStaleTempCopies()
+{
+    const auto selfExe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+    if (!tempDir.isDirectory())
+        return;
+
+    juce::Array<juce::File> stale;
+    tempDir.findChildFiles(stale, juce::File::findFiles, false, "MusikaMaintenance-*.exe");
+    for (const auto& file : stale)
+    {
+        if (file == selfExe)
+            continue;
+        if (!isFileLocked(file))
+            file.deleteFile();
+    }
 }
 
 bool openUrlInBrowser(const juce::String& url)

@@ -125,6 +125,8 @@ void UpdateWizardView::updateVisibility()
     logDrawer_.setVisible(step_ == 2);
 
     launchCheck_.setVisible(step_ == 3 && summary_.result.ok);
+
+    resized();
 }
 
 void UpdateWizardView::runPreFlight()

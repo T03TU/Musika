@@ -22,6 +22,7 @@ public:
     {
         opts_ = CliOptions::parseCommandLine(commandLine);
         currentExe_ = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+        WindowsIntegration::cleanupStaleTempCopies();
 
         // Headless silent install / update / repair / uninstall
         if (opts_.silent)

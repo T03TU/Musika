@@ -88,6 +88,8 @@ void UninstallWizardView::updateVisibility()
     for (auto* c : { &keepUserDataCheck_, &removePrefsCheck_, &removeShortcutsCheck_, &removeAssocCheck_ })
         c->setVisible(step_ == 0);
     logDrawer_.setVisible(step_ == 1);
+
+    resized();
 }
 
 void UninstallWizardView::recalculateFreedSize()

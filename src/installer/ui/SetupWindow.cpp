@@ -570,14 +570,19 @@ void SetupShellComponent::paintTitleBar(juce::Graphics& g, juce::Rectangle<float
     else
         Theme::drawVectorBrandIcon(g, miniIcon);
 
-    g.setFont(Theme::uiFont(12.2f, juce::Font::bold));
+    const auto titleFont = Theme::uiFont(12.2f, juce::Font::bold);
+    const juce::String appTitle = "Musika Studio Setup";
+    const float titleW = juce::GlyphArrangement::getStringWidth(titleFont, appTitle);
+    g.setFont(titleFont);
     g.setColour(Theme::textPrimary);
-    g.drawText("Musika Studio Setup", juce::Rectangle<float>(42.0f, 0.0f, 160.0f, tb.getHeight()), juce::Justification::centredLeft, false);
+    g.drawText(appTitle, juce::Rectangle<float>(42.0f, 0.0f, titleW + 8.0f, tb.getHeight()),
+               juce::Justification::centredLeft, false);
 
     g.setFont(Theme::monoFont(11.0f));
     g.setColour(Theme::textMuted);
     g.drawText(juce::String::fromUTF8("\xe2\x80\x94  v") + juce::String(kCurrentVersion),
-               juce::Rectangle<float>(176.0f, 0.0f, 120.0f, tb.getHeight()), juce::Justification::centredLeft, false);
+               juce::Rectangle<float>(42.0f + titleW + 8.0f, 0.0f, 120.0f, tb.getHeight()),
+               juce::Justification::centredLeft, false);
 }
 
 void SetupShellComponent::paintSidebar(juce::Graphics& g, juce::Rectangle<float> sb) const

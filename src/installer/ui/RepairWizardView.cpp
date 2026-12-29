@@ -164,6 +164,8 @@ void RepairWizardView::updateVisibility()
 
     diagViewport_.setVisible(step_ == 1);
     logDrawer_.setVisible(step_ == 1);
+
+    resized();
 }
 
 FooterState RepairWizardView::getFooterState() const
