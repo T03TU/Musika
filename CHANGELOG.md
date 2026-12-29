@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Active Lane Indicators, Playlist Lane Colors & Channel Rack Solo
+
+- Added **Active Lane Indicators** during Play: vertical LED light bars on the left edge of **Channel Rack** rows (instrument, sampler, and automation channels) and on the right edge of **Playlist** lane headers (`headerWidth` unchanged at `108 px`). Indicators are driven by lock-free `Sequencer::channelMeter()` and `Sequencer::laneMeter()` atomics (`~140 ms` decay) with quantized dirty-rect repaints (`refreshActivityMeters()`), blinking in sync with pattern triggers, audio playback, and active automation strictly during **Play** (zeroed when stopped; muted rows do not blink).
+- Added **Playlist Lane Color Customization**: right-clicking a Playlist lane header opens **Rename lane...**, **Change color...** (opening `showLaneColourDialog()` with the 18 `channelColourSwatches`, **Auto** reset, and a live preview pill), and **Reset color** (double-click keeps quick rename). Custom colours tint the lane header, row body, and right-edge indicator bar, support full undo/redo via `ProjectHistory`, and persist in optional `laneColours` JSON under **schema v15** (only bumped when at least one custom lane colour is set).
+- Added **Channel Rack Solo Toggle**: right-clicking a channel's checkmark (`audible`) solos that channel (muting every other channel across all filters); right-clicking the same checkmark again unmutes every other channel unconditionally (single atomic undo step). Mute automation remains accessible via **`Shift+Right-Click`** on the checkmark and **`Automate Mute...`** in the channel `...` / right-click menu.
+
 ### Startup Loading Screen
 
 - Added a native C++20 / JUCE desktop startup loading screen (`StartupSplashComponent` and `StartupSplashWindow` in `src/ui/StartupSplash.h/.cpp`) adapted from the studio splash card design with zero web/browser dependencies (`JUCE_WEB_BROWSER=0`). Features a centered `560 × 360 px` rounded card with soft transparent drop shadow, 3 tapered harmonic sine waves, a `v<MUSIKA_VERSION> • 32-bit float DSP` pill badge, pulsing `BOOT`/`READY` status LED, theme-recolored `assets/musika.png` icon with breathing halo and rotating ring shimmer (plus vector fallback for headless tests), tracked `MUSIKA` wordmark, and smooth ease-out progress bar with shimmer sweep.
