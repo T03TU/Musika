@@ -39,7 +39,7 @@ Tensions can occur between community members even when they are trying their bes
 
 When an incident does occur, it is important to report it promptly.
 
-To report a possible violation, please contact the project maintainers at **[mathewlafoai@gmail.com](mailto:mathewlafoai@gmail.com)**.
+To report a possible violation, please contact the project maintainers at **[toetu.lafoai@sagacitydev.com](mailto:toetu.lafoai@sagacitydev.com)**.
 
 All reports will be reviewed promptly, fairly, and discreetly. Maintainers are obligated to maintain confidentiality with regard to the reporter of an incident.
 
