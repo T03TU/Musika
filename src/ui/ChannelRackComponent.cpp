@@ -63,6 +63,37 @@ struct ChannelRackComponent::PreviewButton : juce::Button
 
 struct ChannelRackComponent::RowControls
 {
+    struct AudibleButton final : juce::ToggleButton
+    {
+        std::function<void()> onRightClickSolo;
+        std::function<void(juce::Component&)> onShiftRightClickAuto;
+
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+            {
+                if (e.mods.isShiftDown())
+                {
+                    if (onShiftRightClickAuto)
+                        onShiftRightClickAuto(*this);
+                }
+                else if (onRightClickSolo)
+                {
+                    onRightClickSolo();
+                }
+                return;
+            }
+            juce::ToggleButton::mouseDown(e);
+        }
+
+        void mouseUp(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+                return;
+            juce::ToggleButton::mouseUp(e);
+        }
+    };
+
     struct ControlRightClick final : juce::MouseListener
     {
         std::function<void(juce::Component&)> onRightClick;
@@ -75,7 +106,7 @@ struct ChannelRackComponent::RowControls
 
     RowControls(ChannelRackComponent& rack, int id) : owner(rack), channelId(id), preview(rack, id)
     {
-        audible.setTooltip("Enable or mute this channel.");
+        audible.setTooltip("Enable or mute this channel. Right-click to solo/unsolo; Shift+Right-click to automate mute.");
         configureKnob(pan, &engine::MixSettings::pan, -1.0, 1.0, 0.0,
                       "Channel pan. Drag left or right to pan. Double-click to centre.");
         configureKnob(gain, &engine::MixSettings::gain, 0.0, 1.25, 0.8,
@@ -86,6 +117,19 @@ struct ChannelRackComponent::RowControls
         owner.addAndMakeVisible(routing);
         owner.addAndMakeVisible(actions);
         owner.addAndMakeVisible(preview);
+
+        audible.onRightClickSolo = [this] { owner.toggleChannelSolo(channelId); };
+        audible.onShiftRightClickAuto = [this](juce::Component& anchor)
+        {
+            const int ch = owner.channelIndex(channelId);
+            if (ch < 0 || owner.project.channels[static_cast<std::size_t>(ch)].isAutomation())
+                return;
+            const auto chName = owner.project.channels[static_cast<std::size_t>(ch)].name;
+            engine::AutomationTarget target { engine::AutomationDomain::channel, channelId, -1,
+                                              engine::AutomationParam::chMute, -1, chName + ": Mute" };
+            showTargetAutomationMenu(owner, anchor, target, owner.onCreateAutomationClip,
+                                     owner.onLinkToAutomationClip, owner.listAutomationClips);
+        };
 
         auto attachAuto = [this](juce::Component& comp, int paramIdx, const juce::String& label)
         {
@@ -104,7 +148,6 @@ struct ChannelRackComponent::RowControls
             comp.addMouseListener(listener.get(), false);
             autoListeners.emplace_back(&comp, std::move(listener));
         };
-        attachAuto(audible, engine::AutomationParam::chMute, "Mute");
         attachAuto(pan, engine::AutomationParam::chPan, "Pan");
         attachAuto(gain, engine::AutomationParam::chGain, "Volume");
 
@@ -112,6 +155,7 @@ struct ChannelRackComponent::RowControls
         {
             if (const auto ch = owner.channelIndex(channelId); ch >= 0)
             {
+                owner.soloedChannelId = 0;
                 owner.project.channels[static_cast<std::size_t>(ch)].mix.muted = !audible.getToggleState();
                 notifyMix(ch, true);
             }
@@ -191,7 +235,7 @@ struct ChannelRackComponent::RowControls
 
     ChannelRackComponent& owner;
     int channelId;
-    juce::ToggleButton audible;
+    AudibleButton audible;
     juce::Slider pan, gain;
     juce::ComboBox routing;
     juce::TextButton actions { "..." };
@@ -225,6 +269,71 @@ void ChannelRackComponent::repaintAutomationIndicators()
 {
     if (queryAutomatedValue || flashState.target.has_value())
         repaint();
+}
+
+void ChannelRackComponent::refreshActivityMeters()
+{
+    const int total = totalChannelCount();
+    if (static_cast<int>(lastChannelActivity.size()) != total)
+        lastChannelActivity.resize(static_cast<std::size_t>(total), 0.0f);
+
+    for (int ch = 0; ch < total; ++ch)
+    {
+        if (!isChannelVisible(ch))
+        {
+            lastChannelActivity[static_cast<std::size_t>(ch)] = 0.0f;
+            continue;
+        }
+        const bool muted = project.channels[static_cast<std::size_t>(ch)].mix.muted;
+        float raw = (!muted && queryChannelActivity)
+            ? std::clamp(queryChannelActivity(ch), 0.0f, 1.0f)
+            : 0.0f;
+        if (!std::isfinite(raw) || raw < 0.01f)
+            raw = 0.0f;
+        const float quantized = raw == 0.0f ? 0.0f : std::round(raw * 32.0f) / 32.0f;
+        if (lastChannelActivity[static_cast<std::size_t>(ch)] != quantized)
+        {
+            lastChannelActivity[static_cast<std::size_t>(ch)] = quantized;
+            const int y = instrumentRowY(ch);
+            if (y >= 0)
+                repaint(5, y, 10, rowHeight - 4);
+        }
+    }
+}
+
+void ChannelRackComponent::toggleChannelSolo(int channelId)
+{
+    const int targetIdx = channelIndex(channelId);
+    if (!juce::isPositiveAndBelow(targetIdx, static_cast<int>(project.channels.size())))
+        return;
+
+    const bool targetUnmuted = !project.channels[static_cast<std::size_t>(targetIdx)].mix.muted;
+    bool allOthersMuted = project.channels.size() >= 2;
+    for (std::size_t i = 0; allOthersMuted && i < project.channels.size(); ++i)
+    {
+        if (static_cast<int>(i) != targetIdx && !project.channels[i].mix.muted)
+            allOthersMuted = false;
+    }
+
+    const bool isCurrentlySoloed = (soloedChannelId == channelId) && targetUnmuted && allOthersMuted;
+    if (isCurrentlySoloed)
+    {
+        for (auto& ch : project.channels)
+            ch.mix.muted = false;
+        soloedChannelId = 0;
+    }
+    else
+    {
+        for (std::size_t i = 0; i < project.channels.size(); ++i)
+            project.channels[i].mix.muted = (static_cast<int>(i) != targetIdx);
+        soloedChannelId = channelId;
+    }
+
+    refreshRows();
+    if (onSoloChannel)
+        onSoloChannel(channelId);
+    else if (onMixEdit && targetIdx >= 0)
+        onMixEdit(targetIdx, true);
 }
 
 void ChannelRackComponent::cancelInteraction()
@@ -571,6 +680,26 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         g.fillPath(marker);
     }
 
+    const auto drawActivityBar = [&](int rowY, juce::Colour col, bool muted, int chIdx)
+    {
+        float raw = (!muted && queryChannelActivity)
+            ? std::clamp(queryChannelActivity(chIdx), 0.0f, 1.0f)
+            : 0.0f;
+        if (!std::isfinite(raw) || raw < 0.01f)
+            raw = 0.0f;
+        const float level = raw == 0.0f ? 0.0f : std::round(raw * 32.0f) / 32.0f;
+        const juce::Rectangle<float> bar(7.0f, static_cast<float>(rowY + 3), 4.5f, static_cast<float>(rowHeight - 9));
+        g.setColour(col.withAlpha(muted ? 0.14f : 0.28f));
+        g.fillRoundedRectangle(bar, 2.0f);
+        if (!muted && level > 0.02f)
+        {
+            g.setColour(col.withAlpha(0.28f * level));
+            g.fillRoundedRectangle(bar.expanded(1.5f, 1.0f), 3.0f);
+            g.setColour(col.interpolatedWith(palette.text, 0.35f * level).withAlpha(0.35f + 0.65f * level));
+            g.fillRoundedRectangle(bar, 2.0f);
+        }
+    };
+
     const int draggedChannel = sequenceDrag ? channelIndex(sequenceDrag->channelId) : -1;
     const int total = totalChannelCount();
     for (int ch = 0; ch < total; ++ch)
@@ -591,8 +720,7 @@ void ChannelRackComponent::paint(juce::Graphics& g)
             g.setColour(ch == selectedChannel ? autoCol.withAlpha(0.18f) : palette.panel);
             g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 11),
                                    static_cast<float>(rowHeight - 6), 4.0f);
-            g.setColour(autoCol);
-            g.fillRoundedRectangle(8.0f, static_cast<float>(y), 3.0f, static_cast<float>(rowHeight - 6), 1.5f);
+            drawActivityBar(y, autoCol, source.mix.muted, ch);
 
             drawChannelIcon(g, resolveChannelIcon(source),
                             juce::Rectangle<float>(42.0f, static_cast<float>(y + 8), 16.0f, 16.0f), autoCol);
@@ -670,8 +798,7 @@ void ChannelRackComponent::paint(juce::Graphics& g)
         g.setColour(ch == selectedChannel ? chColour.withAlpha(0.22f)
                     : (source.colourArgb != 0 ? chColour.withAlpha(0.08f) : palette.panel));
         g.fillRoundedRectangle(8.0f, static_cast<float>(y), static_cast<float>(labelWidth - 11), static_cast<float>(rowHeight - 6), 4.0f);
-        g.setColour(chColour);
-        g.fillRoundedRectangle(8.0f, static_cast<float>(y), 3.5f, static_cast<float>(rowHeight - 6), 1.5f);
+        drawActivityBar(y, chColour, source.mix.muted, ch);
 
         drawChannelIcon(g, resolveChannelIcon(source),
                         juce::Rectangle<float>(static_cast<float>(nameX), static_cast<float>(y + (rowHeight - 6 - 16) / 2), 16.0f, 16.0f),
@@ -898,6 +1025,8 @@ void ChannelRackComponent::showChannelMenu(int channelId, juce::Component* ancho
     else if (isHosted)
         menu.addItem(2, "Open Instrument...");
     menu.addItem(3, "Rename, color & icon...");
+    if (!ch.isAutomation())
+        menu.addItem(8, "Automate Mute...", onCreateAutomationClip != nullptr || onLinkToAutomationClip != nullptr);
     menu.addSeparator();
 
     std::vector<std::pair<juce::String, juce::String>> replaceList;
@@ -932,8 +1061,9 @@ void ChannelRackComponent::showChannelMenu(int channelId, juce::Component* ancho
     }
 
     auto opts = anchor != nullptr ? juce::PopupMenu::Options().withTargetComponent(anchor) : juce::PopupMenu::Options();
+    juce::Component::SafePointer<juce::Component> safeAnchor(anchor);
     menu.showMenuAsync(opts,
-        [safe = SafePointer(this), revision = interactionRevision, channelId, replaceList = std::move(replaceList)](int choice)
+        [safe = SafePointer(this), safeAnchor, revision = interactionRevision, channelId, replaceList = std::move(replaceList)](int choice)
         {
             if (!safe || choice == 0 || safe->interactionRevision != revision)
                 return;
@@ -980,6 +1110,25 @@ void ChannelRackComponent::showChannelMenu(int channelId, juce::Component* ancho
             {
                 if (safe->onPasteChannelPattern)
                     safe->onPasteChannelPattern(ch);
+            }
+            else if (choice == 8 && !channelObj.isAutomation())
+            {
+                juce::Component* targetAnchor = safeAnchor.getComponent();
+                for (auto& c : safe->controls)
+                {
+                    if (c->channelId == channelId)
+                    {
+                        targetAnchor = &c->audible;
+                        break;
+                    }
+                }
+                if (targetAnchor == nullptr)
+                    targetAnchor = safe.getComponent();
+                const engine::AutomationTarget target { engine::AutomationDomain::channel, channelId, -1,
+                                                          engine::AutomationParam::chMute, -1,
+                                                          channelObj.name + ": Mute" };
+                showTargetAutomationMenu(*safe, *targetAnchor, target, safe->onCreateAutomationClip,
+                                         safe->onLinkToAutomationClip, safe->listAutomationClips);
             }
             else if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < replaceList.size())
             {

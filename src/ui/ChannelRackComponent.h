@@ -47,6 +47,7 @@ public:
 
     void animateTarget(const engine::AutomationTarget& target);
     void repaintAutomationIndicators();
+    void refreshActivityMeters();
     void repaintPlayhead(double prevBeat, double nextBeat);
 
     std::function<void(int)> onChannelSelected;
@@ -79,6 +80,8 @@ public:
     std::function<void(int autoChannelId, const engine::AutomationTarget&)> onLinkToAutomationClip;
     std::function<std::vector<std::pair<int, juce::String>>()> listAutomationClips;
     std::function<std::optional<double>(const engine::AutomationTarget&)> queryAutomatedValue;
+    std::function<float(int channelIndex)> queryChannelActivity;
+    std::function<void(int channelId)> onSoloChannel;
 
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
@@ -113,6 +116,7 @@ private:
     engine::Tick tickAt(int x) const;
     void openPiano(int channel, std::optional<engine::Tick> tick);
     void showChannelMenu(int channelId, juce::Component* anchor);
+    void toggleChannelSolo(int channelId);
     void showAutomationActions(int channelId, juce::Component& anchor);
     void showAudioActions(int assetId);
     void drawStepParameters(juce::Graphics&) const;
@@ -123,6 +127,8 @@ private:
     engine::Pattern& currentPattern;
     engine::Project& project;
     int selectedChannel { 0 };
+    int soloedChannelId { 0 };
+    std::vector<float> lastChannelActivity;
     int audioDragId {};
     int samplerDragId {};
     int autoDragId {};

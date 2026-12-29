@@ -743,6 +743,13 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine,
     rack.onLinkToAutomationClip = [this](int autoId, const AutomationTarget& target) { linkTargetToAutomationClip(autoId, target); };
     rack.listAutomationClips = [this] { return listAutomationClipSummaries(); };
     rack.queryAutomatedValue = [this](const AutomationTarget& target) { return sequencer().getAutomatedTargetValue(target); };
+    rack.queryChannelActivity = [this](int ch) { return sequencer().channelMeter(ch); };
+    rack.onSoloChannel = [this](int)
+    {
+        refreshChannel();
+        playlist.repaint();
+        publishEdit(true, EditKind::full);
+    };
     rack.onOpenPiano = [this](int channel, Tick tick) { openChannelPiano(channel, tick); };
     rack.onEdit = [this](int channel)
     {
@@ -787,6 +794,7 @@ MainContentComponent::MainContentComponent(engine::AudioEngine& engine,
     };
     mixer.onEffects = [this](int bus, int slot, juce::Component& anchor) { showEffects(bus, slot, anchor); };
     playlist.onEdit = [this] { refreshPatterns(); publishEdit(); };
+    playlist.queryLaneActivity = [this](int lane) { return sequencer().laneMeter(lane); };
     mixer.onLiveMixEdit = [this] { publishEdit(false, EditKind::liveMix); };
     mixer.onEdit = [this](bool commit) { publishEdit(commit, commit ? EditKind::full : EditKind::liveParam); };
     mixer.onCreateAutomationClip = [this](const AutomationTarget& target) { createAutomationClipForTarget(target); };
@@ -1597,6 +1605,10 @@ void MainContentComponent::timerCallback()
     }
     if (mixer.isShowing())
         mixer.refreshMeters();
+    if (rackView.isShowing())
+        rack.refreshActivityMeters();
+    if (playlistView.isShowing())
+        playlist.refreshActivityMeters();
 
     const auto underruns = sequencer().underrunCount();
     if (!exporting && underruns != lastUnderruns)

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 MusikaAudio
 
 #include "PlaylistComponent.h"
+#include "ChannelCustomizeDialog.h"
 #include "ViewportLayout.h"
 #include "WorkspaceTheme.h"
 #include "../engine/StreamSource.h"
@@ -98,13 +99,51 @@ void PlaylistComponent::paint(juce::Graphics& g)
         const int y = rulerHeight + lane * laneHeight;
         if (y >= visible.getBottom() || y + laneHeight < visible.getY())
             continue;
+        const auto customArgb = project.laneColour(lane);
+        const bool hasCustom = customArgb != 0u;
+        const auto laneCol = juce::Colour(customArgb);
+
         g.setColour(lane % 2 == 0 ? panel : canvas);
         g.fillRect(visible.getX(), y, visible.getWidth(), laneHeight - 1);
+        if (hasCustom)
+        {
+            g.setColour(laneCol.withAlpha(0.06f));
+            g.fillRect(visible.getX(), y, visible.getWidth(), laneHeight - 1);
+        }
+
         g.setColour(lane % 2 == 0 ? raised : panel);
         g.fillRect(0, y, headerWidth - 1, laneHeight - 1);
+        if (hasCustom)
+        {
+            g.setColour(laneCol.withAlpha(0.20f));
+            g.fillRect(0, y, headerWidth - 1, laneHeight - 1);
+        }
+
         g.setColour(text);
-        g.drawFittedText(project.lanes[lane], { 12, y, headerWidth - 22, laneHeight },
+        g.drawFittedText(project.lanes[lane], { 12, y, headerWidth - 26, laneHeight },
                          juce::Justification::centredLeft, 1);
+
+        const float level = static_cast<std::size_t>(lane) < lastLaneActivity.size()
+            ? std::clamp(lastLaneActivity[static_cast<std::size_t>(lane)], 0.0f, 1.0f)
+            : 0.0f;
+        const auto lightBar = juce::Rectangle<float>(static_cast<float>(headerWidth - 9),
+                                                     static_cast<float>(y + 5),
+                                                     5.0f,
+                                                     static_cast<float>(std::max(1, laneHeight - 11)));
+        const auto baseCol = hasCustom ? laneCol : signal;
+        if (level > 0.02f)
+        {
+            g.setColour(baseCol.withAlpha(0.28f * level));
+            g.fillRoundedRectangle(lightBar.expanded(1.5f, 1.0f), 3.0f);
+            const auto litCol = baseCol.interpolatedWith(text, 0.35f * level);
+            g.setColour(litCol.withAlpha(0.35f + 0.65f * level));
+            g.fillRoundedRectangle(lightBar, 2.0f);
+        }
+        else
+        {
+            g.setColour(baseCol.withAlpha(0.22f));
+            g.fillRoundedRectangle(lightBar, 2.0f);
+        }
     }
 
     const auto beatWidth = pixelsPerBar / 4.0f;
@@ -540,6 +579,41 @@ void PlaylistComponent::repaintPlayhead(double prevBeat, double nextBeat)
     };
     dirtyFor(prevBeat);
     dirtyFor(nextBeat);
+}
+
+void PlaylistComponent::refreshActivityMeters()
+{
+    const auto laneCount = static_cast<std::size_t>(std::max(0, project.lanes.size()));
+    if (lastLaneActivity.size() != laneCount)
+        lastLaneActivity.resize(laneCount, 0.0f);
+    if (laneCount == 0 || laneHeight <= 0)
+        return;
+
+    const int viewY = view.getViewPositionY();
+    const int viewH = view.getViewHeight();
+    if (viewH <= 0)
+        return;
+    const int contentBottom = viewY + viewH - rulerHeight;
+    if (contentBottom <= 0)
+        return;
+
+    const int firstLane = std::max(0, (viewY - rulerHeight) / laneHeight);
+    const int lastLane = std::min(static_cast<int>(laneCount) - 1, (contentBottom - 1) / laneHeight);
+
+    for (int lane = firstLane; lane <= lastLane; ++lane)
+    {
+        float raw = queryLaneActivity ? std::clamp(queryLaneActivity(lane), 0.0f, 1.0f) : 0.0f;
+        if (!std::isfinite(raw) || raw < 0.01f)
+            raw = 0.0f;
+        const float quantized = raw == 0.0f ? 0.0f : std::round(raw * 32.0f) / 32.0f;
+        auto& cached = lastLaneActivity[static_cast<std::size_t>(lane)];
+        if (cached != quantized)
+        {
+            cached = quantized;
+            const int y = rulerHeight + lane * laneHeight;
+            repaint(headerWidth - 11, y, 10, laneHeight);
+        }
+    }
 }
 
 Clip* PlaylistComponent::clipById(int id)
@@ -1004,7 +1078,9 @@ void PlaylistComponent::mouseDown(const juce::MouseEvent& e)
         return;
     if (e.x < headerWidth)
     {
-        if (e.getNumberOfClicks() > 1 || e.mods.isPopupMenu())
+        if (e.mods.isPopupMenu())
+            showLaneMenu(lane);
+        else if (e.getNumberOfClicks() > 1)
             renameLane(lane);
         return;
     }
@@ -1908,6 +1984,47 @@ const std::array<float, 512>& PlaylistComponent::peaksForSample(const Sample& sa
     }
     samplerPeaks.push_back(std::move(entry));
     return samplerPeaks.back().peaks;
+}
+
+void PlaylistComponent::showLaneMenu(int lane)
+{
+    if (!juce::isPositiveAndBelow(lane, project.lanes.size()))
+        return;
+    juce::PopupMenu menu;
+    menu.addItem(1, "Rename lane...");
+    menu.addItem(2, "Change color...");
+    menu.addItem(3, "Reset color", project.laneColour(lane) != 0u);
+    menu.showMenuAsync(juce::PopupMenu::Options(), [safe = SafePointer(this), lane](int choice)
+    {
+        if (!safe || !juce::isPositiveAndBelow(lane, safe->project.lanes.size()))
+            return;
+        if (choice == 1)
+            safe->renameLane(lane);
+        else if (choice == 2)
+            safe->changeLaneColour(lane);
+        else if (choice == 3 && safe->project.laneColour(lane) != 0u)
+        {
+            safe->project.setLaneColour(lane, 0u);
+            safe->commit();
+        }
+    });
+}
+
+void PlaylistComponent::changeLaneColour(int lane)
+{
+    if (!juce::isPositiveAndBelow(lane, project.lanes.size()))
+        return;
+    showLaneColourDialog(this, project.lanes[lane], project.laneColour(lane),
+                         [safe = SafePointer(this), lane](std::uint32_t col)
+    {
+        if (!safe || !juce::isPositiveAndBelow(lane, safe->project.lanes.size()))
+            return;
+        if (safe->project.laneColour(lane) != col)
+        {
+            safe->project.setLaneColour(lane, col);
+            safe->commit();
+        }
+    });
 }
 
 void PlaylistComponent::renameLane(int lane)
