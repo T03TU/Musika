@@ -921,22 +921,34 @@ void Sequencer::togglePlay() noexcept
 
 void Sequencer::stop() noexcept
 {
-    const bool song = (command.load() & songBit) != 0;
-    const double start = (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
-    seekBeat.store(start);
     auto previous = command.load();
-    while (!command.compare_exchange_weak(previous, (previous & ~playingBit) + resetIncrement)) {}
-    displayBeat.store(start);
+    for (;;)
+    {
+        const bool song = (previous & songBit) != 0;
+        const double start = (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
+        seekBeat.store(start);
+        if (command.compare_exchange_weak(previous, (previous & ~playingBit) + resetIncrement))
+        {
+            displayBeat.store(start);
+            return;
+        }
+    }
 }
 
 void Sequencer::resetToStartOfProject() noexcept
 {
-    const bool song = (command.load() & songBit) != 0;
-    (song ? songStartBeat : patternStartBeat).store(0.0, std::memory_order_relaxed);
-    seekBeat.store(0.0);
     auto previous = command.load();
-    while (!command.compare_exchange_weak(previous, (previous & ~playingBit) + resetIncrement)) {}
-    displayBeat.store(0.0);
+    for (;;)
+    {
+        const bool song = (previous & songBit) != 0;
+        (song ? songStartBeat : patternStartBeat).store(0.0, std::memory_order_relaxed);
+        seekBeat.store(0.0);
+        if (command.compare_exchange_weak(previous, (previous & ~playingBit) + resetIncrement))
+        {
+            displayBeat.store(0.0);
+            return;
+        }
+    }
 }
 
 void Sequencer::seek(double position) noexcept
@@ -2342,6 +2354,38 @@ void Sequencer::handleLive(const LiveMidiEvent& event, double sampleRate) noexce
     liveTailSeconds = 2.0;
 }
 
+void Sequencer::resetPlaybackState(double targetBeat, double metroBeatStep) noexcept
+{
+    beat = targetBeat;
+    beatRemainder = 0.0;
+    previousFrameBeat = beat - 2.0 * epsilon;
+    activeVoices = 0;
+    nextVoice = 0;
+    clipMix->clipFilterCount = 0;
+    clipMix->equalizers = {};
+    for (auto& av : clipMix->automationVoices)
+        if (!av.live)
+            av.active = false;
+    recountAutomationVoices();
+    for (auto& dz : clipMix->dezippers)
+        dz.initialized = false;
+    clipMix->anyDezipperSettling = false;
+    clipMix->staticAutomationValid = false;
+    restoreVoices = beat > 0.0;
+    panicMidi = true;
+    resetEffects = true;
+    precountBeatsLeft = 0.0;
+    precountElapsed = 0.0;
+    precountNextClickBeat = 0.0;
+    precountSubBeat = 0;
+    syncPhaseOffset = 0.0;
+    for (auto& mv : metronomeVoices)
+        mv.active = false;
+    const double nearestBeat = std::round(beat / metroBeatStep) * metroBeatStep;
+    const auto currentIdx = static_cast<std::int64_t>(std::floor((beat + epsilon) / metroBeatStep));
+    metroLastBeatIndex = std::abs(beat - nearestBeat) < 1.0e-5 ? currentIdx - 1 : currentIdx;
+}
+
 void Sequencer::render(float* const* output, int outputChannels, int frames, double sampleRate, LiveMidi* live,
                        const float* const* input, int inputChannels) noexcept
 {
@@ -2463,32 +2507,7 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
 
     const auto requested = command.load();
     if ((requested & ~(playingBit | songBit)) != (lastCommand & ~(playingBit | songBit)))
-    {
-        beat = seekBeat.load();
-        beatRemainder = 0.0;
-        previousFrameBeat = beat - 2.0 * epsilon;
-        activeVoices = 0;
-        nextVoice = 0;
-        clipMix->clipFilterCount = 0;
-        for (auto& av : clipMix->automationVoices)
-            if (!av.live)
-                av.active = false;
-        recountAutomationVoices();
-        for (auto& dz : clipMix->dezippers)
-            dz.initialized = false;
-        clipMix->anyDezipperSettling = false;
-        clipMix->staticAutomationValid = false;
-        restoreVoices = beat > 0.0;
-        panicMidi = true;
-        precountBeatsLeft = 0.0;
-        precountElapsed = 0.0;
-        precountNextClickBeat = 0.0;
-        precountSubBeat = 0;
-        syncPhaseOffset = 0.0;
-        const double nearestBeat = std::round(beat / metroBeatStep) * metroBeatStep;
-        const auto currentIdx = static_cast<std::int64_t>(std::floor((beat + epsilon) / metroBeatStep));
-        metroLastBeatIndex = std::abs(beat - nearestBeat) < 1.0e-5 ? currentIdx - 1 : currentIdx;
-    }
+        resetPlaybackState(seekBeat.load(), metroBeatStep);
     lastCommand = requested;
 
     if (previousSampleRate != sampleRate)
@@ -2542,6 +2561,10 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
     if (wasPlaying && !playing)
     {
         panicMidi = true;
+        resetEffects = true;
+        clipMix->equalizers = {};
+        for (auto& mv : metronomeVoices)
+            mv.active = false;
         for (auto& av : clipMix->automationVoices)
             if (!av.live)
                 av.active = false;
@@ -2735,15 +2758,26 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         }
         const auto blockBeat = beat;
         const auto sendPanic = std::exchange(panicMidi, false);
+        const auto clearEffects = std::exchange(resetEffects, false);
         if (sendPanic)
         {
             midiVoiceCount = 0;
             for (auto& lp : clipMix->lastGroupPitches)
                 lp.valid = false;
         }
+        if (clearEffects)
+        {
+            clipMix->equalizers = {};
+            if (current != nullptr)
+                for (const auto& bus : current->buses)
+                    for (const auto& effect : bus.effects)
+                        if (effect.runtime)
+                            effect.runtime->resetDsp();
+        }
         if (current)
             for (std::size_t index = 0; index < current->channels.size(); ++index)
-                if (const auto& runtime = current->channels[index].instrument.runtime; runtime && runtime->beginMidi(sendPanic))
+                if (const auto& runtime = current->channels[index].instrument.runtime;
+                    runtime && runtime->beginMidi(sendPanic, sendPanic && clearEffects))
                 {
                     if (clipMix->activeLiveVoiceCount > 0)
                     {
@@ -3537,7 +3571,8 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
             for (std::size_t chIdx = 0; chIdx < current->workingChannels.size(); ++chIdx)
             {
                 const auto& channel = current->workingChannels[chIdx];
-                if (const auto& processor = channel.instrument.runtime; processor && (mixFrames > 0 || sendPanic))
+                if (const auto& processor = channel.instrument.runtime;
+                    processor && (mixFrames > 0 || sendPanic || processor->needsVstDrain()))
                 {
                     auto& left = clipMix->instrumentLeft;
                     auto& right = clipMix->instrumentRight;
@@ -3704,16 +3739,19 @@ void Sequencer::render(float* const* output, int outputChannels, int frames, dou
         auto expected = requested;
         if (command.compare_exchange_strong(expected, requested & ~playingBit))
         {
+            double targetBeat = beat;
             if (!(song && beyondSongEnd))
             {
                 const double savedStart = (song ? songStartBeat : patternStartBeat).load(std::memory_order_relaxed);
-                beat = (savedStart >= 0.0 && savedStart < end) ? savedStart : 0.0;
+                targetBeat = (savedStart >= 0.0 && savedStart < end) ? savedStart : 0.0;
             }
-            beatRemainder = 0.0;
-            previousFrameBeat = beat - 2.0 * epsilon;
-            activeVoices = 0;
-            nextVoice = 0;
-            panicMidi = true;
+            resetPlaybackState(targetBeat, metroBeatStep);
+            restoreVoices = false;
+            if (current != nullptr)
+                for (const auto& bus : current->buses)
+                    for (const auto& effect : bus.effects)
+                        if (effect.runtime)
+                            effect.runtime->resetDsp();
         }
     }
     if (missed)

@@ -25,6 +25,7 @@ class EffectDSP
 public:
     explicit EffectDSP(engine::ProcessorKind kind) : kind(kind) {}
     void prepare(double sampleRate, int maxBlockFrames);
+    void reset() noexcept;
     void process(float* left, float* right, int frames, double bpm, const engine::ProcessorSlot&, DetectorInput = {}) noexcept;
     float gainReduction() const noexcept { return reduction.load(std::memory_order_relaxed); }
 
@@ -42,7 +43,9 @@ private:
         std::vector<float> data;
         int write {};
         int mask {};
+        int valid {};
         void prepare(int size);
+        void clear() noexcept { write = 0; valid = 0; }
         float read(double lag) const noexcept;
         float readAt(int whole, float frac) const noexcept;
         void push(float sample) noexcept;

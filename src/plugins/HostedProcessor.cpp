@@ -332,7 +332,7 @@ void HostedProcessor::setAutomatedParameter(int paramIndex, float normalizedValu
     applyingAutomation.store(false, std::memory_order_release);
 }
 
-bool HostedProcessor::beginMidi(bool panic)
+bool HostedProcessor::beginMidi(bool panic, bool gateTail)
 {
     if (hexionInstrument)
     {
@@ -363,11 +363,48 @@ bool HostedProcessor::beginMidi(bool panic)
     const bool recover = std::exchange(recoverMidi, false);
     if ((panic || recover) && instance)
     {
-        midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
-        midi.addEvent(juce::MidiMessage::allNotesOff(1), 0);
+        for (int ch = 1; ch <= 16; ++ch)
+        {
+            midi.addEvent(juce::MidiMessage::allSoundOff(ch), 0);
+            midi.addEvent(juce::MidiMessage::allNotesOff(ch), 0);
+        }
+        if (panic)
+            pendingReset.store(true, std::memory_order_release);
+        if (gateTail)
+        {
+            vstTailGated = true;
+            vstGateUntilFrame = -1;
+            vstSilentBlocks = 0;
+            const double sr = preparedRate > 0.0 ? preparedRate : 48000.0;
+            vstDrainBlocksLeft = std::max(1, static_cast<int>(std::ceil(sr * 3.0 / static_cast<double>(blockSize))));
+        }
         return true;
     }
     return false;
+}
+
+void HostedProcessor::resetDsp() noexcept
+{
+    if (builtIn)
+    {
+        int expected = 0;
+        if (!nonVstState.compare_exchange_strong(expected, 1, std::memory_order_acquire, std::memory_order_relaxed))
+        {
+            pendingReset.store(true, std::memory_order_release);
+            return;
+        }
+        pendingReset.store(false, std::memory_order_release);
+        builtIn->reset();
+        nonVstState.store(0, std::memory_order_release);
+        return;
+    }
+    if (instance)
+    {
+        pendingReset.store(true, std::memory_order_release);
+        const juce::ScopedTryLock lock(configuration);
+        if (lock.isLocked() && preparedRate > 0.0 && pendingReset.exchange(false, std::memory_order_acq_rel))
+            instance->reset();
+    }
 }
 
 void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t id, float pan,
@@ -468,6 +505,12 @@ void HostedProcessor::note(int pitch, float velocity, int frame, std::uint32_t i
         return;
     }
     const int ch = std::clamp(midiChannel, 1, 16);
+    if (instance && velocity > 0.0f && vstTailGated)
+    {
+        const int f = std::max(0, frame);
+        if (vstGateUntilFrame < 0 || f < vstGateUntilFrame)
+            vstGateUntilFrame = f;
+    }
     if (++midiEvents <= 2400)
         midi.addEvent(velocity > 0.0f ? juce::MidiMessage::noteOn(ch, pitch, velocity)
                                      : juce::MidiMessage::noteOff(ch, pitch), frame);
@@ -653,7 +696,53 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
         position.setTimeSignature(juce::AudioPlayHead::TimeSignature { 4, 4 });
         position.setTimeInSamples(static_cast<juce::int64>(beat * 60.0 / bpm * rate));
         position.setIsPlaying(playing);
+        if (pendingReset.exchange(false, std::memory_order_acq_rel))
+            instance->reset();
         instance->processBlock(block, midi);
+        if (vstTailGated)
+        {
+            if (vstGateUntilFrame >= 0)
+            {
+                const int start = std::min(vstGateUntilFrame, frames);
+                for (int i = start; i < frames; ++i)
+                {
+                    const auto l = data[0][i];
+                    const auto r = data[outputs > 1 ? 1 : 0][i];
+                    if (std::isfinite(l) && std::isfinite(r))
+                    {
+                        left[i] += (l - left[i]) * mix;
+                        right[i] += (r - right[i]) * mix;
+                    }
+                }
+                vstTailGated = false;
+                vstGateUntilFrame = -1;
+                vstDrainBlocksLeft = 0;
+                vstSilentBlocks = 0;
+                return;
+            }
+
+            float peak = 0.0f;
+            const int outCh = std::min(outputs, 2);
+            for (int ch = 0; ch < outCh; ++ch)
+                for (int i = 0; i < frames; ++i)
+                    peak = std::max(peak, std::abs(data[ch][i]));
+
+            if (peak < 1.0e-5f)
+            {
+                if (++vstSilentBlocks >= 16)
+                {
+                    vstTailGated = false;
+                    vstDrainBlocksLeft = 0;
+                }
+            }
+            else
+            {
+                vstSilentBlocks = 0;
+            }
+            if (vstDrainBlocksLeft > 0)
+                --vstDrainBlocksLeft;
+            return;
+        }
         for (int i = 0; i < frames; ++i)
         {
             const auto l = data[0][i];
@@ -713,6 +802,10 @@ void HostedProcessor::process(float* left, float* right, int frames, double rate
         return;
     }
     if (builtIn)
+    {
+        if (pendingReset.exchange(false, std::memory_order_acq_rel))
+            builtIn->reset();
         builtIn->process(left, right, frames, bpm, slot, detector);
+    }
 }
 }
