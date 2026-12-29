@@ -14,3 +14,4 @@ CMakeUserPresets.json
 .agents/
 /docs/SMOKE_TEST_CHECKLIST.md
 /assets/drums
+/tools/__pycache__
