@@ -34,6 +34,7 @@ public:
     void filesDropped(const juce::StringArray&, int x, int y) override;
     void fit();
     void repaintPlayhead(double prevBeat, double nextBeat);
+    void refreshActivityMeters();
     void clearSelection() noexcept;
     bool selectAutomationClip(int channelId);
     bool selectClipById(int clipId);
@@ -83,6 +84,7 @@ public:
     std::function<void(int clipId, int paramIndex)> onAutomateAudioClip;
     std::function<void(const juce::File&)> onOpenInExternalEditor;
     std::function<void(const juce::String&)> onStatus;
+    std::function<float(int laneIndex)> queryLaneActivity;
 
 private:
     struct CachedWave
@@ -115,6 +117,8 @@ private:
     void showAutomationNodeMenu(int clipId, int nodeIdx);
     void showAutomationCurveMenu(int clipId, int nodeIdx);
     void promptNodeValueDialog(int clipId, int nodeIdx);
+    void showLaneMenu(int lane);
+    void changeLaneColour(int lane);
     void renameLane(int lane);
     void eraseSelected();
     void setSingleSelection(int clipId) noexcept;
@@ -163,5 +167,6 @@ private:
     bool autoMarqueeToggle { false };
     juce::Rectangle<float> autoMarqueeRect;
     std::optional<double> copiedAutoValue;
+    std::vector<float> lastLaneActivity;
 };
 }

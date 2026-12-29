@@ -429,3 +429,125 @@ TEST_CASE("ProjectSerializer round-trips patterns longer than 16 bars")
     REQUIRE(loaded.patterns.front().data.getChannels().front().notes.size() == 1);
     CHECK(loaded.patterns.front().data.getChannels().front().notes.front().start == 24 * ticksPerBar);
 }
+
+TEST_CASE("Project laneColour helpers enforce default 0 and bounds safety")
+{
+    Project project;
+    REQUIRE(project.lanes.size() == 6);
+    for (int i = 0; i < project.lanes.size(); ++i)
+        CHECK(project.laneColour(i) == 0u);
+
+    CHECK(project.laneColour(-1) == 0u);
+    CHECK(project.laneColour(project.lanes.size()) == 0u);
+    CHECK(project.laneColour(999) == 0u);
+
+    project.setLaneColour(2, 0xff55aaeeu);
+    CHECK(project.laneColour(2) == 0xff55aaeeu);
+    CHECK(project.laneColours.size() >= 3u);
+    CHECK(project.laneColour(0) == 0u);
+    CHECK(project.laneColour(1) == 0u);
+
+    const auto beforeOutOfBounds = project.laneColours;
+    project.setLaneColour(-1, 0xffffffffu);
+    project.setLaneColour(project.lanes.size(), 0xffffffffu);
+    project.setLaneColour(999, 0xffffffffu);
+    CHECK(project.laneColours == beforeOutOfBounds);
+
+    project.setLaneColour(2, 0u);
+    CHECK(project.laneColour(2) == 0u);
+}
+
+TEST_CASE("Schema v15 bumps only when custom laneColours are set, validates malformed values, and supports undo/redo")
+{
+    const juce::TemporaryFile manifest(".musika");
+    Project project;
+
+    // Default project keeps minimal schema version and omits laneColours
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), project).wasOk());
+    auto defaultJson = juce::JSON::parse(manifest.getFile());
+    CHECK(static_cast<int>(defaultJson.getProperty("schemaVersion", 0)) == 2);
+    CHECK_FALSE(defaultJson.getDynamicObject()->hasProperty("laneColours"));
+
+    // Setting a non-zero lane colour bumps schemaVersion to 15 and round-trips
+    project.setLaneColour(2, 0xffe06c75u);
+    project.setLaneColour(5, 0xff61afefu);
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), project).wasOk());
+    auto colouredJson = juce::JSON::parse(manifest.getFile());
+    CHECK(static_cast<int>(colouredJson.getProperty("schemaVersion", 0)) == 15);
+    REQUIRE(colouredJson.getDynamicObject()->hasProperty("laneColours"));
+    const auto savedColours = colouredJson.getProperty("laneColours", {});
+    REQUIRE(savedColours.isArray());
+    REQUIRE(savedColours.size() == project.lanes.size());
+    CHECK(static_cast<juce::int64>((*savedColours.getArray())[0]) == 0);
+    CHECK(static_cast<juce::int64>((*savedColours.getArray())[2]) == 0xffe06c75LL);
+    CHECK(static_cast<juce::int64>((*savedColours.getArray())[5]) == 0xff61afefLL);
+
+    Project loaded;
+    REQUIRE(ProjectSerializer::loadProject(manifest.getFile(), loaded).wasOk());
+    CHECK(loaded.laneColour(0) == 0u);
+    CHECK(loaded.laneColour(2) == 0xffe06c75u);
+    CHECK(loaded.laneColour(5) == 0xff61afefu);
+
+    // Clearing all lane colours back to 0 drops schemaVersion back to minimal version
+    loaded.setLaneColour(2, 0u);
+    loaded.setLaneColour(5, 0u);
+    REQUIRE(ProjectSerializer::saveProject(manifest.getFile(), loaded).wasOk());
+    auto clearedJson = juce::JSON::parse(manifest.getFile());
+    CHECK(static_cast<int>(clearedJson.getProperty("schemaVersion", 0)) == 2);
+    CHECK_FALSE(clearedJson.getDynamicObject()->hasProperty("laneColours"));
+
+    // Malformed laneColours entries are rejected cleanly without mutating target project
+    Project intact;
+    intact.bpm = 117.0;
+    intact.setLaneColour(1, 0xff112233u);
+
+    auto rejectVariant = [&](const juce::var& badValue)
+    {
+        auto badJson = juce::JSON::parse(manifest.getFile());
+        badJson.getDynamicObject()->setProperty("schemaVersion", 15);
+        badJson.getDynamicObject()->setProperty("laneColours", badValue);
+        REQUIRE(manifest.getFile().replaceWithText(juce::JSON::toString(badJson)));
+        CHECK(ProjectSerializer::loadProject(manifest.getFile(), intact).failed());
+        CHECK(intact.bpm == 117.0);
+        CHECK(intact.laneColour(1) == 0xff112233u);
+    };
+
+    rejectVariant("not-an-array");
+    rejectVariant(juce::var(new juce::DynamicObject()));
+
+    juce::Array<juce::var> tooLong;
+    for (int i = 0; i < project.lanes.size() + 1; ++i)
+        tooLong.add(0);
+    rejectVariant(tooLong);
+
+    rejectVariant(juce::Array<juce::var> { -1 });
+    rejectVariant(juce::Array<juce::var> { static_cast<juce::int64>(0x100000000LL) });
+    rejectVariant(juce::Array<juce::var> { "red" });
+    rejectVariant(juce::Array<juce::var> { 1.5 });
+
+    // ProjectHistory undo/redo preserves laneColours
+    ProjectHistory history;
+    Project state;
+    history.reset(state);
+
+    state.setLaneColour(1, 0xff98c379u);
+    REQUIRE(history.commit(state));
+    state.setLaneColour(1, 0xffc678ddu);
+    REQUIRE(history.commit(state));
+    state.setLaneColour(1, 0u);
+    REQUIRE(history.commit(state));
+
+    REQUIRE(history.restore(state, false));
+    CHECK(state.laneColour(1) == 0xffc678ddu);
+    REQUIRE(history.restore(state, false));
+    CHECK(state.laneColour(1) == 0xff98c379u);
+    REQUIRE(history.restore(state, false));
+    CHECK(state.laneColour(1) == 0u);
+
+    REQUIRE(history.restore(state, true));
+    CHECK(state.laneColour(1) == 0xff98c379u);
+    REQUIRE(history.restore(state, true));
+    CHECK(state.laneColour(1) == 0xffc678ddu);
+    REQUIRE(history.restore(state, true));
+    CHECK(state.laneColour(1) == 0u);
+}

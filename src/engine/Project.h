@@ -250,6 +250,28 @@ struct Project
     std::vector<InitializedControl> initializedControls;
     bool autoInitializeControls { true };
     juce::StringArray lanes { "Lane 1", "Lane 2", "Lane 3", "Lane 4", "Lane 5", "Lane 6" };
+    std::vector<std::uint32_t> laneColours;
+
+    std::uint32_t laneColour(int lane) const noexcept
+    {
+        if (lane >= 0 && static_cast<std::size_t>(lane) < laneColours.size())
+            return laneColours[static_cast<std::size_t>(lane)];
+        return 0;
+    }
+
+    void setLaneColour(int lane, std::uint32_t argb)
+    {
+        if (!juce::isPositiveAndBelow(lane, lanes.size()))
+            return;
+        const auto idx = static_cast<std::size_t>(lane);
+        if (idx >= laneColours.size())
+        {
+            if (argb == 0)
+                return;
+            laneColours.resize(static_cast<std::size_t>(lanes.size()), 0);
+        }
+        laneColours[idx] = argb;
+    }
 
     int addChannel(const juce::String& name, const juce::File& file, std::shared_ptr<const Sample> sample)
     {

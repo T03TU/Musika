@@ -5,6 +5,7 @@
 #include "ui/TimelineAutoScroller.h"
 #include "ui/ViewportLayout.h"
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
 
 using namespace musika;
 
@@ -376,6 +377,78 @@ TEST_CASE("Playlist Ctrl+Scroll zooms both axes within bounds and ignores plain 
         playlist.mouseWheelMove(makeEvent(ctrl), makeWheel(-1.0f));
     CHECK(playlist.pixelsPerBar == 24);
     CHECK(playlist.laneHeight == 28);
+
+    view.setViewedComponent(nullptr, false);
+}
+
+TEST_CASE("Playlist custom lane colours and activity indicator meters paint cleanly with bounds safety")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    engine::Project project;
+    juce::Viewport view;
+    ui::PlaylistComponent playlist(project, view);
+    view.setSize(600, 420);
+    view.setViewedComponent(&playlist, false);
+    playlist.fit();
+
+    // Bounds safety on laneColour/setLaneColour
+    CHECK(project.laneColour(-1) == 0u);
+    CHECK(project.laneColour(project.lanes.size()) == 0u);
+    project.setLaneColour(-1, 0xffff0000u);
+    project.setLaneColour(project.lanes.size(), 0xffff0000u);
+    CHECK(project.laneColour(0) == 0u);
+
+    // Calling refreshActivityMeters without a callback is a safe no-op
+    playlist.refreshActivityMeters();
+
+    auto renderImage = [&]
+    {
+        juce::Image img(juce::Image::ARGB, 600, 420, true);
+        juce::Graphics g(img);
+        playlist.paint(g);
+        return img;
+    };
+
+    constexpr int rulerHeight = 32;
+    constexpr int headerWidth = 108;
+    const int lane1MidY = rulerHeight + playlist.laneHeight + playlist.laneHeight / 2;
+    const int lane0MidY = rulerHeight + playlist.laneHeight / 2;
+    const int indicatorX = headerWidth - 7;
+
+    const auto baseline = renderImage();
+
+    // Setting a custom colour tints both lane 1 header and lane 1 body
+    // (sample x=520 to stay outside the centered "Start your arrangement" empty-state card).
+    project.setLaneColour(1, 0xffe06c75u);
+    const auto coloured = renderImage();
+    CHECK(coloured.getPixelAt(30, lane1MidY) != baseline.getPixelAt(30, lane1MidY));
+    CHECK(coloured.getPixelAt(520, lane1MidY) != baseline.getPixelAt(520, lane1MidY));
+    CHECK(coloured.getPixelAt(30, lane0MidY) == baseline.getPixelAt(30, lane0MidY));
+
+    // Active indicator level brightens only the active lane's right-edge light bar
+    float lane1Level = 0.9f;
+    playlist.queryLaneActivity = [&](int lane) { return lane == 1 ? lane1Level : 0.0f; };
+    playlist.refreshActivityMeters();
+    const auto lit = renderImage();
+    CHECK(lit.getPixelAt(indicatorX, lane1MidY) != coloured.getPixelAt(indicatorX, lane1MidY));
+    CHECK(lit.getPixelAt(indicatorX, lane0MidY) == coloured.getPixelAt(indicatorX, lane0MidY));
+
+    // Clamps out-of-range / NaN values and handles lane count growth/shrink safely
+    playlist.queryLaneActivity = [](int lane)
+    {
+        if (lane == 0)
+            return std::numeric_limits<float>::quiet_NaN();
+        if (lane == 1)
+            return 5.0f;
+        return -2.0f;
+    };
+    project.lanes.add("Lane 7");
+    playlist.refreshActivityMeters();
+    project.lanes.remove(project.lanes.size() - 1);
+    playlist.refreshActivityMeters();
+    lane1Level = 0.0f;
+    playlist.queryLaneActivity = [](int) { return 0.0f; };
+    playlist.refreshActivityMeters();
 
     view.setViewedComponent(nullptr, false);
 }

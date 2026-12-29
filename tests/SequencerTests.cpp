@@ -3,6 +3,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <limits>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "engine/Sequencer.h"
@@ -803,4 +804,142 @@ TEST_CASE("Sampler and AudioClip stop/play never leak audio from paused position
             }
         }
     }
+}
+
+TEST_CASE("Sequencer channelMeter and laneMeter track playback, ignore muted/stopped state, and decay ~140ms")
+{
+    constexpr double sr = 1000.0;
+    constexpr double bpm = 120.0; // 500 frames per beat
+
+    Project project;
+    project.bpm = bpm;
+    auto pulse = std::make_shared<Sample>();
+    pulse->sampleRate = sr;
+    pulse->audio.setSize(1, 1);
+    pulse->audio.setSample(0, 0, 0.5f);
+    project.addChannel("Kick", {}, pulse);
+    project.addChannel("MutedHat", {}, pulse);
+    project.channels[0].mix = { 1.0f, 0.0f, false };
+    project.channels[1].mix = { 1.0f, 0.0f, true };
+
+    auto& pat = project.patterns.front().data;
+    pat.getChannels()[0].steps[0] = true; // beat 0.0
+    pat.getChannels()[1].steps[0] = true; // beat 0.0 (muted)
+    project.clips = { { 1, 2, 0, 1 } };   // lane 2
+
+    Sequencer seq;
+    seq.publish(project, 1);
+    seq.setSongMode(true);
+
+    // Out-of-bounds indices always return 0.0f
+    CHECK(seq.channelMeter(-1) == 0.0f);
+    CHECK(seq.channelMeter(maxChannels) == 0.0f);
+    CHECK(seq.laneMeter(-1) == 0.0f);
+    CHECK(seq.laneMeter(maxLanes) == 0.0f);
+
+    // Stopped state keeps meters strictly at 0.0f even after rendering
+    juce::AudioBuffer<float> buf(2, 16);
+    seq.render(buf.getArrayOfWritePointers(), 2, 16, sr);
+    CHECK(seq.channelMeter(0) == 0.0f);
+    CHECK(seq.laneMeter(2) == 0.0f);
+
+    // Song-mode playback triggers channel 0 and lane 2, while muted channel 1 stays 0.0f
+    seq.togglePlay();
+    juce::AudioBuffer<float> triggerBuf(2, 1);
+    seq.render(triggerBuf.getArrayOfWritePointers(), 2, 1, sr);
+    const float chPeak = seq.channelMeter(0);
+    const float lanePeak = seq.laneMeter(2);
+    CHECK(chPeak > 0.2f);
+    CHECK(lanePeak > 0.2f);
+    CHECK(seq.channelMeter(1) == 0.0f);
+    CHECK(seq.laneMeter(0) == 0.0f);
+    CHECK(seq.laneMeter(1) == 0.0f);
+
+    // Exponential decay ~140ms during play (140 silent frames at 1000 Hz -> exp(-1) ~ 0.368)
+    juce::AudioBuffer<float> silenceBuf(2, 140);
+    seq.render(silenceBuf.getArrayOfWritePointers(), 2, 140, sr);
+    const float expectedRatio = std::exp(-1.0f);
+    CHECK((seq.channelMeter(0) / chPeak) == Approx(expectedRatio).margin(0.05f));
+    CHECK((seq.laneMeter(2) / lanePeak) == Approx(expectedRatio).margin(0.05f));
+
+    // Stopping drops both meters immediately to 0.0f on the next render block
+    seq.stop();
+    seq.render(buf.getArrayOfWritePointers(), 2, 16, sr);
+    CHECK(seq.channelMeter(0) == 0.0f);
+    CHECK(seq.laneMeter(2) == 0.0f);
+}
+
+TEST_CASE("Sequencer meters remain strictly zero while stopped even with live MIDI input")
+{
+    auto project = oneShot();
+    project.patterns.front().data.getChannels().front().steps[0] = true;
+
+    Sequencer seq;
+    LiveMidi live;
+    seq.publish(project, 1);
+    live.preview(project.channels.front().id, 60, 127);
+
+    juce::AudioBuffer<float> buf(2, 16);
+    seq.render(buf.getArrayOfWritePointers(), 2, 16, 100.0, &live);
+    CHECK(seq.channelMeter(0) == 0.0f);
+    CHECK(seq.laneMeter(0) == 0.0f);
+}
+
+TEST_CASE("Sequencer laneMeter tracks Song-mode AudioClip playback on its lane")
+{
+    constexpr double sr = 8000.0;
+    const juce::TemporaryFile wavFile(".wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::FileOutputStream> fos(wavFile.getFile().createOutputStream());
+        REQUIRE(fos != nullptr);
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(fos.get(), sr, 2, 16, {}, 0));
+        REQUIRE(writer != nullptr);
+        fos.release();
+        juce::AudioBuffer<float> audio(2, 800);
+        audio.clear();
+        for (int i = 0; i < 800; ++i)
+        {
+            audio.setSample(0, i, 0.5f);
+            audio.setSample(1, i, 0.5f);
+        }
+        REQUIRE(writer->writeFromAudioSampleBuffer(audio, 0, 800));
+    }
+
+    auto stream = StreamSource::open(wavFile.getFile(), false);
+    REQUIRE(stream != nullptr);
+
+    Project project;
+    project.bpm = 120.0;
+    AudioAsset asset;
+    asset.id = 1;
+    asset.file = wavFile.getFile();
+    asset.sampleRate = sr;
+    asset.frames = stream->length();
+    asset.stream = stream;
+    project.assets.push_back(asset);
+
+    Clip clip;
+    clip.id = 1;
+    clip.lane = 3;
+    clip.assetId = 1;
+    clip.start = 0;
+    clip.sourceStart = 0;
+    clip.sourceLength = asset.frames;
+    clip.destination = 0;
+    project.clips.push_back(clip);
+
+    Sequencer seq;
+    seq.publish(project, 1);
+    seq.setSongMode(true);
+    seq.togglePlay();
+
+    juce::AudioBuffer<float> buf(2, 64);
+    seq.render(buf.getArrayOfWritePointers(), 2, 64, sr);
+    CHECK(seq.laneMeter(3) > 0.25f);
+    CHECK(seq.laneMeter(0) == 0.0f);
+
+    seq.stop();
+    seq.render(buf.getArrayOfWritePointers(), 2, 64, sr);
+    CHECK(seq.laneMeter(3) == 0.0f);
 }
