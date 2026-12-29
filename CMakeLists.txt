@@ -241,9 +241,11 @@ if(WIN32)
     target_link_libraries(Musika PRIVATE setupapi cfgmgr32 psapi)
 endif()
 
-# Installer Core Library (shared between MusikaSetup and MusikaTests;
-# intentionally omits src/storage/UserDataLayout.cpp to avoid duplicate symbols in MusikaTests)
-add_library(MusikaInstallerCore STATIC
+# Installer Core Library (shared source list: /MD for MusikaTests, /MT static CRT
+# for MusikaSetup so Setup.exe & MusikaMaintenance.exe run on clean Windows PCs
+# without the VC++ Redistributable installed; intentionally omits
+# src/storage/UserDataLayout.cpp to avoid duplicate symbols in MusikaTests)
+set(MUSIKA_INSTALLER_CORE_SOURCES
     src/installer/InstallerTypes.h
     src/installer/PayloadArchive.cpp
     src/installer/PayloadArchive.h
@@ -256,6 +258,8 @@ add_library(MusikaInstallerCore STATIC
     src/installer/InstallEngine.cpp
     src/installer/InstallEngine.h
 )
+
+add_library(MusikaInstallerCore STATIC ${MUSIKA_INSTALLER_CORE_SOURCES})
 
 target_include_directories(MusikaInstallerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(MusikaInstallerCore PUBLIC
@@ -356,6 +360,25 @@ catch_discover_tests(MusikaTests)
 option(MUSIKA_BUILD_INSTALLER "Enable the Windows x64 MusikaInstaller target" OFF)
 if(MUSIKA_BUILD_INSTALLER)
     if(WIN32)
+        add_library(MusikaInstallerCoreStatic STATIC ${MUSIKA_INSTALLER_CORE_SOURCES})
+        target_include_directories(MusikaInstallerCoreStatic PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(MusikaInstallerCoreStatic PUBLIC
+            juce::juce_core
+            juce::juce_data_structures
+            winhttp
+            bcrypt
+            shell32
+            ole32
+            shlwapi
+            advapi32
+        )
+        target_link_libraries(MusikaInstallerCoreStatic PRIVATE juce::juce_recommended_config_flags)
+        target_compile_definitions(MusikaInstallerCoreStatic PUBLIC
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            MUSIKA_VERSION="${PROJECT_VERSION}"
+        )
+
         juce_add_binary_data(MusikaInstallerBranding
             HEADER_NAME MusikaInstallerBranding.h
             NAMESPACE MusikaInstallerBranding
@@ -371,6 +394,12 @@ if(MUSIKA_BUILD_INSTALLER)
             ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/musika.png"
             VERSION "${PROJECT_VERSION}"
         )
+
+        if(MSVC)
+            set_target_properties(MusikaInstallerCoreStatic MusikaInstallerBranding MusikaSetup PROPERTIES
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+            )
+        endif()
 
         target_compile_definitions(MusikaSetup PRIVATE
             MUSIKA_VERSION="${PROJECT_VERSION}"
@@ -402,7 +431,7 @@ if(MUSIKA_BUILD_INSTALLER)
         )
 
         target_link_libraries(MusikaSetup PRIVATE
-            MusikaInstallerCore
+            MusikaInstallerCoreStatic
             MusikaInstallerBranding
             juce::juce_gui_basics
             juce::juce_graphics
