@@ -1,12 +1,12 @@
-# Musika 0.8.0
+# Musika 0.9.0
 
 Musika is a Windows-first digital audio workstation for sample-based music. It uses C++20 and JUCE for the desktop interface, audio devices, and media decoding.
 
-[Download Musika 0.8.0 for Windows x64](https://github.com/T03TU/Musika/releases/download/v0.8.0/Musika-0.8.0-Windows-x64-Setup.exe)
+[Download Musika 0.9.0 for Windows x64](https://github.com/T03TU/Musika/releases/download/v0.9.0/Musika-0.9.0-Windows-x64-Setup.exe)
 
-Run Setup on Windows 10 or 11 x64, then open **Musika** from the Start menu. See [GitHub Releases](https://github.com/T03TU/Musika/releases) for release notes and checksums.
+Run **Musika Studio Setup** on Windows 10 or 11 x64 to install, update from GitHub, repair, or uninstall Musika, then open **Musika** from the Start menu. See [GitHub Releases](https://github.com/T03TU/Musika/releases) for release notes, standalone `payload.zip` / `manifest.json` assets, and SHA-256 checksums.
 
-> **Note:** The `0.8.0` Windows installer is currently unsigned. Verify the release SHA-256 checksum on [GitHub Releases](https://github.com/T03TU/Musika/releases) before running Setup.
+> **Note:** The `0.9.0` Windows installer is currently unsigned. Verify the release SHA-256 checksum on [GitHub Releases](https://github.com/T03TU/Musika/releases) before running Setup.
 
 | Component | Implementation |
 | --- | --- |
@@ -26,7 +26,7 @@ Run Setup on Windows 10 or 11 x64, then open **Musika** from the Start menu. See
 
 ## Play and record MIDI and audio
 
-1. Add a sampler, Basic Synth, Hexion, or VST3 instrument in the Channel Rack and select it.
+1. Add a sampler, Basic Synth, Hexion, OCTAFORM, KINETIK, or VST3 instrument in the Channel Rack and select it.
 2. Open **Settings → MIDI** or press **F10**. Enable your controller and play a key to check the note count. Use **Rescan** after reconnecting a device. Press **Ctrl+T** to play with your computer keyboard. `Z` starts at C4 and `Q` at C5. Open **Piano input** for octave, velocity, scale, chord, and pad options.
 3. Press **Ctrl+E** while paused to enter notes or chords on the Piano Roll grid. Use **Forward / tie** (`Numpad *`) to add a rest or extend held notes and **Back** (`Numpad /`) to move back a step.
 4. To record a MIDI take, switch to **Pattern mode**, click **Record notes**, optionally enable **Metronome** (**Ctrl+M**) and **Recording precount** (**Ctrl+P**), then press **Play**. New notes layer into the active pattern after any precount bars. Press **Stop** to commit the take.
@@ -49,20 +49,28 @@ To enable Steinberg ASIO support on Windows (requires a local copy of the Steinb
 
 ## Build the Windows installer
 
-Install [NSIS](https://nsis.sourceforge.io/Download) on the build machine or extract its portable ZIP. Run the following from the repository root in PowerShell. Adjust the path to your copy of `makensis.exe`.
+Musika uses its native C++20 / JUCE **Musika Studio Setup** installer (`MusikaSetup`) packaged with Python 3 (stdlib-only) via `scripts/pack_installer.py`. No NSIS installation is required.
 
 ```powershell
-$nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -D MUSIKA_BUILD_INSTALLER=ON "-DMUSIKA_MAKENSIS=$nsis"
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMUSIKA_BUILD_INSTALLER=ON
 cmake --build build --config Release --target MusikaInstaller
-Get-FileHash .\out\installer\Musika-0.8.0-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\out\installer\Musika-0.9.0-Windows-x64-Setup.exe -Algorithm SHA256
+python .\scripts\pack_installer.py --verify .\out\installer\Musika-0.9.0-Windows-x64-Setup.exe
 ```
 
-CMake builds the Release app, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, and generates the list of files to install and uninstall. NSIS uses that list, the Musika icon, and the CMake project version to create `out/installer/Musika-<version>-Windows-x64-Setup.exe`.
+CMake builds the Release `Musika.exe` app and the payload-free `MusikaSetup.exe` / `MusikaMaintenance.exe` stub, locates the redistributable Visual C++ runtime DLLs from the MSVC toolchain, bundles `LICENSE.txt`, `NOTICE.md`, `Licenses/*`, and optional demo projects (`Midnight Ballroom.musika`, `Pixel Plains.musika`, `Voidquake.musika` generated from `tools/generate_*.py` into `Demos\`), and invokes `scripts/pack_installer.py` to build a deterministic `payload.zip`, `manifest.json`, and self-extracting `Musika-<version>-Windows-x64-Setup.exe` with a verified `MSKPAYL1` footer and recomputed PE CheckSum.
 
-Run Setup on Windows 10 or 11 x64. It installs offline under `%LOCALAPPDATA%\Programs\Musika` for the current Windows user without administrator privileges. Launch Musika from the Start menu. Close Musika before running Setup again to update it or removing it through **Settings → Apps**. The uninstaller removes the installed files, Start menu shortcut, and installer-owned project file registration. Projects, samples, and app settings are kept. Musika runs offline and does not transmit user data or telemetry.
+Each tagged GitHub Release publishes **5 Windows x64 assets**:
 
-See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [Workspace UI specification](docs/WORKSPACE_UI_SPEC.md) for custom window chrome, ribbon customization, audio monitoring, and theme overrides, the [Startup Loading Screen specification](docs/STARTUP_SPLASH_SPEC.md) for the theme-matched splash card and staged boot sequence, the [Piano Roll specification](docs/PIANO_ROLL_SPEC.md) for note tools, Slide/Portamento, and algorithmic transformers, the [File Settings specification](docs/FILE_SETTINGS_SPEC.md) for autosave, backups, and external tools, the [Browser specification](docs/BROWSER_SPEC.md) for its architecture and sidecar format, the [Channel Rack specification](docs/CHANNEL_RACK_SPEC.md) for row actions and customization, the [Channel Sampler specification](docs/CHANNEL_SAMPLER_SPEC.md) for sample DSP and time-stretching, the [Automation Clips specification](docs/AUTOMATION_CLIPS_SPEC.md) for spline, LFO, and formula automation, the [Hexion specification](docs/HEXION_SYNTH_SPEC.md) for synthesizer controls and DSP, the [OCTAFORM specification](docs/OCTAFORM_SPEC.md) for GM1 physical modeling, drums, 808 Sub Lab, and MIDI import, the [KINETIK specification](docs/KINETIK_SPEC.md) for the 32-pad drum kit plugin and custom one-shot folder import, the [Metronome and Tempo Tapper specification](docs/METRONOME_TAPPER_SPEC.md) for click DSP and tap-tempo behavior, the [Audio Input and Recording specification](docs/AUDIO_INPUT_SPEC.md) for external hardware routing and latency compensation, and the [changelog](CHANGELOG.md) for release history.
+- `Musika-<version>-Windows-x64-Setup.exe` — self-extracting Studio Setup installer
+- `Musika-<version>-Windows-x64-Setup.exe.sha256` — SHA-256 checksum for Setup
+- `Musika-<version>-Windows-x64-payload.zip` — deterministic update/repair payload archive
+- `Musika-<version>-Windows-x64-payload.zip.sha256` — SHA-256 checksum for `payload.zip`
+- `Musika-<version>-Windows-x64-manifest.json` — per-file SHA-256 manifest used by integrity Repair
+
+Run Setup on Windows 10 or 11 x64. It installs offline under `%LOCALAPPDATA%\Programs\Musika` for the current Windows user without administrator privileges, registers `.musika` project associations, installs `MusikaMaintenance.exe`, and upgrades legacy `v0.8.0` NSIS installations in place. Launch Musika from the Start menu, or run **Modify**, **Repair**, or **Uninstall** later from **Windows Settings → Installed Apps** to open the **Maintenance Hub** (Fresh Install, GitHub-backed Update, GitHub-backed SHA-256 Integrity Repair with embedded offline fallback, and Safe Uninstall keeping user projects and settings by default). Musika runs offline and does not transmit user data or telemetry.
+
+See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [Musika Studio Setup specification](docs/INSTALLER_SPEC.md) for installer architecture, payload format, GitHub updater, and maintenance hub details, the [SignPath release guide](docs/SIGNPATH_RELEASE.md) for automated two-pass signing, the [Workspace UI specification](docs/WORKSPACE_UI_SPEC.md) for custom window chrome, ribbon customization, audio monitoring, and theme overrides, the [Startup Loading Screen specification](docs/STARTUP_SPLASH_SPEC.md) for the theme-matched splash card and staged boot sequence, the [Piano Roll specification](docs/PIANO_ROLL_SPEC.md) for note tools, Slide/Portamento, and algorithmic transformers, the [File Settings specification](docs/FILE_SETTINGS_SPEC.md) for autosave, backups, and external tools, the [Browser specification](docs/BROWSER_SPEC.md) for its architecture and sidecar format, the [Channel Rack specification](docs/CHANNEL_RACK_SPEC.md) for row actions and customization, the [Channel Sampler specification](docs/CHANNEL_SAMPLER_SPEC.md) for sample DSP and time-stretching, the [Automation Clips specification](docs/AUTOMATION_CLIPS_SPEC.md) for spline, LFO, and formula automation, the [Hexion specification](docs/HEXION_SYNTH_SPEC.md) for synthesizer controls and DSP, the [OCTAFORM specification](docs/OCTAFORM_SPEC.md) for GM1 physical modeling, drums, 808 Sub Lab, and MIDI import, the [KINETIK specification](docs/KINETIK_SPEC.md) for the 32-pad drum kit plugin and custom one-shot folder import, the [Metronome and Tempo Tapper specification](docs/METRONOME_TAPPER_SPEC.md) for click DSP and tap-tempo behavior, the [Audio Input and Recording specification](docs/AUDIO_INPUT_SPEC.md) for external hardware routing and latency compensation, and the [changelog](CHANGELOG.md) for release history.
 
 ## License and third-party notices
 

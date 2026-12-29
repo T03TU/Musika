@@ -111,34 +111,22 @@ jobs:
           "expected_signer=$expectedSigner" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "timeout_seconds=$timeoutSeconds" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Locate or install NSIS
-        id: nsis
-        shell: pwsh
-        run: |
-          $makensis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
-          if (-not $makensis -and (Test-Path -LiteralPath 'C:\Program Files (x86)\NSIS\makensis.exe')) {
-            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
-          }
-          if (-not $makensis) {
-            choco install nsis -y
-            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
-          }
-          if (-not (Test-Path -LiteralPath $makensis -PathType Leaf)) {
-            Write-Error 'Could not locate makensis.exe.'
-            exit 1
-          }
-          "makensis=$makensis" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Configure CMake
         shell: pwsh
         run: |
+          $pythonExe = (Get-Command python -ErrorAction Stop).Source
           $cmakeArgs = @(
             '-S', '.',
             '-B', 'build',
             '-G', 'Visual Studio 17 2022',
             '-A', 'x64',
             '-DMUSIKA_BUILD_INSTALLER=ON',
-            "-DMUSIKA_MAKENSIS=${{ steps.nsis.outputs.makensis }}"
+            "-DPython3_EXECUTABLE=$pythonExe"
           )
           if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
             $cmakeArgs += @(
@@ -158,20 +146,20 @@ jobs:
           ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Stage unsigned Musika.exe and Uninstall.exe
+      - name: Stage unsigned Musika.exe and MusikaMaintenance.exe
         shell: pwsh
         run: |
           cmake --build build --config Release --target MusikaInstallerStageUnsigned --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          foreach ($required in @('out/installer/signpath/unsigned/Musika.exe', 'out/installer/signpath/unsigned/Uninstall.exe')) {
+          foreach ($required in @('out/installer/signpath/unsigned/Musika.exe', 'out/installer/signpath/unsigned/MusikaMaintenance.exe')) {
             if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
               Write-Error "Missing staged unsigned binary: $required"
               exit 1
             }
           }
 
-      - name: Upload unsigned application and uninstaller binaries
+      - name: Upload unsigned application and maintenance binaries
         if: ${{ steps.config.outputs.enable_signpath == 'true' }}
         id: upload-unsigned-binaries
         uses: actions/upload-artifact@v4
@@ -181,7 +169,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Sign Musika.exe and Uninstall.exe with SignPath
+      - name: Sign Musika.exe and MusikaMaintenance.exe with SignPath
         if: ${{ steps.config.outputs.enable_signpath == 'true' }}
         uses: signpath/github-action-submit-signing-request@v3
         with:
@@ -201,10 +189,19 @@ jobs:
           cmake --build build --config Release --target MusikaInstaller
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $setupPath = "out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe"
-          if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
-            Write-Error "Missing generated installer: $setupPath"
-            exit 1
+          $prefix = "out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64"
+          $setupPath = "$prefix-Setup.exe"
+          foreach ($required in @(
+            $setupPath,
+            "$setupPath.sha256",
+            "$prefix-payload.zip",
+            "$prefix-payload.zip.sha256",
+            "$prefix-manifest.json"
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              Write-Error "Missing generated installer asset: $required"
+              exit 1
+            }
           }
 
           if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
@@ -252,21 +249,24 @@ jobs:
           cmake --build build --config Release --target MusikaInstallerVerifySignPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Generate SHA-256 checksum
+      - name: Generate final SHA-256 checksums
         shell: pwsh
         run: |
-          $setupName = "Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe"
+          $prefix = "Musika-${{ steps.config.outputs.version }}-Windows-x64"
+          $setupName = "$prefix-Setup.exe"
           $setupPath = "out/installer/$setupName"
           $hash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $setupName" | Set-Content -LiteralPath "$setupPath.sha256" -Encoding ASCII
           Get-Content -LiteralPath "$setupPath.sha256"
+          Get-Content -LiteralPath "out/installer/$prefix-payload.zip.sha256"
 
       - name: Generate release notes
         shell: pwsh
         run: |
           $version = '${{ steps.config.outputs.version }}'
-          $setupName = "Musika-$version-Windows-x64-Setup.exe"
-          $checksumLine = (Get-Content -LiteralPath "out/installer/$setupName.sha256" -Raw).Trim()
+          $prefix = "Musika-$version-Windows-x64"
+          $setupChecksumLine = (Get-Content -LiteralPath "out/installer/$prefix-Setup.exe.sha256" -Raw).Trim()
+          $payloadChecksumLine = (Get-Content -LiteralPath "out/installer/$prefix-payload.zip.sha256" -Raw).Trim()
           $changelog = Get-Content -LiteralPath 'CHANGELOG.md' -Raw
           $pattern = "(?ms)^##\s+$([regex]::Escape($version))\s*\r?\n(.*?)(?=^##\s+|\z)"
           if ($changelog -notmatch $pattern) {
@@ -282,7 +282,7 @@ jobs:
           $signingNote = if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
             "Signed with Authenticode by SignPath Foundation via SignPath.io."
           } else {
-            "This installer build is **unsigned**. Verify the SHA-256 checksum below before running Setup."
+            "This installer build is **unsigned**. Verify the SHA-256 checksums below before running Setup."
           }
 
           $notes = @(
@@ -293,7 +293,8 @@ jobs:
             $signingNote
             ""
             '```text'
-            $checksumLine
+            $setupChecksumLine
+            $payloadChecksumLine
             '```'
             ""
             "## License & Source Code"
@@ -314,6 +315,9 @@ jobs:
           path: |
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe.sha256
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-payload.zip
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-payload.zip.sha256
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-manifest.json
           if-no-files-found: error
 
       - name: Publish installer to GitHub Release
@@ -325,5 +329,8 @@ jobs:
           files: |
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe
             out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-Setup.exe.sha256
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-payload.zip
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-payload.zip.sha256
+            out/installer/Musika-${{ steps.config.outputs.version }}-Windows-x64-manifest.json
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true

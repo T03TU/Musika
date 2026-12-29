@@ -3,7 +3,7 @@
     <pe-file path="Musika.exe">
       <authenticode-sign/>
     </pe-file>
-    <pe-file path="Uninstall.exe">
+    <pe-file path="MusikaMaintenance.exe">
       <authenticode-sign/>
     </pe-file>
   </zip-file>

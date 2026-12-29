@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Musika VERSION 0.8.0 LANGUAGES CXX)
+project(Musika VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -179,8 +179,6 @@ target_sources(Musika PRIVATE
     src/ui/FileSettingsPanel.h
     src/ui/MainWindowWorkspace.cpp
     src/ui/Workspace.cpp
-    src/ui/StartupSplash.cpp
-    src/ui/StartupSplash.h
     src/ui/Workspace.h
     src/ui/WorkspaceIconButton.h
     src/ui/WorkspaceTheme.h
@@ -243,6 +241,44 @@ if(WIN32)
     target_link_libraries(Musika PRIVATE setupapi cfgmgr32 psapi)
 endif()
 
+# Installer Core Library (shared between MusikaSetup and MusikaTests;
+# intentionally omits src/storage/UserDataLayout.cpp to avoid duplicate symbols in MusikaTests)
+add_library(MusikaInstallerCore STATIC
+    src/installer/InstallerTypes.h
+    src/installer/PayloadArchive.cpp
+    src/installer/PayloadArchive.h
+    src/installer/Manifest.cpp
+    src/installer/Manifest.h
+    src/installer/GitHubUpdater.cpp
+    src/installer/GitHubUpdater.h
+    src/installer/WindowsIntegration.cpp
+    src/installer/WindowsIntegration.h
+    src/installer/InstallEngine.cpp
+    src/installer/InstallEngine.h
+)
+
+target_include_directories(MusikaInstallerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(MusikaInstallerCore PUBLIC
+    juce::juce_core
+    juce::juce_data_structures
+)
+if(WIN32)
+    target_link_libraries(MusikaInstallerCore PUBLIC
+        winhttp
+        bcrypt
+        shell32
+        ole32
+        shlwapi
+        advapi32
+    )
+endif()
+target_link_libraries(MusikaInstallerCore PRIVATE juce::juce_recommended_config_flags)
+target_compile_definitions(MusikaInstallerCore PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    MUSIKA_VERSION="${PROJECT_VERSION}"
+)
+
 # Unit Tests
 enable_testing()
 add_executable(MusikaTests
@@ -274,6 +310,7 @@ add_executable(MusikaTests
     tests/AutomationClipTests.cpp
     tests/PluginWindowTests.cpp
     tests/SampleProjectTests.cpp
+    tests/InstallerTests.cpp
     src/ui/EffectEditor.cpp
     src/ui/HexionEditor.cpp
     src/ui/OctaformEditor.cpp
@@ -307,6 +344,7 @@ target_compile_definitions(MusikaTests PRIVATE
 
 target_link_libraries(MusikaTests PRIVATE
     MusikaCore
+    MusikaInstallerCore
     Catch2::Catch2WithMain
 )
 
@@ -317,5 +355,76 @@ catch_discover_tests(MusikaTests)
 
 option(MUSIKA_BUILD_INSTALLER "Enable the Windows x64 MusikaInstaller target" OFF)
 if(MUSIKA_BUILD_INSTALLER)
-    include(cmake/WindowsInstaller.cmake)
+    if(WIN32)
+        juce_add_binary_data(MusikaInstallerBranding
+            HEADER_NAME MusikaInstallerBranding.h
+            NAMESPACE MusikaInstallerBranding
+            SOURCES
+                assets/musika.png
+                LICENSE
+                NOTICE.md
+        )
+
+        juce_add_gui_app(MusikaSetup
+            PRODUCT_NAME "Musika Studio Setup"
+            COMPANY_NAME "MusikaAudio"
+            ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/musika.png"
+            VERSION "${PROJECT_VERSION}"
+        )
+
+        target_compile_definitions(MusikaSetup PRIVATE
+            MUSIKA_VERSION="${PROJECT_VERSION}"
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+        )
+
+        if(TARGET MusikaSetup_rc_lib)
+            get_target_property(musika_setup_generated_dir MusikaSetup JUCE_GENERATED_SOURCES_DIRECTORY)
+            get_target_property(musika_setup_info_file MusikaSetup JUCE_INFO_FILE)
+            add_custom_command(OUTPUT "${musika_setup_generated_dir}/MusikaSetup_resources.rc" APPEND DEPENDS "${musika_setup_info_file}")
+        endif()
+
+        target_sources(MusikaSetup PRIVATE
+            src/installer/Main.cpp
+            src/installer/ui/SetupTheme.h
+            src/installer/ui/SetupWindow.cpp
+            src/installer/ui/SetupWindow.h
+            src/installer/ui/HubView.cpp
+            src/installer/ui/HubView.h
+            src/installer/ui/InstallWizardView.cpp
+            src/installer/ui/InstallWizardView.h
+            src/installer/ui/UpdateWizardView.cpp
+            src/installer/ui/UpdateWizardView.h
+            src/installer/ui/RepairWizardView.cpp
+            src/installer/ui/RepairWizardView.h
+            src/installer/ui/UninstallWizardView.cpp
+            src/installer/ui/UninstallWizardView.h
+        )
+
+        target_link_libraries(MusikaSetup PRIVATE
+            MusikaInstallerCore
+            MusikaInstallerBranding
+            juce::juce_gui_basics
+            juce::juce_graphics
+            juce::juce_core
+            juce::juce_data_structures
+            juce::juce_events
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags
+            juce::juce_recommended_warning_flags
+            dwmapi
+            user32
+            gdi32
+            shell32
+            ole32
+            winhttp
+            bcrypt
+            advapi32
+            shlwapi
+        )
+
+        include(cmake/WindowsInstaller.cmake)
+    else()
+        message(FATAL_ERROR "MUSIKA_BUILD_INSTALLER is only supported on Windows x64.")
+    endif()
 endif()

@@ -25,4 +25,8 @@ if ($RequireSignature) {
         Write-Error "Unexpected Authenticode signer on '$Path': '$subject' (expected '*$ExpectedSigner*')"
         exit 1
     }
+
+    Write-Host "Verified Authenticode signature on '$Path' ($subject)"
+} else {
+    Write-Host "Verified file exists: '$Path' (signature check skipped)"
 }

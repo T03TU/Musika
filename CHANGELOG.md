@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+
+### Musika Studio Setup Installer (Windows x64)
+
+- Replaced the legacy NSIS installer with **Musika Studio Setup** (`MusikaSetup`), a standalone native C++20 / JUCE 8.0.4 dark studio setup wizard (`900×600` rounded window, custom `44 px` title bar, `236 px` sidebar, ambient sine waves, zero new third-party dependencies, `JUCE_WEB_BROWSER=0`, `JUCE_USE_CURL=0`).
+- Added the 4-mode **Maintenance Hub** with smart auto-highlight: **Fresh Install**, **GitHub-backed Update** (`releases/latest`), **GitHub-backed SHA-256 Integrity Repair** (`releases/tags/v<ver>` with embedded offline fallback when matching the installed version), and **Safe Uninstall** (keeping user projects, recordings, and presets by default).
+- Bundled a payload-free, Pass-1-signed **`MusikaMaintenance.exe`** inside the installer payload and installed it to `$INSTDIR\MusikaMaintenance.exe` for Windows **Settings → Installed Apps** (**Modify**, **Repair**, and **Uninstall**, setting `NoModify=0` and `NoRepair=0`), using `%TEMP%\MusikaMaintenance-<pid>.exe` self-copy relaunching so updates and uninstalls unlock `$INSTDIR` without a reboot.
+- Registered `.musika` file associations (`Musika.Project` ProgID under `HKCU\Software\Classes`), added an inline **OneDrive / cloud-sync warning** next to the User Data Folder picker (`%USERPROFILE%\Documents\Musika\` default, via `WindowsIntegration::isCloudSyncedPath()`), and added support for optional bundled demo projects (`Midnight Ballroom.musika`, `Pixel Plains.musika`, `Voidquake.musika` generated from `tools/generate_*.py` into `$INSTDIR\Demos\`).
+- Added seamless **legacy NSIS `v0.8.0` in-place upgrade** detection (upgrades files, removes obsolete `$INSTDIR\Uninstall.exe`, writes `manifest.json` and `MusikaMaintenance.exe`, and flips `NoModify=0` / `NoRepair=0`), optional pre-update config backup of `%APPDATA%\Musika\{workspace.xml,config.json,plugins.xml,browser_state.json}`, atomic `.musika-tmp` swap with `.musika-rollback\` recovery on failure, and **Repair** cache rebuild (`browser_state.json` + `plugins.xml` without touching `workspace.xml`).
+- Switched release packaging to a self-contained deterministic `payload.zip` + `manifest.json` layout via `scripts/pack_installer.py` with 5 published Windows release assets (`Setup.exe`, `Setup.exe.sha256`, `payload.zip`, `payload.zip.sha256`, `manifest.json`) and **SignPath 2-pass PE overlay compatibility** (fixed 64-byte `MSKPAYL1` footer located via `IMAGE_DIRECTORY_ENTRY_SECURITY`, recomputed PE optional header `CheckSum`, and post-signing `pack_installer.py --verify`).
+- Added [INSTALLER_SPEC.md](docs/INSTALLER_SPEC.md) and updated [SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md), [README.md](README.md), and [USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ### Active Lane Indicators, Playlist Lane Colors & Channel Rack Solo
 

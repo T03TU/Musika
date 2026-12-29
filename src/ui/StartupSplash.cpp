@@ -6,7 +6,7 @@
 #include <cmath>
 
 #ifndef MUSIKA_VERSION
-#define MUSIKA_VERSION "0.8.0"
+#define MUSIKA_VERSION "0.9.0"
 #endif
 
 namespace musika::ui
