@@ -17,6 +17,8 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 
 Before opening a new issue, search existing [GitHub Issues](https://github.com/T03TU/Musika/issues) to avoid duplicates.
 
+> **Security vulnerabilities:** Please do **not** report security issues in public GitHub Issues. Follow [SECURITY.md](SECURITY.md) for private reporting instructions.
+
 When reporting a bug, please include:
 
 - **Musika version** (e.g., `0.9.0`, or Git commit hash if built from source).

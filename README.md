@@ -74,7 +74,7 @@ See the [user guide](docs/USER_GUIDE.md) for the first-song workflow, the [Musik
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for build setup, testing, coding conventions, and the pull request workflow, and follow our [Code of Conduct](CODE_OF_CONDUCT.md) when participating in this project.
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for build setup, testing, coding conventions, and the pull request workflow, follow our [Code of Conduct](CODE_OF_CONDUCT.md) when participating in this project, and see [SECURITY.md](SECURITY.md) to report security vulnerabilities privately.
 
 ## License and third-party notices
 
