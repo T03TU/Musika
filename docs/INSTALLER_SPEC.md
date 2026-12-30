@@ -11,7 +11,7 @@
 
 - **Standalone stub target:** `MusikaSetup` links only `juce::juce_gui_basics`, `juce_graphics`, `juce_core`, `juce_data_structures`, and `juce_events` plus Windows system libraries (`winhttp`, `bcrypt`, `shell32`, `ole32`, `shlwapi`, `advapi32`, `user32`, `gdi32`, `dwmapi`). It does **not** link `MusikaCore` (avoiding audio/DSP/VST3 bloat).
 - **Shared assets & helpers:** Reuses `assets/musika.png` (`MusikaBranding`) and bundled `LICENSE` / `NOTICE.md` (`MusikaInstallerBranding`). OneDrive / cloud-sync detection is implemented directly in `WindowsIntegration::isCloudSyncedPath()` inside `MusikaInstallerCore` (OneDrive path/environment checks plus `FILE_ATTRIBUTE_RECALL_*`) without linking `UserDataLayout.cpp`.
-- **Installed maintenance binary (`MusikaMaintenance.exe`):** A Pass-1-signed, payload-free copy of `MusikaSetup.exe` is bundled *inside* `payload.zip` and extracted to `$INSTDIR\MusikaMaintenance.exe`. It preserves its pristine Pass-1 Authenticode signature instead of slicing the prefix off a Pass-2-signed `Setup.exe`.
+- **Installed maintenance binary (`MusikaMaintenance.exe`):** A payload-free copy of `MusikaSetup.exe` is bundled *inside* `payload.zip` and extracted to `$INSTDIR\MusikaMaintenance.exe`. When future two-pass code signing is enabled, this preserves its pristine Pass-1 Authenticode signature instead of slicing the prefix off a Pass-2-signed `Setup.exe`.
 
 ---
 
@@ -71,7 +71,7 @@ Published standalone as `Musika-<ver>-Windows-x64-manifest.json` and embedded in
 
 ## 4. Self-Extracting `MSKPAYL1` Overlay & PE64 SignPath Compatibility
 
-`Musika-<ver>-Windows-x64-Setup.exe` concatenates:
+`Musika-<ver>-Windows-x64-Setup.exe` concatenates (note: SignPath code signing is currently inactive as a future milestone, so published installers omit the optional `WIN_CERTIFICATE` overlay):
 
 ```text
 [ unsigned MusikaSetup.exe PE stub ]

@@ -1,4 +1,4 @@
-name: Build and Sign Windows Installer
+name: Build Windows Installer
 
 on:
   push:
@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       sign_with_signpath:
-        description: 'Sign binaries and installer with SignPath (requires SignPath secrets/vars)'
+        description: 'Sign binaries and installer with SignPath (future milestone; requires SignPath secrets/vars)'
         required: true
         type: boolean
-        default: true
+        default: false
       signing_policy_slug:
         description: 'Override SignPath signing policy slug (defaults to SIGNPATH_SIGNING_POLICY_SLUG or release-signing)'
         required: false
@@ -71,7 +71,7 @@ jobs:
             if ($hasSignPathConfig) {
               $enableSignPath = 'true'
             } else {
-              Write-Host '::warning::SignPath secrets are not configured; falling back to unsigned release build.'
+              Write-Host '::notice::SignPath code signing is not configured (future milestone); building unsigned release installer.'
               $enableSignPath = 'false'
             }
           } else {
@@ -153,6 +153,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage unsigned Musika.exe and MusikaMaintenance.exe
+        if: ${{ steps.config.outputs.enable_signpath == 'true' }}
         shell: pwsh
         run: |
           cmake --build build --config Release --target MusikaInstallerStageUnsigned --parallel
@@ -288,7 +289,7 @@ jobs:
           $signingNote = if ('${{ steps.config.outputs.enable_signpath }}' -eq 'true') {
             "Signed with Authenticode by SignPath Foundation via SignPath.io."
           } else {
-            "This installer build is **unsigned**. Verify the SHA-256 checksums below before running Setup."
+            "This installer build is **unsigned** (SignPath Foundation code signing is a future milestone pending community adoption). Verify the SHA-256 checksums below before running Setup."
           }
 
           $notes = @(

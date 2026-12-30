@@ -58,7 +58,7 @@ Vulnerabilities in first-party Musika code, installer/updater tooling, and relea
 
 - **Third-party VST3 plugins:** User-installed VST3 plugins are native binaries loaded in-process with the user's privileges and are not sandboxed by Musika. Please report vulnerabilities inside third-party plugins directly to their respective vendors. (Issues in Musika's own VST3 host integration *are* in scope.)
 - **Private ASIO builds:** Official releases are built with `MUSIKA_ENABLE_ASIO=OFF`. Issues specific to private local builds compiled with `-DMUSIKA_ENABLE_ASIO=ON` and an external Steinberg ASIO SDK are out of scope unless they also affect official builds.
-- **Unsigned installer warnings before SignPath activation:** As documented in [README.md](README.md) and [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md), `0.9.0` installers are currently unsigned pending SignPath Foundation approval. Windows SmartScreen warnings alone are not considered a vulnerability.
+- **Unsigned installer warnings (SignPath is a future milestone):** As documented in [README.md](README.md) and [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md), official Windows installers are currently unsigned because Musika's initial SignPath Foundation application was declined pending further community adoption; code signing is a future milestone. Windows SmartScreen warnings alone are not considered a vulnerability.
 - **Same-privilege local tampering:** Attacks that require an attacker to already modify binaries, configuration files, or user-configured external tool entries under the victim's own Windows account.
 - **Unverified or non-actionable reports:** Automated scanner output without a working proof of concept, social engineering, phishing, or denial-of-service attempts against GitHub infrastructure.
 
@@ -78,7 +78,7 @@ Only download Musika binaries from the official [GitHub Releases](https://github
 - `Musika-<version>-Windows-x64-payload.zip.sha256`
 - `Musika-<version>-Windows-x64-manifest.json`
 
-Before running an installer (especially while `0.9.0` builds remain unsigned pending SignPath Foundation approval), verify its SHA-256 checksum against the published `.sha256` file:
+Before running an installer (official releases are currently unsigned—SignPath Foundation code signing is a future milestone pending community adoption), verify its SHA-256 checksum against the published `.sha256` file:
 
 ```powershell
 Get-FileHash .\Musika-0.9.0-Windows-x64-Setup.exe -Algorithm SHA256
@@ -91,7 +91,7 @@ You can also verify the embedded `MSKPAYL1` payload overlay and SHA-256 integrit
 python .\scripts\pack_installer.py --verify .\Musika-0.9.0-Windows-x64-Setup.exe
 ```
 
-Once SignPath code signing is enabled (see [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md)), release binaries will also carry verifiable Authenticode signatures checked by [VerifySignPath.ps1](cmake/VerifySignPath.ps1).
+When automated SignPath code signing is adopted in a future milestone (see [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md)), release binaries will also carry verifiable Authenticode signatures checked by [VerifySignPath.ps1](cmake/VerifySignPath.ps1).
 
 ## Security Design Summary
 

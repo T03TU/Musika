@@ -72,7 +72,7 @@ Get-FileHash .\out\installer\Musika-0.9.0-Windows-x64-Setup.exe -Algorithm SHA25
 python .\scripts\pack_installer.py --verify .\out\installer\Musika-0.9.0-Windows-x64-Setup.exe
 ```
 
-See [docs/INSTALLER_SPEC.md](docs/INSTALLER_SPEC.md) and [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md) for installer architecture and signing details.
+See [docs/INSTALLER_SPEC.md](docs/INSTALLER_SPEC.md) and [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md) for installer architecture, release packaging, and the future code-signing milestone.
 
 ### Windows Build Tips
 
@@ -110,7 +110,7 @@ flowchart LR
 | `cmake/` | `WindowsInstaller.cmake` and `VerifySignPath.ps1`. |
 | `packaging/signpath/` | SignPath artifact configuration XML files. |
 | `docs/` | Feature specs, [user guide](docs/USER_GUIDE.md), [installer spec](docs/INSTALLER_SPEC.md), and [SignPath release guide](docs/SIGNPATH_RELEASE.md). |
-| `.github/workflows/` | Automated Windows release/signing workflow (`release-windows.yml`). |
+| `.github/workflows/` | Automated Windows release workflow with optional SignPath signing (`release-windows.yml`). |
 
 ## Coding, DSP, and Quality Standards
 
@@ -156,4 +156,4 @@ Include the matching SPDX license header at the top of every new source file:
    - How it was tested (unit tests run and manual Windows checks performed)
    - Any screenshots or schema/compatibility notes
 
-> **Note on CI & Releases:** Currently [.github/workflows/release-windows.yml](.github/workflows/release-windows.yml) runs on `v*` tag pushes and manual `workflow_dispatch` (there is no automatic PR CI check yet), so please run the full local build and `ctest` suite before opening a PR. Official releases and SignPath code signing are handled by project maintainers; see [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md).
+> **Note on CI & Releases:** Currently [.github/workflows/release-windows.yml](.github/workflows/release-windows.yml) runs on `v*` tag pushes and manual `workflow_dispatch` (there is no automatic PR CI check yet), so please run the full local build and `ctest` suite before opening a PR. Official releases are built and published unsigned by project maintainers (SignPath Foundation code signing is a future milestone pending community adoption); see [docs/SIGNPATH_RELEASE.md](docs/SIGNPATH_RELEASE.md).

@@ -1,12 +1,14 @@
-# Automated SignPath Release Build
+# Windows Release & Future SignPath Code Signing
 
-> **Status:** SignPath Foundation open-source code signing is currently **pending application approval**. Until SignPath secrets and variables are configured in GitHub Actions, pushing a `v*` tag automatically falls back to building, testing, and publishing an **unsigned** **Musika Studio Setup** installer alongside its `payload.zip`, `manifest.json`, and `.sha256` checksums (and **Actions → Build and Sign Windows Installer → Run workflow** with `sign_with_signpath: false` runs unsigned CI verification builds). Once SignPath is approved and configured, `v*` tag pushes will automatically run the full two-pass signing pipeline.
+> **Status:** Musika's initial SignPath Foundation open-source code signing application was **declined** because the project has not yet reached sufficient community adoption. Automated Authenticode code signing is now a **future milestone** to be revisited once Musika grows. All signing integration remains in place and disabled by default (`sign_with_signpath: false`), so pushing a `v*` tag cleanly builds, tests, and publishes **unsigned** **Musika Studio Setup** installer assets alongside their `payload.zip`, `manifest.json`, and `.sha256` checksums.
 
-Musika’s [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) workflow builds, tests, signs with [SignPath.io](https://signpath.io/), verifies, and publishes the Windows x64 **Musika Studio Setup** installer (`MusikaSetup`) and update/repair payload assets when a version tag (`v*`) is pushed or when run manually via **Actions → Build and Sign Windows Installer → Run workflow**. See [INSTALLER_SPEC.md](INSTALLER_SPEC.md) for the `MSKPAYL1` overlay and `manifest.json` specification.
+Musika’s [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml) workflow builds, tests, packages, verifies, and publishes the Windows x64 **Musika Studio Setup** installer (`MusikaSetup`) and update/repair payload assets when a version tag (`v*`) is pushed or when run manually via **Actions → Build Windows Installer → Run workflow**. It also includes ready-to-enable two-pass [SignPath.io](https://signpath.io/) Authenticode signing for when the project qualifies in the future. See [INSTALLER_SPEC.md](INSTALLER_SPEC.md) for the `MSKPAYL1` overlay and `manifest.json` specification.
 
-## How the two-pass signing pipeline works
+## How the optional two-pass signing pipeline works
 
-Because **Musika Studio Setup** bundles the payload-free `MusikaMaintenance.exe` inside `payload.zip` and appends `payload.zip` plus a 64-byte `MSKPAYL1` footer onto the unsigned `MusikaSetup.exe` PE stub, signing runs in two passes:
+*The signing steps below are skipped automatically unless SignPath secrets/variables are configured.*
+
+Because **Musika Studio Setup** bundles the payload-free `MusikaMaintenance.exe` inside `payload.zip` and appends `payload.zip` plus a 64-byte `MSKPAYL1` footer onto the unsigned `MusikaSetup.exe` PE stub, signing runs in two passes when enabled:
 
 1. **Test and stage binaries:** Builds and runs `MusikaTests` (`Release`), then runs `MusikaInstallerStageUnsigned` to produce `out/installer/signpath/unsigned/Musika.exe` and `MusikaMaintenance.exe`.
 2. **Pass 1 — Sign app and maintenance executables:** Submits `Musika.exe` and `MusikaMaintenance.exe` to SignPath (`musika-binaries`) and extracts the signed binaries to `out/installer/signpath/signed/`.
@@ -23,7 +25,9 @@ Because **Musika Studio Setup** bundles the payload-free `MusikaMaintenance.exe`
    4. `Musika-<version>-Windows-x64-payload.zip.sha256`
    5. `Musika-<version>-Windows-x64-manifest.json`
 
-## 1. Configure SignPath.io
+## 1. Future Milestone: Configure SignPath.io
+
+When Musika meets SignPath Foundation's community adoption criteria and an application is approved:
 
 1. **Install the SignPath GitHub App** on the `T03TU/Musika` repository (required by `signpath/github-action-submit-signing-request@v3` for trusted build origin verification).
 2. **Create a SignPath Project** (default slug expected by the workflow: `musika`, or override with `SIGNPATH_PROJECT_SLUG`).
@@ -57,9 +61,9 @@ In GitHub under **Settings → Secrets and variables → Actions**:
 
 ## 3. Running a release or dry run
 
-- **Dry-run without SignPath:** Go to **Actions → Build and Sign Windows Installer → Run workflow**, set `sign_with_signpath` to `false`, and run. This validates the Release build, `MusikaTests`, unsigned **Musika Studio Setup** packaging (`pack_installer.py`), and post-pack overlay verification in CI.
-- **Release tag publishing (`v*`):** Update `project(Musika VERSION X.Y.Z LANGUAGES CXX)` in [`CMakeLists.txt`](../CMakeLists.txt), promote `## Unreleased` to `## X.Y.Z` in [`CHANGELOG.md`](../CHANGELOG.md), commit, and push tag `vX.Y.Z` (e.g., `v0.9.0`). If SignPath secrets are configured, the workflow signs `Musika.exe`, `MusikaMaintenance.exe`, and `Musika-<version>-Windows-x64-Setup.exe` (approve the two signing requests in SignPath if manual approval is enabled) and verifies both signatures and the `MSKPAYL1` payload overlay before publishing; if SignPath secrets are not yet configured, it logs a warning and publishes all 5 unsigned release assets alongside release notes extracted from `CHANGELOG.md`.
+- **Manual CI build (unsigned by default):** Go to **Actions → Build Windows Installer → Run workflow** (with `sign_with_signpath` left at its default `false`) and run. This validates the Release build, `MusikaTests`, unsigned **Musika Studio Setup** packaging (`pack_installer.py`), and post-pack overlay verification in CI.
+- **Release tag publishing (`v*`):** Update `project(Musika VERSION X.Y.Z LANGUAGES CXX)` in [`CMakeLists.txt`](../CMakeLists.txt), promote `## Unreleased` to `## X.Y.Z` in [`CHANGELOG.md`](../CHANGELOG.md), commit, and push tag `vX.Y.Z` (e.g., `v0.9.0`). Today, the workflow logs an informational notice and publishes all 5 unsigned release assets alongside release notes extracted from `CHANGELOG.md`. Once SignPath secrets are configured in the future, the same workflow will automatically sign `Musika.exe`, `MusikaMaintenance.exe`, and `Musika-<version>-Windows-x64-Setup.exe` and verify both signatures and the `MSKPAYL1` payload overlay before publishing.
 
-## 4. Clearing SmartScreen quickly on brand-new releases
+## 4. Future Milestone: Clearing SmartScreen quickly on signed releases
 
 Even with a valid SignPath Foundation Authenticode signature, a brand-new release hash can briefly trigger Edge/Windows SmartScreen until download reputation builds. Immediately after publishing a new signed release, submit the signed `Musika-<version>-Windows-x64-Setup.exe` to [Microsoft Security Intelligence File Submission](https://www.microsoft.com/en-us/wdsi/filesubmission) as a **software developer** so Microsoft pre-scans and clears the new release hash.
